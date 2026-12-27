@@ -47,6 +47,11 @@ on:
         required: false
         type: boolean
         default: false
+      main:
+        description: 'Build signed main-branch desktop updates (linux/amd64 and darwin/arm64 on Linux, no DMG/.deb/deltas)'
+        required: false
+        type: boolean
+        default: false
     secrets:
       MACOS_RUNNER_PROBE_TOKEN:
         required: false
@@ -118,7 +123,10 @@ jobs:
           VERSION: ${{ inputs.version }}
           FULL_DESKTOP_MATRIX: ${{ inputs.full_desktop_matrix }}
           SOURCE_REF: ${{ inputs.source_ref }}
-        run: node .github/scripts/desktop-release-matrix.mjs
+          MAIN: ${{ inputs.main == true }}
+          COMMIT: ${{ inputs.commit }}
+          BUILD_DATE: ${{ inputs.build_date }}
+        run: node .github/scripts/desktop-release-matrix.mjs --check-main-context
 
       - name: Probe macOS runner availability
         id: pick
@@ -166,6 +174,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
+          persist-credentials: false
 
       - name: Build and verify desktop packages
         uses: ./.github/actions/desktop-build
@@ -178,8 +187,10 @@ jobs:
           commit: ${{ inputs.commit }}
           build-date: ${{ inputs.build_date }}
           source-ref: ${{ inputs.source_ref }}
+          main: ${{ inputs.main == true }}
           cache-scope: ${{ matrix.cache_scope }}
           artifact-name: ${{ matrix.artifact_name }}
+          artifact-retention-days: ${{ inputs.main == true && '1' || '0' }}
           gh-token: ${{ github.token }}
           mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
           mygo-updater-private-key: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
@@ -211,6 +222,7 @@ jobs:
           version: ${{ inputs.version }}
           commit: ${{ inputs.commit }}
           build-date: ${{ inputs.build_date }}
+          main: ${{ inputs.main == true }}
           mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
           mygo-updater-private-key: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
           macos-signing-identity: ${{ secrets.MACOS_SIGNING_IDENTITY }}

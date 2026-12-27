@@ -43,15 +43,65 @@ export function resolveUpdaterDeltas(
   return isPrereleaseVersion(version) ? 0 : undefined;
 }
 
+const LINUX_PACKAGE_FORMATS = new Set(["deb", "rpm", "pkgbuild", "appimage"]);
+
+export function resolveUpdaterURL(
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const raw = env.MYGO_UPDATER_URL?.trim();
+  if (!raw) return "";
+  if (/[?#\s]/.test(raw)) {
+    throw new Error(
+      `MYGO_UPDATER_URL must be an https URL without query, fragment, or whitespace, got ${JSON.stringify(raw)}`,
+    );
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(`MYGO_UPDATER_URL is not a valid https URL: ${JSON.stringify(raw)}`);
+  }
+  if (parsed.protocol !== "https:" || !parsed.host) {
+    throw new Error(`MYGO_UPDATER_URL must use https:// with a host, got ${JSON.stringify(raw)}`);
+  }
+  return raw.replace(/\/+$/, "");
+}
+
+export function resolveLinuxFormats(
+  env: Record<string, string | undefined> = process.env,
+): string[] {
+  const raw = env.MYGO_LINUX_FORMATS?.trim();
+  if (!raw) return ["deb"];
+  if (raw === "none") return [];
+  const formats = raw.split(",").map((item) => item.trim());
+  for (const format of formats) {
+    if (!LINUX_PACKAGE_FORMATS.has(format)) {
+      throw new Error(
+        `MYGO_LINUX_FORMATS must be "none" or a comma-separated subset of deb,rpm,pkgbuild,appimage (got ${JSON.stringify(raw)})`,
+      );
+    }
+  }
+  return formats;
+}
+
 export function buildConfig(
   env: Record<string, string | undefined> = process.env,
 ) {
   // The Makefile sets it from VERSION, without the leading v.
   const version = env.DESKTOP_VERSION?.trim() || "0.0.0";
   const updaterPublicKey = resolveUpdaterPublicKey(env);
+  const updaterURL = resolveUpdaterURL(env);
+  if (updaterURL && !updaterPublicKey) {
+    throw new Error(
+      "MYGO_UPDATER_URL requires MYGO_UPDATER_PUBLIC_KEY or MYGO_UPDATER_PRIVATE_KEY",
+    );
+  }
   const updaterDeltas = updaterPublicKey
-    ? resolveUpdaterDeltas(version, env)
+    ? updaterURL && !env.MYGO_UPDATER_DELTAS?.trim()
+      ? 0
+      : resolveUpdaterDeltas(version, env)
     : undefined;
+  const linuxFormats = resolveLinuxFormats(env);
 
   const macosEntitlements = env.MACOS_ENTITLEMENTS?.trim() || "";
   const macosProvisioningProfile =
@@ -116,7 +166,9 @@ export function buildConfig(
       ? {
           updates: {
             publicKey: updaterPublicKey,
-            github: "AMDL-Web/apple-music-downloader",
+            ...(updaterURL
+              ? { url: updaterURL }
+              : { github: "AMDL-Web/apple-music-downloader" }),
             ...(updaterDeltas !== undefined ? { deltas: updaterDeltas } : {}),
           },
         }
@@ -125,8 +177,8 @@ export function buildConfig(
     linux: {
       comment: "Download music from Apple Music",
       categories: ["AudioVideo", "Audio"],
-      // Ship only .deb + update .tar.gz; skip unused .rpm and PKGBUILD generation.
-      formats: ["deb"],
+      // Ship only .deb + update .tar.gz by default (or tarball-only when MYGO_LINUX_FORMATS=none).
+      formats: linuxFormats,
       // Native UI only: the package needs GTK, not WebKitGTK.
       webview: false,
     },

@@ -1,6 +1,6 @@
-# macOS RCs on Ubuntu
+# macOS RCs and main updates on Ubuntu
 
-Only release builds matching `vX.Y.Z-rc.N` with no explicit source ref take this route. An ordinary RC builds arm64. A full RC also builds amd64. Both jobs bypass runner probes and the native worker race. Stable, other prereleases and historical ref rebuilds keep the native workflow. A signing failure stops the release.
+Only release builds matching `vX.Y.Z-rc.N` with no explicit source ref, or trusted `push` to `main` builds (`main: true`, `vX.Y.Z-[rc.N.]main.<N>.g<8hex>`), take this route. An ordinary RC builds arm64 (a full RC also builds amd64) and packages a notarized DMG alongside the signed update archive. A `main` build produces only the `arm64` signed, notarized, stapled app update archive and manifest pointing at `https://amdl.dev/updates/desktop/builds/<sha>`, skipping DMG creation and notarization while keeping every Developer ID, entitlement, Share Extension, stapled ticket, and dual-signature manifest check. Stable, other prereleases and historical ref rebuilds keep the native workflow. A signing failure stops the build.
 
 ## Trust and build order
 
