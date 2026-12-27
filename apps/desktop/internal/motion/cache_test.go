@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -28,6 +29,8 @@ import (
 // closes.
 type hls struct {
 	*httptest.Server
+	url            string
+	rt             http.RoundTripper
 	media          []byte
 	mu             sync.Mutex
 	hits           map[string]int
@@ -35,9 +38,21 @@ type hls struct {
 	stall, stalled chan struct{}
 }
 
-func newHLS(t *testing.T, media []byte) *hls {
-	h := &hls{media: media, hits: map[string]int{}, missing: map[string]bool{}}
-	h.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+type handlerRoundTripper struct{ h http.Handler }
+
+func (rt handlerRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	rec := httptest.NewRecorder()
+	rt.h.ServeHTTP(rec, r)
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
+	res := rec.Result()
+	res.Request = r
+	return res, nil
+}
+
+func (h *hls) handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := strings.TrimPrefix(r.URL.Path, "/")
 		cover, kind, _ := strings.Cut(name, ".")
 		h.mu.Lock()
@@ -65,12 +80,24 @@ func newHLS(t *testing.T, media []byte) *hls {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
+	})
+}
+
+func newHLS(t *testing.T, media []byte) *hls {
+	h := &hls{media: media, hits: map[string]int{}, missing: map[string]bool{}}
+	h.Server = httptest.NewServer(h.handler())
+	h.url = h.Server.URL
 	t.Cleanup(h.Close)
 	return h
 }
 
-func (h *hls) master(cover string) string { return h.URL + "/" + cover + ".master.m3u8" }
+func newInProcHLS(media []byte) *hls {
+	h := &hls{url: "http://motion.test", media: media, hits: map[string]int{}, missing: map[string]bool{}}
+	h.rt = handlerRoundTripper{h: h.handler()}
+	return h
+}
+
+func (h *hls) master(cover string) string { return h.url + "/" + cover + ".master.m3u8" }
 
 // asked is how many times cover's master playlist was fetched.
 func (h *hls) asked(cover string) int {
@@ -145,10 +172,20 @@ type fakes struct {
 
 func newFakes(t *testing.T) *fakes {
 	ui.TakeTurn(t)
+	return newFakesWithTransport(t, nil)
+}
+
+func newInProcFakes(t *testing.T, h *hls) *fakes {
+	f := newFakesWithTransport(t, h.rt)
+	t.Cleanup(synctest.Wait)
+	return f
+}
+
+func newFakesWithTransport(t *testing.T, rt http.RoundTripper) *fakes {
 	f := &fakes{posted: make(chan func(), 64), clock: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)}
 	f.Cache = New(func(fn func()) { f.posted <- fn }, t.TempDir(), nil)
 	// No proxy between the test and its server.
-	f.http = &http.Client{Timeout: 10 * time.Second}
+	f.http = &http.Client{Transport: rt, Timeout: 10 * time.Second}
 	f.now = func() time.Time { return f.clock }
 	f.openFile = func(string) (*ui.VideoPlayer, error) {
 		f.mu.Lock()
@@ -392,35 +429,41 @@ func TestACoverThatCannotPlayLeavesTheStill(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			h, f := newHLS(t, fakeMedia), newFakes(t)
-			c.setup(h, f)
-			m := h.master("a")
-			f.Get(m, 512)
-			f.settle(t)
-			for range 10 {
-				if f.Get(m, 512) != nil {
-					t.Fatal("the cover plays")
+			t.Parallel()
+			ui.TakeTurn(t)
+			synctest.Test(t, func(t *testing.T) {
+				h := newInProcHLS(fakeMedia)
+				f := newInProcFakes(t, h)
+				c.setup(h, f)
+				m := h.master("a")
+				f.Get(m, 512)
+				f.settle(t)
+				for range 10 {
+					if f.Get(m, 512) != nil {
+						t.Fatal("the cover plays")
+					}
 				}
-			}
-			// A frame that tried it again would hear back.
-			select {
-			case fn := <-f.posted:
-				fn()
-				t.Errorf("a frame tried the cover again")
-			case <-time.After(10 * time.Millisecond):
-			}
-			if f.Has(m) || h.asked("a") != 1 {
-				t.Errorf("Has %v, fetched %d times within a minute", f.Has(m), h.asked("a"))
-			}
-			for _, v := range f.started() {
-				waitClosed(t, v, "the video that did not play")
-			}
-			f.clock = f.clock.Add(retryAfter + time.Second)
-			f.Get(m, 512)
-			f.settle(t)
-			if h.asked("a") != 2 {
-				t.Errorf("after %v the cover was fetched %d times, not tried again", retryAfter, h.asked("a"))
-			}
+				// A frame that tried it again would hear back.
+				synctest.Wait()
+				select {
+				case fn := <-f.posted:
+					fn()
+					t.Errorf("a frame tried the cover again")
+				default:
+				}
+				if f.Has(m) || h.asked("a") != 1 {
+					t.Errorf("Has %v, fetched %d times within a minute", f.Has(m), h.asked("a"))
+				}
+				for _, v := range f.started() {
+					waitClosed(t, v, "the video that did not play")
+				}
+				f.clock = f.clock.Add(retryAfter + time.Second)
+				f.Get(m, 512)
+				f.settle(t)
+				if h.asked("a") != 2 {
+					t.Errorf("after %v the cover was fetched %d times, not tried again", retryAfter, h.asked("a"))
+				}
+			})
 		})
 	}
 }
@@ -430,31 +473,38 @@ func TestACoverThatCannotPlayLeavesTheStill(t *testing.T) {
 // from Has, and backed off instead of retrying every frame.
 func TestAsyncPlaybackErrorDropsPlayerAndBacksOff(t *testing.T) {
 	t.Parallel()
-	h, f := newHLS(t, fakeMedia), newFakes(t)
-	f.failAfter = 1
-	m := h.master("a")
-	p := f.ready(t, m)
-	tt := ui.NewTester(func() {
-		ui.Video(p).Style(style.Width(4), style.Height(4))
-	}, 4, 4)
-	deadline := time.Now().Add(5 * time.Second)
-	for p.Err() == nil && time.Now().Before(deadline) {
-		tt.Advance(100 * time.Millisecond)
-		time.Sleep(time.Millisecond)
-	}
-	if p.Err() == nil {
-		t.Fatal("player never reported its async error")
-	}
-	if f.Has(m) {
-		t.Errorf("Has still reports true after async playback error")
-	}
-	if got := f.Get(m, 512); got != nil {
-		t.Errorf("Get returned errored player %p, want nil", got)
-	}
-	waitClosed(t, f.started()[0], "the errored player")
-	if h.asked("a") != 1 {
-		t.Errorf("fetched %d times during backoff, want 1", h.asked("a"))
-	}
+	ui.TakeTurn(t)
+	synctest.Test(t, func(t *testing.T) {
+		h := newInProcHLS(fakeMedia)
+		f := newInProcFakes(t, h)
+		f.failAfter = 1
+		m := h.master("a")
+		p := f.ready(t, m)
+		tt := ui.NewTester(func() {
+			ui.Video(p).Style(style.Width(4), style.Height(4))
+		}, 4, 4)
+		t.Cleanup(tt.Close)
+		for range 20 {
+			if p.Err() != nil {
+				break
+			}
+			tt.Advance(100 * time.Millisecond)
+			synctest.Wait()
+		}
+		if p.Err() == nil {
+			t.Fatal("player never reported its async error")
+		}
+		if f.Has(m) {
+			t.Errorf("Has still reports true after async playback error")
+		}
+		if got := f.Get(m, 512); got != nil {
+			t.Errorf("Get returned errored player %p, want nil", got)
+		}
+		waitClosed(t, f.started()[0], "the errored player")
+		if h.asked("a") != 1 {
+			t.Errorf("fetched %d times during backoff, want 1", h.asked("a"))
+		}
+	})
 }
 
 // StopAll closes active players (e.g. when hiding the window to the tray)
@@ -506,39 +556,46 @@ func TestTheCacheDirKeepsTheLastPlayed(t *testing.T) {
 // wait for trimDone so trimDir cannot delete an active .part download.
 func TestStartupTrimCompletesBeforeActiveFetchWritesPart(t *testing.T) {
 	t.Parallel()
-	h, f := newHLS(t, fakeMedia), newFakes(t)
-	// Wait for the real startup trimDir spawned by newFakes, then replace
-	// trimDone with a gated channel to prove fetch() waits before touching dir.
-	<-f.trimDone
-	gate := make(chan struct{})
-	f.trimDone = gate
+	ui.TakeTurn(t)
+	synctest.Test(t, func(t *testing.T) {
+		h := newInProcHLS(fakeMedia)
+		f := newInProcFakes(t, h)
+		// Wait for the real startup trimDir spawned by newInProcFakes, then replace
+		// trimDone with a gated channel to prove fetch() waits before touching dir.
+		<-f.trimDone
+		gate := make(chan struct{})
+		var closeGate sync.Once
+		// Release gate before f.Close() waits on trimDone if an assertion fails.
+		t.Cleanup(func() { closeGate.Do(func() { close(gate) }) })
+		f.trimDone = gate
 
-	stale := filepath.Join(f.dir, "stale.part")
-	if err := os.WriteFile(stale, []byte("leftover"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+		stale := filepath.Join(f.dir, "stale.part")
+		if err := os.WriteFile(stale, []byte("leftover"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 
-	m := h.master("a")
-	f.Get(m, 512)
-	// Give the load goroutine time to reach fetch() and block on trimDone.
-	time.Sleep(15 * time.Millisecond)
-	entries, err := os.ReadDir(f.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 1 || entries[0].Name() != "stale.part" {
-		t.Fatalf("dir before trimDone = %v, want only stale.part", entries)
-	}
+		m := h.master("a")
+		f.Get(m, 512)
+		// Wait until the load goroutine reaches fetch() and blocks on trimDone.
+		synctest.Wait()
+		entries, err := os.ReadDir(f.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 || entries[0].Name() != "stale.part" {
+			t.Fatalf("dir before trimDone = %v, want only stale.part", entries)
+		}
 
-	trimDir(f.dir, dirLimit)
-	close(gate)
+		trimDir(f.dir, dirLimit)
+		closeGate.Do(func() { close(gate) })
 
-	if p := f.ready(t, m); p == nil {
-		t.Fatal("expected player after trimDone closed")
-	}
-	if _, err := os.Stat(stale); !os.IsNotExist(err) {
-		t.Fatalf("stale.part still exists: err=%v", err)
-	}
+		if p := f.ready(t, m); p == nil {
+			t.Fatal("expected player after trimDone closed")
+		}
+		if _, err := os.Stat(stale); !os.IsNotExist(err) {
+			t.Fatalf("stale.part still exists: err=%v", err)
+		}
+	})
 }
 
 // Zero-delay startup race guard (#259): real startup trimDir runs concurrently
@@ -624,69 +681,74 @@ func TestStartupTrimConcurrentGetStopAllAndClose(t *testing.T) {
 // until Resume is called.
 func TestMotionReactiveSignalAndPauseResume(t *testing.T) {
 	t.Parallel()
-	h, f := newHLS(t, fakeMedia), newFakes(t)
-	m := h.master("reactive")
+	ui.TakeTurn(t)
+	synctest.Test(t, func(t *testing.T) {
+		h := newInProcHLS(fakeMedia)
+		f := newInProcFakes(t, h)
+		m := h.master("reactive")
 
-	var got *ui.VideoPlayer
-	runs := 0
-	tt := ui.NewTester(func() {
-		ui.Effect(func() {
-			runs++
-			if sig, rel := f.Subscribe(m); sig != nil {
-				ui.OnCleanup(rel)
-				_ = sig.Get()
-			}
-			got = f.Get(m, 512)
-		})
-	}, 16, 16)
-	t.Cleanup(tt.Close)
-	tt.Frame()
-	if got != nil || runs != 1 {
-		t.Fatalf("initial mount: got=%v runs=%d, want nil, 1", got, runs)
-	}
-
-	// Settle background fetch: per-master signal wakes the Effect automatically.
-	f.settle(t)
-	tt.Frame()
-	if got == nil {
-		t.Fatal("Effect did not wake with opened VideoPlayer without manual Sync")
-	}
-	if runs < 2 {
-		t.Errorf("expected reactive wake on load, runs=%d", runs)
-	}
-	first := got
-
-	// Pause closes player and wakes the Effect to see nil without starting a new load.
-	f.Pause()
-	tt.Frame()
-	if got != nil {
-		t.Fatal("after Pause, Effect still sees non-nil player")
-	}
-	waitClosed(t, f.started()[0], "paused player")
-	// Drain any queued prune callback; no new fetch or player open may happen while paused.
-	for draining := true; draining; {
-		select {
-		case fn := <-f.posted:
-			fn()
-		default:
-			draining = false
+		var got *ui.VideoPlayer
+		runs := 0
+		tt := ui.NewTester(func() {
+			ui.Effect(func() {
+				runs++
+				if sig, rel := f.Subscribe(m); sig != nil {
+					ui.OnCleanup(rel)
+					_ = sig.Get()
+				}
+				got = f.Get(m, 512)
+			})
+		}, 16, 16)
+		t.Cleanup(tt.Close)
+		tt.Frame()
+		if got != nil || runs != 1 {
+			t.Fatalf("initial mount: got=%v runs=%d, want nil, 1", got, runs)
 		}
-	}
-	time.Sleep(20 * time.Millisecond)
-	if len(f.started()) != 1 || h.asked("reactive") != 1 || got != nil {
-		t.Fatalf("paused cache started a new fetch: started=%d asked=%d got=%v", len(f.started()), h.asked("reactive"), got)
-	}
 
-	// Resume wakes the Effect, which kicks off reload from disk cache.
-	f.Resume()
-	tt.Frame()
-	for got == nil {
+		// Settle background fetch: per-master signal wakes the Effect automatically.
 		f.settle(t)
 		tt.Frame()
-	}
-	if got == first {
-		t.Fatalf("after Resume, expected a fresh player, got=%p first=%p", got, first)
-	}
+		if got == nil {
+			t.Fatal("Effect did not wake with opened VideoPlayer without manual Sync")
+		}
+		if runs < 2 {
+			t.Errorf("expected reactive wake on load, runs=%d", runs)
+		}
+		first := got
+
+		// Pause closes player and wakes the Effect to see nil without starting a new load.
+		f.Pause()
+		tt.Frame()
+		if got != nil {
+			t.Fatal("after Pause, Effect still sees non-nil player")
+		}
+		waitClosed(t, f.started()[0], "paused player")
+		// Drain any queued prune callback; no new fetch or player open may happen while paused.
+		synctest.Wait()
+		for draining := true; draining; {
+			select {
+			case fn := <-f.posted:
+				fn()
+			default:
+				draining = false
+			}
+		}
+		synctest.Wait()
+		if len(f.started()) != 1 || h.asked("reactive") != 1 || got != nil {
+			t.Fatalf("paused cache started a new fetch: started=%d asked=%d got=%v", len(f.started()), h.asked("reactive"), got)
+		}
+
+		// Resume wakes the Effect, which kicks off reload from disk cache.
+		f.Resume()
+		tt.Frame()
+		for got == nil {
+			f.settle(t)
+			tt.Frame()
+		}
+		if got == first {
+			t.Fatalf("after Resume, expected a fresh player, got=%p first=%p", got, first)
+		}
+	})
 }
 
 // TestMotionMasterSubscriptionsReclaimedAfterUnmount verifies that browsing

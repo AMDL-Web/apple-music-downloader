@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"amdl/apps/desktop/internal/testkit"
@@ -838,71 +839,75 @@ func TestEnableLibrarySyncToastReflectsMasterState(t *testing.T) {
 
 func TestEnableLibrarySyncDeduplicatesAndPreservesVersion(t *testing.T) {
 	t.Parallel()
-	var resetCalls, patchCalls, putCalls, listCalls atomic.Int32
-	resetHit, listHit := make(chan struct{}, 4), make(chan struct{}, 2)
-	resetGate, listGate := make(chan struct{}), make(chan struct{})
-	var relReset, relList sync.Once
-	acc := func(on bool) client.Account {
-		return client.Account{ID: "a1", Enabled: true, LibrarySync: on, AppleLibrary: true, State: client.AccountActive}
-	}
-	s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/accounts":
-			stale := listCalls.Add(1) == 1
-			if stale {
-				listHit <- struct{}{}
-				<-listGate
-			}
-			testkit.Reply(w, http.StatusOK, client.AccountList{Accounts: []client.Account{acc(!stale)}})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/library-sync/reset":
-			n := resetCalls.Add(1)
-			resetHit <- struct{}{}
-			if n == 1 {
-				<-resetGate
-				testkit.Fail(w, http.StatusInternalServerError, "internal_error", "reset failed")
-				return
-			}
-			testkit.Reply(w, http.StatusOK, map[string]any{"account": "a1", "cleared": 50})
-		case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/accounts/a1":
-			patchCalls.Add(1)
-			testkit.Reply(w, http.StatusOK, acc(true))
-		case r.Method == http.MethodPut && r.URL.Path == "/api/v1/config":
-			putCalls.Add(1)
-			testkit.Reply(w, http.StatusOK, map[string]any{"config": map[string]any{"library_sync": map[string]any{"enabled": true}}, "persisted": true})
-		default:
-			testkit.Reply(w, http.StatusOK, map[string]any{})
+	synctest.Test(t, func(t *testing.T) {
+		var resetCalls, patchCalls, putCalls, listCalls atomic.Int32
+		resetHit, listHit := make(chan struct{}, 4), make(chan struct{}, 2)
+		resetGate, listGate := make(chan struct{}), make(chan struct{})
+		var relReset, relList sync.Once
+		acc := func(on bool) client.Account {
+			return client.Account{ID: "a1", Enabled: true, LibrarySync: on, AppleLibrary: true, State: client.AccountActive}
 		}
-	}))
-	t.Cleanup(func() {
-		relReset.Do(func() { close(resetGate) })
-		relList.Do(func() { close(listGate) })
-	})
-	s.Server.Accounts = []client.Account{acc(false)}
-	s.Server.Sync = &client.LibrarySync{Accounts: []client.LibrarySyncAccount{{AccountID: "a1", AnchorSize: 50}}}
-	s.Config.Values = map[string]any{"library_sync": map[string]any{"enabled": false}}
+		s, th := liveInProc(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/accounts":
+				stale := listCalls.Add(1) == 1
+				if stale {
+					listHit <- struct{}{}
+					<-listGate
+				}
+				testkit.Reply(w, http.StatusOK, client.AccountList{Accounts: []client.Account{acc(!stale)}})
+			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/library-sync/reset":
+				n := resetCalls.Add(1)
+				resetHit <- struct{}{}
+				if n == 1 {
+					<-resetGate
+					testkit.Fail(w, http.StatusInternalServerError, "internal_error", "reset failed")
+					return
+				}
+				testkit.Reply(w, http.StatusOK, map[string]any{"account": "a1", "cleared": 50})
+			case r.Method == http.MethodPatch && r.URL.Path == "/api/v1/accounts/a1":
+				patchCalls.Add(1)
+				testkit.Reply(w, http.StatusOK, acc(true))
+			case r.Method == http.MethodPut && r.URL.Path == "/api/v1/config":
+				putCalls.Add(1)
+				testkit.Reply(w, http.StatusOK, map[string]any{"config": map[string]any{"library_sync": map[string]any{"enabled": true}}, "persisted": true})
+			default:
+				testkit.Reply(w, http.StatusOK, map[string]any{})
+			}
+		}))
+		settle := th.Until
+		t.Cleanup(func() {
+			relReset.Do(func() { close(resetGate) })
+			relList.Do(func() { close(listGate) })
+		})
+		s.Server.Accounts = []client.Account{acc(false)}
+		s.Server.Sync = &client.LibrarySync{Accounts: []client.LibrarySyncAccount{{AccountID: "a1", AnchorSize: 50}}}
+		s.Config.Values = map[string]any{"library_sync": map[string]any{"enabled": false}}
 
-	s.WatchAccounts()
-	testkit.Await(t, listHit)
-	s.EnableLibrarySync(true, []string{"a1"}, nil, []string{"a1"})
-	testkit.Await(t, resetHit)
-	s.EnableLibrarySync(true, []string{"a1"}, nil, []string{"a1"})
-	select {
-	case <-resetHit:
-		t.Fatal("duplicate concurrent EnableLibrarySync fired")
-	case <-time.After(40 * time.Millisecond):
-	}
-	relReset.Do(func() { close(resetGate) })
-	settle(func() bool { return !s.AccountChanging() && s.Notice.Error })
-	s.EnableLibrarySync(true, []string{"a1"}, nil, []string{"a1"})
-	settle(func() bool {
-		on, _ := s.Config.Value("library_sync.enabled").(bool)
-		return !s.AccountChanging() && on && !s.Config.Saving["library_sync.enabled"] && s.Server.Accounts[0].LibrarySync
+		s.WatchAccounts()
+		testkit.Await(t, listHit)
+		s.EnableLibrarySync(true, []string{"a1"}, nil, []string{"a1"})
+		testkit.Await(t, resetHit)
+		s.EnableLibrarySync(true, []string{"a1"}, nil, []string{"a1"})
+		synctest.Wait()
+		select {
+		case <-resetHit:
+			t.Fatal("duplicate concurrent EnableLibrarySync fired")
+		default:
+		}
+		relReset.Do(func() { close(resetGate) })
+		settle(func() bool { return !s.AccountChanging() && s.Notice.Error })
+		s.EnableLibrarySync(true, []string{"a1"}, nil, []string{"a1"})
+		settle(func() bool {
+			on, _ := s.Config.Value("library_sync.enabled").(bool)
+			return !s.AccountChanging() && on && !s.Config.Saving["library_sync.enabled"] && s.Server.Accounts[0].LibrarySync
+		})
+		relList.Do(func() { close(listGate) })
+		settle(func() bool { return !s.accountsReading })
+		if !s.Server.Accounts[0].LibrarySync || resetCalls.Load() != 2 || patchCalls.Load() != 1 || putCalls.Load() != 1 {
+			t.Fatalf("post-retry: sync=%v calls=%d/%d/%d", s.Server.Accounts[0].LibrarySync, resetCalls.Load(), patchCalls.Load(), putCalls.Load())
+		}
 	})
-	relList.Do(func() { close(listGate) })
-	settle(func() bool { return !s.accountsReading })
-	if !s.Server.Accounts[0].LibrarySync || resetCalls.Load() != 2 || patchCalls.Load() != 1 || putCalls.Load() != 1 {
-		t.Fatalf("post-retry: sync=%v calls=%d/%d/%d", s.Server.Accounts[0].LibrarySync, resetCalls.Load(), patchCalls.Load(), putCalls.Load())
-	}
 }
 
 func TestSetRemoteWrapperSupersededStillNotifiesDone(t *testing.T) {

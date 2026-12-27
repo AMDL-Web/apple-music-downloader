@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"amdl/apps/desktop/internal/testkit"
@@ -36,63 +37,64 @@ func TestSearchUXCancelsSupersededRequests(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			var started atomic.Bool
-			canceled := make(chan struct{}, 1)
-			release := make(chan struct{})
-			defer close(release)
+			synctest.Test(t, func(t *testing.T) {
+				started := make(chan struct{}, 1)
+				canceled := make(chan struct{}, 1)
+				release := make(chan struct{})
+				var closeRelease sync.Once
 
-			s, settle := live(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/api/v1/search" {
-					http.NotFound(w, r)
-					return
-				}
-				term, sf := r.URL.Query().Get("term"), r.URL.Query().Get("storefront")
-				if term == "first" && sf != "jp" {
-					started.Store(true)
-					select {
-					case <-r.Context().Done():
+				s, th := liveInProc(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != "/api/v1/search" {
+						http.NotFound(w, r)
+						return
+					}
+					term, sf := r.URL.Query().Get("term"), r.URL.Query().Get("storefront")
+					if term == "first" && sf != "jp" {
 						select {
-						case canceled <- struct{}{}:
+						case started <- struct{}{}:
 						default:
 						}
-						return
-					case <-release:
+						select {
+						case <-r.Context().Done():
+							select {
+							case canceled <- struct{}{}:
+							default:
+							}
+							return
+						case <-release:
+						}
 					}
+					testkit.Reply(w, http.StatusOK, client.SearchResult{
+						Term:       term,
+						Storefront: sf,
+						Songs:      group(0, hit("song", "s-"+term+"-"+sf)),
+					})
+				}))
+				t.Cleanup(func() { closeRelease.Do(func() { close(release) }) })
+				settle := th.Until
+				s.Server.Accounts = accountsIn("us", "jp")
+				s.WantSearch("first")
+
+				// Pump the UI queue so searchDelay fires and starts the first HTTP request.
+				settle(func() bool { return !s.Search.Sent.IsZero() })
+				testkit.Await(t, started)
+
+				tc.supersede(s)
+
+				select {
+				case <-canceled:
+				case <-time.After(3 * time.Second):
+					t.Fatalf("in-flight search request was not canceled on %s", tc.name)
 				}
-				testkit.Reply(w, http.StatusOK, client.SearchResult{
-					Term:       term,
-					Storefront: sf,
-					Songs:      group(0, hit("song", "s-"+term+"-"+sf)),
-				})
-			}))
-			s.Server.Accounts = accountsIn("us", "jp")
-			s.WantSearch("first")
 
-			// Pump the UI queue so searchDelay fires and starts the first HTTP request.
-			settle(func() bool { return !s.Search.Sent.IsZero() })
-			deadline := time.Now().Add(5 * time.Second)
-			for !started.Load() {
-				if time.Now().After(deadline) {
-					t.Fatal("first search request never reached server")
+				if tc.name == "new term" {
+					settle(func() bool { return s.Search.Term == "second" && s.Search.Status == SearchReady })
+				} else if tc.name == "switch region" {
+					settle(func() bool {
+						return s.Search.Status == SearchReady && s.Search.Result != nil && s.Search.Result.Storefront == "jp"
+					})
 				}
-				time.Sleep(5 * time.Millisecond)
-			}
-
-			tc.supersede(s)
-
-			select {
-			case <-canceled:
-			case <-time.After(3 * time.Second):
-				t.Fatalf("in-flight search request was not canceled on %s", tc.name)
-			}
-
-			if tc.name == "new term" {
-				settle(func() bool { return s.Search.Term == "second" && s.Search.Status == SearchReady })
-			} else if tc.name == "switch region" {
-				settle(func() bool {
-					return s.Search.Status == SearchReady && s.Search.Result != nil && s.Search.Result.Storefront == "jp"
-				})
-			}
+			})
 		})
 	}
 }
