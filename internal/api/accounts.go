@@ -122,6 +122,7 @@ func (s *Server) setAccountToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, CodeStoreError, "save the media-user-token: "+err.Error())
 		return
 	}
+	s.purgeReplayAccount(id)
 	s.accounts.Nudge()
 	s.invalidate(domain.StateAccounts)
 	writeJSON(w, http.StatusOK, s.accountWithToken(r.Context(), a))
@@ -159,6 +160,7 @@ func (s *Server) clearAccountToken(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, CodeStoreError, "drop the media-user-token: "+err.Error())
 		return
 	}
+	s.purgeReplayAccount(id)
 	s.accounts.Nudge()
 	s.invalidate(domain.StateAccounts)
 	writeJSON(w, http.StatusOK, s.accountWithToken(r.Context(), a))
@@ -209,6 +211,9 @@ func (s *Server) updateAccount(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, "update account", err)
 		return
 	}
+	if req.Enabled != nil && !*req.Enabled {
+		s.purgeReplayAccount(a.ID)
+	}
 	s.invalidate(domain.StateAccounts, domain.StateLibrarySync, domain.StateSystem)
 	if s.tokens != nil && req.Enabled != nil && *req.Enabled && a.Enabled && a.State == domain.AccountActive && !a.Locked {
 		waitDur := s.accountEnableWait
@@ -257,6 +262,7 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.librarySync.Forget(id)
+	s.purgeReplayAccount(id)
 	if s.cloud != nil {
 		s.cloud.ForgetAccount(r.Context(), id)
 	}

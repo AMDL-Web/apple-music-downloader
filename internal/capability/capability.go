@@ -426,6 +426,13 @@ var NotExposed = map[string]string{
 	"verifyAllDRMCredentials": "interactive Settings action to verify imported DRM credentials against Apple Music",
 	"verifyDRMCredential":     "interactive Settings action to verify a single DRM credential against Apple Music",
 	"deleteDRMCredential":     "removes an imported DRM credential from the interactive Settings key pool",
+	"getReplayIndex":          "interactive Desktop/WASM Apple Music Replay index; not a CLI or MCP workflow",
+	"getReplayMonths":         "interactive Desktop/WASM Apple Music Replay monthly index; not a CLI or MCP workflow",
+	"getReplayMonthsAbridged": "interactive Desktop/WASM Apple Music Replay Highlight Reel abridged months; not a CLI or MCP workflow",
+	"getReplayPeriod":         "interactive Desktop/WASM Apple Music Replay period summary; not a CLI or MCP workflow",
+	"getReplayViewPage":       "interactive Desktop/WASM Apple Music Replay paginated view; not a CLI or MCP workflow",
+	"getReplayMilestones":     "interactive Desktop/WASM Apple Music Replay milestones; not a CLI or MCP workflow",
+	"getReplayShareAsset":     "interactive Desktop/WASM Apple Music Replay share card generator; not a CLI or MCP workflow",
 }
 
 // Find returns the capability with a command or tool name.

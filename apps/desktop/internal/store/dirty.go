@@ -29,7 +29,8 @@ const (
 	DirtyDRM                               // DRM (Credentials, Capabilities, Loading, Importing, Verifying, Err)
 	DirtyCloudLibrary
 	DirtyRecognize
-	DirtyAll DirtyDomain = (1 << 22) - 1
+	DirtyReplay
+	DirtyAll DirtyDomain = (1 << 23) - 1
 )
 
 // ItemKey identifies a single track item within a job.

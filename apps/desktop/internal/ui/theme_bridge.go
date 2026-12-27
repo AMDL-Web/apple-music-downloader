@@ -49,6 +49,7 @@ var icSliders = uitheme.IcSliders
 var icCopy = uitheme.IcCopy
 var icFolder = uitheme.IcFolder
 var icRecognize = uitheme.IcRecognize
+var icReplay = uitheme.IcReplay
 var icMic = uitheme.IcMic
 var icPlayerPlay = uitheme.IcPlayerPlay
 var icPlayerPause = uitheme.IcPlayerPause

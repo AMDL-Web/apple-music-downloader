@@ -90,6 +90,9 @@ type Deps struct {
 	// DRM manages imported PlayReady (.prd) and Widevine (.wvd) device
 	// credentials (/api/v1/drm/credentials*). Optional: nil answers 503.
 	DRM DRMService
+	// Replay serves Apple Music Replay summaries, views, milestones, and
+	// share assets (/api/v1/replay/*). Optional: nil answers 503.
+	Replay ReplayService
 	// AccountStorefront is the default account's storefront
 	// (internal/media#Downloader.AccountStorefront): POST /lookup reads a
 	// song, album or playlist whose storefront no account serves there, as
@@ -132,6 +135,7 @@ type Server struct {
 	player            playerrpc.Service
 	themes            ThemesService
 	drm               DRMService
+	replay            ReplayService
 	// now is the clock of GET /system uptime and the GET /stats window and
 	// cache; nil means time.Now.
 	now        func() time.Time
@@ -243,6 +247,7 @@ func New(deps Deps) (*Server, error) {
 		player:            deps.Player,
 		themes:            deps.Themes,
 		drm:               deps.DRM,
+		replay:            deps.Replay,
 		storageProbeSem:   make(chan struct{}, 1),
 		mediaCDNOpt:       newMediaCDNOptimizer(),
 		mediaCDNAuto:      newMediaCDNAuto(),
@@ -394,6 +399,13 @@ func (s *Server) routes() []route {
 		{http.MethodGet, "/api/v1/apple-library/{kind}", h(s.appleLibraryList)},
 		{http.MethodGet, "/api/v1/apple-library/albums/{album_id}", h(s.appleLibraryAlbum)},
 		{http.MethodGet, "/api/v1/apple-library/playlists/{playlist_id}/tracks", h(s.appleLibraryPlaylistTracks)},
+		{http.MethodGet, "/api/v1/replay/index", h(s.replayIndex)},
+		{http.MethodGet, "/api/v1/replay/years/{year}/months", h(s.replayMonths)},
+		{http.MethodGet, "/api/v1/replay/years/{year}/abridged", h(s.replayMonthsAbridged)},
+		{http.MethodGet, "/api/v1/replay/years/{year}/milestones", h(s.replayMilestones)},
+		{http.MethodGet, "/api/v1/replay/periods/{period_id}", h(s.replayPeriod)},
+		{http.MethodGet, "/api/v1/replay/periods/{period_id}/views/{view}", h(s.replayViewPage)},
+		{http.MethodGet, "/api/v1/replay/periods/{period_id}/share-asset", h(s.replayShareAsset)},
 		{http.MethodGet, "/api/v1/wrapper/status", h(s.wrapperStatus)},
 		{http.MethodPost, "/api/v1/wrapper/login", h(s.wrapperLogin)},
 		{http.MethodPost, "/api/v1/wrapper/login/{login_id}/2fa", h(s.wrapperTwoStep)},

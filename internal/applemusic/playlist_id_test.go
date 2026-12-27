@@ -19,6 +19,10 @@ func TestParsePlaylistID(t *testing.T) {
 			wantKind: PlaylistCatalogCurated, wantCatalog: true, wantValidCat: true, wantStr: "pl.f4d106fed2bd41149aaacabb233eb5eb",
 		},
 		{
+			name: "replay personalized catalog", raw: "pl.rp-a700f16AklzR",
+			wantKind: PlaylistCatalogCurated, wantCatalog: true, wantValidCat: true, wantStr: "pl.rp-a700f16AklzR",
+		},
+		{
 			name: "user shared catalog", raw: "pl.u-abcDEF_123.4",
 			wantKind: PlaylistCatalogUser, wantCatalog: true, wantUserShared: true, wantValidCat: true, wantStr: "pl.u-abcDEF_123.4",
 		},
