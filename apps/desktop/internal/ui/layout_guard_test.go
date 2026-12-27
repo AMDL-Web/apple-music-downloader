@@ -52,6 +52,33 @@ func visibleTarget(t *testing.T, tt *ui.Tester, role ui.AccessRole, name string)
 	return full
 }
 
+// Measure the painted border enclosing a control in window DIPs. The glass
+// can extend beyond its hit target or include a border outside its padding.
+func enclosingGlassBorder(t *testing.T, tt *ui.Tester, width float32, name string, target ui.Rect) ui.Rect {
+	t.Helper()
+	scene := tt.Scene()
+	scale := float32(scene.Width) / width
+	var capsule ui.Rect
+	for _, op := range scene.Ops {
+		if op.Border[0] == 0 {
+			continue
+		}
+		r := op.Transform.Bounds(op.Rect)
+		box := ui.Rect{X: r.X / scale, Y: r.Y / scale, W: r.W / scale, H: r.H / scale}
+		if !box.Contains(target.Center()) || box.H <= target.H {
+			continue
+		}
+		if !capsule.Empty() {
+			t.Fatalf("%s: ambiguous borders %v and %v around %v DIP", name, capsule, box, target)
+		}
+		capsule = box
+	}
+	if capsule.Empty() {
+		t.Fatalf("%s: missing glass border around %v DIP", name, target)
+	}
+	return capsule
+}
+
 // Allow half a window DIP for layout snapping.
 const centerTolerance = .5
 
