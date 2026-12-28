@@ -505,7 +505,8 @@ func wrap(schema map[string]any, run runner) mcp.ToolHandler {
 }
 
 // checkArgs rejects an argument the tool does not declare and one of the wrong
-// JSON type, naming the field. A null counts as absent.
+// JSON type, naming the field. Null usually counts as absent, but omitting
+// replace_slots would opt a reset out of overwrite checks.
 func checkArgs(schema map[string]any, args map[string]any) error {
 	props, _ := schema["properties"].(map[string]any)
 	names := make([]string, 0, len(args))
@@ -519,7 +520,7 @@ func checkArgs(schema map[string]any, args map[string]any) error {
 		}
 	}
 	for _, name := range names {
-		if args[name] == nil {
+		if args[name] == nil && name != "replace_slots" {
 			delete(args, name)
 			continue
 		}

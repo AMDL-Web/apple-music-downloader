@@ -51,7 +51,7 @@ by meaning.
 | `library get <id>`, `library playlist <id>`, `library summary` | `GET /library/albums/{id}`, `GET /library/playlists/{id}`, `GET /library/summary` | read |
 | `library add --urls [--codecs] [--now] [--include all\|albums\|singles\|live\|compilations\|appears_on\|raw]` | `POST /library/add` | write |
 | `library download <kind> <id> [--codec] [--songs] [--now]`, `library pause <kind> <id>`, `library resume <kind> <id>` | `POST /library/{kind}/{id}/download`, `…/pause`, `…/resume` | write |
-| `library reset <kind> <id> --what [--slot] [--songs] [--codecs] [--states]`, `library reset-all --what --filter <json> [--kind]` | `POST /library/{kind}/{id}/reset`, `POST /library/reset` | destructive |
+| `library reset <kind> <id> --what [--slot] [--songs] [--codecs] [--states] [--replace-slots]`, `library reset-all --what --filter <json> [--kind]` | `POST /library/{kind}/{id}/reset`, `POST /library/reset` | destructive |
 | `library repair-alac <kind> <id>` | `POST /library/{kind}/{id}/repair-alac` | write |
 | `library delete <kind> <id>` | `DELETE /library/{kind}/{id}` | destructive |
 | `library check [--kind --id] [--force] [--wait] [--timeout]`, `library check-status [--check-id <id>]` | `POST`/`GET /library/check` | write, read |
@@ -133,8 +133,21 @@ with every track done answers `already_downloaded` and queues nothing, ignoring 
 carries a `hint` naming `library download <kind> <id> --codec <codec>`, which adds that quality
 as a second file. `library reset`
 downloads it again (`--what audio`), and `library check` then `library reset --what audio
---states missing` brings back files deleted outside amdl. `{kind}` is `albums` or
-`playlists`. `jobs list` is the history: one job per download.
+--states missing` brings back files deleted outside amdl. `{kind}` is `albums`,
+`playlists` or `music-videos`. `jobs list` shows one job per download.
+
+For an `audio` or `all` reset of one record, keep the track and slot filters and
+pass the files approved for replacement with `--replace-slots 101:main,102:aac`.
+Use `--replace-slots=` to allow no replacements. Omitting the flag keeps the
+legacy behavior without this check. If another existing file would be replaced,
+the reset stops with `overwrite_changed` (exit 4) before any changes. Review the
+files again and keep the guard on retries. The MCP tool `reset_resource` takes
+`replace_slots` as a string array, with `[]` for none. It rejects `null`.
+
+`hooks set` and `set_hook` keep omitted settings. For an existing webhook,
+`--job-types=` matches all job types, `--body=` restores the default JSON payload
+and `--secret=` clears the signing secret. In MCP, use `job_types: []` and empty
+strings for `body` and `secret`.
 
 ## Output
 

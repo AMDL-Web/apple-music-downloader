@@ -106,6 +106,8 @@ func TestMetaCommandsSchemaSearchAndSetup(t *testing.T) {
 		{"library check", exitJobFailed},
 		{"library check", exitWaitTimeout},
 		{"library check-status", exitNotFound},
+		{"library reset", exitConflict},
+		{"library reset", exitNotFound},
 		{"wrapper login", exitAuth},
 		{"jobs delete", exitConfirm},
 	} {
@@ -370,6 +372,7 @@ func TestDryRunDoesNotContactBackend(t *testing.T) {
 		{[]string{"accounts", "set", "JP", "--default"}, "/api/v1/accounts/JP"},
 		{[]string{"apple-library", "sync", "--account", "b@icloud.com"}, `"account":"b@icloud.com"`},
 		{[]string{"wrapper", "logout", "--account-id", "b2"}, `"account_id":"b2"`},
+		{[]string{"library", "reset", "albums", "7", "--what", "audio", "--replace-slots", ""}, `"replace_slots":[]`},
 		{[]string{"jobs", "retry", "job_x", "--server", "embedded"}, "/api/v1/downloads/job_x/retry"},
 		{[]string{"service", "install"}, "4242"},
 		{[]string{"service", "uninstall"}, `"action":"uninstall"`},
