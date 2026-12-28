@@ -60,3 +60,62 @@ check_update(Path.cwd(), Path('AMDL.app'), Path('test.tar.gz'), Path('update.jso
   writeFileSync(ticket, 'replacement ticket');
   assert.match(check('darwin-arm64').stderr, /Update differs from stapled app/);
 });
+
+test('unsigned mkdmg image keeps its volume, raw and sparse runs, CRCs and final offset in ULMO', options, (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), 'darwin-ulmo-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const result = spawnSync('python3', ['-B', '-c', `
+import lzma, plistlib, struct, zlib
+from pathlib import Path
+from ulmo import convert_to_ulmo
+
+source, target = Path('unsigned.dmg'), Path('output.dmg')
+first, last = b'A' * 1048576, bytes(range(256)) * 2
+volume = first + bytes(512) + last
+compressed = zlib.compress(first)
+data = compressed + last
+table = bytearray(204)
+struct.pack_into('>4sIQQ', table, 0, b'mish', 1, 0, 2050)
+struct.pack_into('>III', table, 64, 2, 32, zlib.crc32(volume))
+struct.pack_into('>I', table, 200, 4)
+for run in [(0x80000005, 0, 2048, 0, len(compressed)), (0, 2048, 1, len(compressed), 0),
+            (1, 2049, 1, len(compressed), 512), (0xffffffff, 2050, 0, len(data), 0)]:
+    table.extend(struct.pack('>I4xQQQQ', *run))
+xml = plistlib.dumps({'resource-fork': {'blkx': [{'Data': bytes(table)}]}})
+tail = bytearray(512)
+struct.pack_into('>4sII', tail, 0, b'koly', 4, 512)
+struct.pack_into('>Q', tail, 32, len(data))
+struct.pack_into('>III', tail, 80, 2, 32, zlib.crc32(data))
+struct.pack_into('>QQ', tail, 216, len(data), len(xml))
+struct.pack_into('>III', tail, 352, 2, 32, zlib.crc32(table[72:76]))
+struct.pack_into('>Q', tail, 492, 2050)
+source.write_bytes(data + xml + tail)
+convert_to_ulmo(source, target)
+
+image = target.read_bytes()
+end = image[-512:]
+pos, length = struct.unpack_from('>QQ', end, 216)
+assert pos + length == len(image) - 512 and pos < len(data)
+assert struct.unpack_from('>Q', end, 32) == (pos,)
+assert struct.unpack_from('>I', end, 88) == (zlib.crc32(image[:pos]),)
+assert end[352:] == tail[352:]
+out = plistlib.loads(image[pos:-512])['resource-fork']['blkx'][0]['Data']
+assert out[:204] == table[:204]
+runs = list(struct.iter_unpack('>I4xQQQQ', out[204:]))
+assert runs == [(0x80000008, 0, 2048, 0, pos-512), (0, 2048, 1, pos-512, 0),
+                (1, 2049, 1, pos-512, 512), (0xffffffff, 2050, 0, pos, 0)]
+assert lzma.decompress(image[:pos-512]) + bytes(512) + image[pos-512:pos] == volume
+
+for index in (0, -512 + 296):
+    broken = bytearray(data + xml + tail)
+    broken[index] ^= 1
+    source.write_bytes(broken)
+    try:
+        convert_to_ulmo(source, target)
+    except ValueError:
+        assert target.read_bytes() == image
+    else:
+        raise AssertionError('accepted corrupt or already signed image')
+`], { cwd, encoding: 'utf8', env: { PATH: process.env.PATH, PYTHONPATH: action } });
+  assert.equal(result.status, 0, result.stderr);
+});

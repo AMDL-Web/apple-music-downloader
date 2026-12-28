@@ -400,6 +400,30 @@ runs:
         fi
         ls -l ../out/packages ../out/manifests
 
+    - name: Compress Debian installer payloads
+      if: inputs.target-os == 'Linux' && inputs.main != 'true'
+      shell: bash
+      working-directory: apps/desktop/out/packages
+      run: |
+        set -euo pipefail
+        # MyGo emits gzip only. Preserve the control archive and the exact tar
+        # stream (including ownership and modes), independent of the updater.
+        work=$(mktemp -d .repack.XXXXXXXX)
+        trap 'rm -rf "$work"' EXIT
+        for deb in ./*.deb; do
+          if [[ $(ar t "$deb") != $'debian-binary\ncontrol.tar.gz\ndata.tar.gz' ]]; then
+            echo "::error::Unexpected MyGo package members in $deb"
+            exit 1
+          fi
+          ar p "$deb" debian-binary > "$work/debian-binary"
+          ar p "$deb" control.tar.gz > "$work/control.tar.gz"
+          ar p "$deb" data.tar.gz | gzip -dc > "$work/data.tar"
+          xz -T1 -6 -c "$work/data.tar" > "$work/data.tar.xz"
+          (cd "$work" && ar rcD new.deb debian-binary control.tar.gz data.tar.xz)
+          ar p "$work/new.deb" data.tar.xz | xz -dc | cmp - "$work/data.tar"
+          mv "$work/new.deb" "$deb"
+        done
+
     - name: Verify desktop packages
       shell: bash
       env:

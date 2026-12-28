@@ -554,3 +554,34 @@ check_update(Path.cwd(), Path('AMDL.app'), Path('${archiveName}'), Path('update-
   assert.match(actionYml, /if \[ "\$MAIN" = "true" \] && \[ "\$ARCH" != "arm64" \]/);
   assert.match(actionYml, /if \[ "\$MAIN" != "true" \]; then/);
 });
+
+test('Linux installers keep the control archive and exact tar stream when switching to XZ',
+  { skip: process.platform !== 'linux' }, (t) => {
+    const script = extractActionStepScript('.github/actions/desktop-build/action.yml', 'Compress Debian installer payloads');
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'amdl-deb-'));
+    t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+    const run = (cmd, ...args) => execFileSync(cmd, args, { cwd });
+    const deb = 'amdl-desktop_2.8.1_arm64.deb';
+    fs.writeFileSync(path.join(cwd, 'debian-binary'), '2.0\n');
+    fs.writeFileSync(path.join(cwd, 'control'), 'Package: amdl-desktop\nArchitecture: arm64\n');
+    fs.writeFileSync(path.join(cwd, 'amdl-desktop'), 'executable', { mode: 0o755 });
+    run('tar', 'czf', 'control.tar.gz', 'control');
+    run('tar', 'czf', 'data.tar.gz', 'amdl-desktop');
+    run('ar', 'rc', deb, 'debian-binary', 'control.tar.gz', 'data.tar.gz');
+    const update = 'amdl-desktop-2.8.1-linux-arm64.tar.gz';
+    fs.copyFileSync(path.join(cwd, 'data.tar.gz'), path.join(cwd, update));
+
+    run('bash', '-c', script);
+    assert.deepEqual(run('ar', 'p', deb, 'control.tar.gz'), fs.readFileSync(path.join(cwd, 'control.tar.gz')));
+    assert.deepEqual(run('ar', 'p', deb, 'debian-binary'), Buffer.from('2.0\n'));
+    const data = execFileSync('xz', ['-dc'], { input: run('ar', 'p', deb, 'data.tar.xz') });
+    assert.deepEqual(data, run('gzip', '-dc', 'data.tar.gz'));
+    assert.deepEqual(fs.readFileSync(path.join(cwd, update)), fs.readFileSync(path.join(cwd, 'data.tar.gz')));
+
+    // Never strip an unknown member (for example a future package signature).
+    fs.rmSync(path.join(cwd, deb));
+    run('ar', 'rc', deb, 'debian-binary', 'control.tar.gz', 'data.tar.gz', 'control');
+    const original = fs.readFileSync(path.join(cwd, deb));
+    assert.notEqual(spawnSync('bash', ['-c', script], { cwd }).status, 0);
+    assert.deepEqual(fs.readFileSync(path.join(cwd, deb)), original);
+  });
