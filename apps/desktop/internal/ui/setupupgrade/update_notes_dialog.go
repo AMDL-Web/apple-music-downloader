@@ -391,8 +391,11 @@ func (a View) UpdateNotesDialog() {
 					uikit.Button(uikit.ButtonPlain, locales.ActionClose(), nil).OnClick(a.CloseUpdateNotes)
 				case updater.PhaseFailed:
 					uikit.Button(uikit.ButtonPlain, locales.ActionClose(), nil).OnClick(a.CloseUpdateNotes)
-					if k.canInstall && k.hasInstall {
-						uikit.Button(uikit.ButtonPrimary, locales.ActionTryAgain(), uitheme.IcDown).OnClick(install)
+					if u.CanCheck() {
+						uikit.Button(uikit.ButtonPrimary, locales.ActionTryAgain(), nil).OnClick(func() {
+							u.Retry()
+							a.Sync()
+						})
 					}
 				case updater.PhaseReadyToRestart:
 					uikit.Button(uikit.ButtonPlain, locales.ActionClose(), nil).OnClick(a.CloseUpdateNotes)

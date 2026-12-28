@@ -741,3 +741,76 @@ func TestSettingsUpdatesChannelConfirmation(t *testing.T) {
 		t.Fatal("returning to Stable should apply immediately")
 	}
 }
+
+func TestSettingsUpdatesRetryPreservesIntent(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, tc := range []struct {
+		name            string
+		dialog, install bool
+	}{
+		{"settings check", false, false},
+		{"dialog check", true, false},
+		{"dialog install", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			posted := make(chan func(), 4)
+			var checks, installs atomic.Int32
+			install := func(context.Context, func(int64, int64)) error {
+				installs.Add(1)
+				return nil
+			}
+			u := updater.New(func(fn func()) { posted <- fn }, updater.Deps{
+				Enabled:        func() bool { return true },
+				CurrentVersion: func() string { return "2.8.0" },
+				Check: func(context.Context, updater.Channel) (*updater.Release, error) {
+					if checks.Add(1) == 1 {
+						return nil, context.DeadlineExceeded
+					}
+					return &updater.Release{Version: "2.8.5", Install: install}, nil
+				},
+			})
+			defer u.Close()
+			u.State = updater.PhaseAvailable
+			u.Available = &updater.Release{Version: "2.8.1", Install: install}
+			a, _ := newTestApp(remoteSettings())
+			a.Updater = u
+			a.GoSettings("updates")
+			tt := stillTester(a.View, 1280, 900)
+			defer tt.Close()
+			if tc.dialog {
+				a.OpenUpdateNotes()
+			}
+			tt.Frame()
+			deliver := func() {
+				t.Helper()
+				select {
+				case fn := <-posted:
+					fn()
+					a.SyncUpdater()
+					tt.Frame()
+				case <-time.After(3 * time.Second):
+					t.Fatal("no updater result")
+				}
+			}
+			if tc.install {
+				u.Install()
+			} else {
+				u.CheckNow() // Menu check with an existing offer.
+			}
+			deliver()
+			if err := tt.Click(locales.ActionTryAgain()); err != nil {
+				t.Fatal(err)
+			}
+			deliver()
+			if tc.install {
+				deliver()
+				if u.Installed != "2.8.5" || installs.Load() != 1 {
+					t.Fatalf("retry installed %q %d times", u.Installed, installs.Load())
+				}
+			} else if u.State != updater.PhaseAvailable || u.Available.Version != "2.8.5" || installs.Load() != 0 {
+				t.Fatalf("retrying a menu check must only show the new offer, phase=%v installs=%d", u.State, installs.Load())
+			}
+		})
+	}
+}

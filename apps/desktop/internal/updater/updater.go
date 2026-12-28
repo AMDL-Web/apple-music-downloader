@@ -254,6 +254,7 @@ type Updater struct {
 	Err                string
 	Manual             bool
 	Prefs              Preferences
+	retryInstall       bool // meaningful only in PhaseFailed
 
 	mu           sync.Mutex
 	closed       bool
@@ -548,6 +549,7 @@ func (u *Updater) CheckNow() {
 	if u.State == PhaseChecking || u.State == PhaseDownloading || u.State == PhaseReadyToRestart {
 		return
 	}
+	u.retryInstall = false
 	if u.Demo {
 		u.State = PhaseFailed
 		u.Err = locales.UpdaterErrDemoUnavailable()
@@ -568,13 +570,26 @@ func (u *Updater) CheckNow() {
 // Install rechecks the selected channel before using a signed installer.
 // The prompt may have been open across several releases.
 func (u *Updater) Install() {
-	if u.State != PhaseAvailable && u.State != PhaseFailed {
+	if u.State != PhaseAvailable {
 		return
 	}
 	if !u.CanInstall || !u.CanCheck() || u.Available == nil || u.Available.Install == nil {
 		return
 	}
 	u.beginCheck(checkForInstall)
+}
+
+// Retry repeats the failed action. A menu check can leave an earlier offer
+// visible, so the presence of an installer does not imply consent to use it.
+func (u *Updater) Retry() {
+	if u.State != PhaseFailed {
+		return
+	}
+	if u.retryInstall {
+		u.beginCheck(checkForInstall)
+	} else {
+		u.CheckNow()
+	}
 }
 
 // Cancel requests cancellation. Keep switching and retries locked until the
@@ -715,6 +730,7 @@ func (u *Updater) finishCheck(kind checkKind, ch Channel, rel *Release, targetVe
 	if err != nil {
 		if manual {
 			u.State = PhaseFailed
+			u.retryInstall = kind == checkForInstall
 			u.Err = formatUpdateError(err, stageCheck, u.Current, ch)
 		}
 		if u.Prefs.AutoCheck && u.CanCheck() {
@@ -840,6 +856,7 @@ func (u *Updater) beginInstall(rel *Release) {
 					return
 				}
 				u.State = PhaseFailed
+				u.retryInstall = true
 				u.Err = formatUpdateError(err, stageInstall, u.Current, u.Channel())
 				if u.Prefs.AutoCheck && u.CanCheck() {
 					u.schedule(u.retryInterval())

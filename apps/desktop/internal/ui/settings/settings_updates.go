@@ -570,15 +570,9 @@ func (a View) updateStatusCard(u *updater.Updater) {
 			status = locales.UpdatesCheckFailed()
 		}
 		updateRowTitle(updateGlyphBad, title, titleLink, nil, status, func() {
-			switch {
-			case u.Available != nil && u.CanInstall && u.Available.Install != nil:
+			if u.CanCheck() {
 				uikit.Button(uikit.ButtonPlain, locales.ActionTryAgain(), nil).OnClick(func() {
-					u.Install()
-					a.Sync()
-				})
-			case u.CanCheck():
-				uikit.Button(uikit.ButtonPlain, locales.ActionTryAgain(), nil).OnClick(func() {
-					u.CheckNow()
+					u.Retry()
 					a.Sync()
 				})
 			}
