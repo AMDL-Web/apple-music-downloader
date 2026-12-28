@@ -105,6 +105,9 @@ func (u *Updater) SwitchChannel(ch Channel, save func()) {
 	go func() {
 		defer cancel()
 		rel, err := u.deps.Probe(ctx, current, ch)
+		if err == nil {
+			err = ctx.Err()
+		}
 		u.postIfOpen(func() {
 			if id != u.probeID {
 				return
@@ -121,10 +124,10 @@ func (u *Updater) SwitchChannel(ch Channel, save func()) {
 				}
 				return
 			}
-			u.approved = ch
+			u.approved, u.approvedRelease = ch, rel
 			save()
-			u.approved = ""
-			if u.Channel() != ch {
+			u.approved, u.approvedRelease = "", nil
+			if u.Channel() != ch || u.State == PhaseReadyToRestart || u.State == PhaseDownloading {
 				return
 			}
 			u.finishCheck(checkSwitch, ch, rel, current, nil)

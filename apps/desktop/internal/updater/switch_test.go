@@ -184,3 +184,30 @@ func TestChannelReleaseSearchPaginatesByPlatform(t *testing.T) {
 		t.Fatalf("release=%+v error=%v", r, err)
 	}
 }
+
+func TestChannelSwitchReusesSameRelease(t *testing.T) {
+	t.Parallel()
+	pending, duplicate := &testPrepared{}, &testPrepared{}
+	h := newHarness(t, Deps{
+		CurrentVersion: func() string { return "2.8.0" },
+		Enabled:        func() bool { return true },
+		Probe: func(context.Context, string, Channel) (*Release, error) {
+			return stagedRelease("2.8.1", duplicate), nil
+		},
+	})
+	h.onUI(func(u *Updater) {
+		u.ApplyPreferences(Preferences{Channel: ChannelStable, AutoCheck: true, AutoDownload: true})
+		u.Start()
+		u.finishCheck(checkAutomatic, ChannelStable, stagedRelease("2.8.1", pending), "", nil)
+	})
+	h.waitFor(t, func(u *Updater) bool { return u.State == PhaseReadyToRestart })
+	h.onUI(func(u *Updater) {
+		u.SwitchChannel(ChannelRC, func() { p := u.Prefs; p.Channel = ChannelRC; u.ApplyPreferences(p) })
+	})
+	h.waitFor(t, func(u *Updater) bool { return u.Channel() == ChannelRC && u.State == PhaseReadyToRestart })
+	h.onUI(func(u *Updater) {
+		if err := u.CommitPending(); err != nil || pending.commits != 1 || pending.discards != 0 || duplicate.commits != 0 {
+			t.Fatalf("shared release downloaded again: %v original=%+v duplicate=%+v", err, pending, duplicate)
+		}
+	})
+}

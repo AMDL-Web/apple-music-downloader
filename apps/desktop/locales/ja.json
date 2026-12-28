@@ -999,7 +999,7 @@
   "updatesChannelMainWarning": "更新が頻繁で不安定な場合があります。自動で旧版には戻りません。",
   "updatesSwitchChannel": "切り替える",
   "updatesChannelChecking": "切り替え先のバージョンを確認中…",
-  "updatesChannelRestartHelp": "切り替えるとダウンロード済みの更新は破棄されます。",
+  "updatesChannelRestartHelp": "切り替え先と同じ更新パッケージのみを保持します。",
   "updatesChannelOlder": "{channel} は実行中のバージョンより古いため、切り替えられません。",
   "updatesChannelSaveFailed": "更新チャンネルを保存できません。再試行してください。",
   "updatesChannelUnknown": "切り替え先のコミットを確認できません。後で再試行してください。",

@@ -12013,13 +12013,13 @@ func (msgs Messages) UpdatesChannelChecking() string {
 	return Catalog.Format(msgs.locale, "updatesChannelChecking", nil)
 }
 
-// UpdatesChannelRestartHelp says "Switching channels discards the pending update."
+// UpdatesChannelRestartHelp says "Switching keeps this download only if the new channel offers the same build."
 // in the language the app shows.
 func UpdatesChannelRestartHelp() string {
 	return Catalog.Say("updatesChannelRestartHelp", nil)
 }
 
-// UpdatesChannelRestartHelp says "Switching channels discards the pending update."
+// UpdatesChannelRestartHelp says "Switching keeps this download only if the new channel offers the same build."
 // in the language of msgs.
 func (msgs Messages) UpdatesChannelRestartHelp() string {
 	return Catalog.Format(msgs.locale, "updatesChannelRestartHelp", nil)

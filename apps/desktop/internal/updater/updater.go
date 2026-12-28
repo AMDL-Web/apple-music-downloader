@@ -317,6 +317,7 @@ type Updater struct {
 	probeCancel        context.CancelFunc
 	probeID            uint64
 	approved           Channel
+	approvedRelease    *Release
 	retryInstall       bool // meaningful only in PhaseFailed
 
 	mu           sync.Mutex
@@ -559,6 +560,16 @@ func (u *Updater) ApplyPreferences(p Preferences) {
 	p.Channel = nextCh
 	u.Prefs = p
 	channelChanged := nextCh != prevCh
+	// Stable and RC can point at the very same platform release. Only
+	// reuse an exact build, never another build from the same commit.
+	if channelChanged && u.approvedRelease != nil && u.Available != nil &&
+		(u.State == PhaseReadyToRestart || u.State == PhaseDownloading) &&
+		DisplayVersion(u.Available.Version) == DisplayVersion(u.approvedRelease.Version) {
+		u.deps.SetChannel(nextCh)
+		u.CheckedAt = u.deps.Now()
+		u.stopTimer()
+		return
+	}
 	if channelChanged {
 		// Cancel any in-flight check and invalidate its generation so stale
 		// responses from the previous channel can never overwrite state.

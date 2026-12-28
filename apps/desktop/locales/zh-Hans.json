@@ -999,7 +999,7 @@
   "updatesChannelMainWarning": "Main 更新频繁，可能出现崩溃或功能异常。切回其他渠道不会自动降级。",
   "updatesSwitchChannel": "切换渠道",
   "updatesChannelChecking": "正在检查目标渠道的版本…",
-  "updatesChannelRestartHelp": "切换成功后将丢弃当前下载的更新。",
+  "updatesChannelRestartHelp": "切换后仅保留与目标渠道相同的更新包。",
   "updatesChannelOlder": "{channel} 比当前运行的版本旧，暂时无法切换。",
   "updatesChannelSaveFailed": "无法保存更新渠道，请重试。",
   "updatesChannelUnknown": "无法确认目标版本的提交，请稍后重试。",

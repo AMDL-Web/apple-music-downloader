@@ -999,7 +999,7 @@
   "updatesChannelMainWarning": "Main 更新頻繁，可能發生當機或功能異常。切回其他頻道不會自動降級。",
   "updatesSwitchChannel": "切換頻道",
   "updatesChannelChecking": "正在檢查目標頻道的版本…",
-  "updatesChannelRestartHelp": "切換成功後將捨棄目前下載的更新。",
+  "updatesChannelRestartHelp": "切換後只保留與目標頻道相同的更新套件。",
   "updatesChannelOlder": "{channel} 比目前執行的版本舊，暫時無法切換。",
   "updatesChannelSaveFailed": "無法儲存更新頻道，請重試。",
   "updatesChannelUnknown": "無法確認目標版本的提交，請稍後再試。",
