@@ -72,7 +72,7 @@ func TestCheckGitHubRelease(t *testing.T) {
 
 	// Stable newer release found.
 	rel, err := CheckGitHubRelease(context.Background(), srv.Client(), srv.URL, "org/app", "v2.1.2", false)
-	if err != nil || rel == nil || rel.Version != "2.2.0" || rel.Install != nil {
+	if err != nil || rel == nil || rel.Version != "2.2.0" || rel.Prepare != nil {
 		t.Fatalf("stable check: %+v, %v", rel, err)
 	}
 	// Already on latest stable.
@@ -388,25 +388,25 @@ func TestCheckGitHubReleaseFallsBackToWebOnRateLimit(t *testing.T) {
 	defer srv.Close()
 
 	// Stable fallback resolves v2.6.0 via /releases/latest redirect.
-	rel, err := checkGitHubReleaseForTarget(context.Background(), srv.Client(), srv.URL, srv.URL, "org/app", "v2.5.3", false, "linux", "arm64")
+	rel, err := checkGitHubReleaseForTarget(context.Background(), srv.Client(), srv.URL, srv.URL, "org/app", "v2.5.3", releaseSelection{}, "linux", "arm64")
 	if err != nil || rel == nil || rel.Version != "2.6.0" {
 		t.Fatalf("stable web fallback = %+v, %v; want 2.6.0", rel, err)
 	}
 
 	// Prerelease fallback picks v2.6.1-rc.1 for darwin/arm64.
-	rel, err = checkGitHubReleaseForTarget(context.Background(), srv.Client(), srv.URL, srv.URL, "org/app", "v2.6.0", true, "darwin", "arm64")
+	rel, err = checkGitHubReleaseForTarget(context.Background(), srv.Client(), srv.URL, srv.URL, "org/app", "v2.6.0", releaseSelection{includeRC: true}, "darwin", "arm64")
 	if err != nil || rel == nil || rel.Version != "2.6.1-rc.1" {
 		t.Fatalf("darwin/arm64 prerelease web fallback = %+v, %v; want 2.6.1-rc.1", rel, err)
 	}
 
 	// Prerelease fallback skips narrowed RC for linux/arm64 and resolves v2.6.0.
-	rel, err = checkGitHubReleaseForTarget(context.Background(), srv.Client(), srv.URL, srv.URL, "org/app", "v2.5.3", true, "linux", "arm64")
+	rel, err = checkGitHubReleaseForTarget(context.Background(), srv.Client(), srv.URL, srv.URL, "org/app", "v2.5.3", releaseSelection{includeRC: true}, "linux", "arm64")
 	if err != nil || rel == nil || rel.Version != "2.6.0" {
 		t.Fatalf("linux/arm64 prerelease web fallback = %+v, %v; want 2.6.0", rel, err)
 	}
 
 	// Already on v2.6.0 for linux/arm64 reports up-to-date.
-	rel, err = checkGitHubReleaseForTarget(context.Background(), srv.Client(), srv.URL, srv.URL, "org/app", "v2.6.0", true, "linux", "arm64")
+	rel, err = checkGitHubReleaseForTarget(context.Background(), srv.Client(), srv.URL, srv.URL, "org/app", "v2.6.0", releaseSelection{includeRC: true}, "linux", "arm64")
 	if err != nil || rel != nil {
 		t.Fatalf("linux/arm64 up-to-date web fallback = %+v, %v; want nil", rel, err)
 	}
@@ -475,17 +475,17 @@ func TestManualCheckInstallCancelAndRestart(t *testing.T) {
 		Check: func(context.Context, Channel) (*Release, error) {
 			return &Release{
 				Version: "2.2.0",
-				Install: func(ctx context.Context, progress func(downloaded, total int64)) error {
+				Prepare: func(ctx context.Context, progress func(downloaded, total int64)) (Prepared, error) {
 					n := attempt.Add(1)
 					progress(50, 100)
 					installStarted <- struct{}{}
 					if n == 1 {
 						<-ctx.Done()
-						return ctx.Err()
+						return nil, ctx.Err()
 					}
 					<-blockInstall
 					progress(100, 100)
-					return nil
+					return &testPrepared{}, nil
 				},
 			}, nil
 		},
@@ -539,9 +539,9 @@ func TestAutoCheckAndAutoDownloadRespectSkippedVersion(t *testing.T) {
 		Check: func(context.Context, Channel) (*Release, error) {
 			return &Release{
 				Version: "2.2.0",
-				Install: func(context.Context, func(int64, int64)) error {
+				Prepare: func(context.Context, func(int64, int64)) (Prepared, error) {
 					installs.Add(1)
-					return nil
+					return &testPrepared{}, nil
 				},
 			}, nil
 		},
@@ -627,11 +627,11 @@ func TestCancelReschedulesAutomaticChecks(t *testing.T) {
 			if !cancelled.Load() {
 				return &Release{
 					Version: "2.2.0",
-					Install: func(ctx context.Context, _ func(int64, int64)) error {
+					Prepare: func(ctx context.Context, _ func(int64, int64)) (Prepared, error) {
 						installStarted <- struct{}{}
 						<-ctx.Done()
 						cancelled.Store(true)
-						return ctx.Err()
+						return nil, ctx.Err()
 					},
 				}, nil
 			}
@@ -692,9 +692,9 @@ func TestBreakingUpdateOverridesAutoDownload(t *testing.T) {
 			return &Release{
 				Version: "3.0.0",
 				Notes:   breakingNotes,
-				Install: func(context.Context, func(int64, int64)) error {
+				Prepare: func(context.Context, func(int64, int64)) (Prepared, error) {
 					installs.Add(1)
-					return nil
+					return &testPrepared{}, nil
 				},
 			}, nil
 		},
@@ -753,9 +753,9 @@ func TestImportantNonBreakingUpdateStillAutoDownloads(t *testing.T) {
 			return &Release{
 				Version: "2.8.0",
 				Notes:   notes,
-				Install: func(context.Context, func(int64, int64)) error {
+				Prepare: func(context.Context, func(int64, int64)) (Prepared, error) {
 					installs.Add(1)
-					return nil
+					return &testPrepared{}, nil
 				},
 			}, nil
 		},
@@ -1014,7 +1014,7 @@ func TestChannelSwitchCancelsInFlightCheckAndDropsStaleResponse(t *testing.T) {
 			return &Release{
 				Version:   "2.8.2-main.763.g4da745a4",
 				CommitURL: "https://github.com/AMDL-Web/apple-music-downloader/commit/4da745a4",
-				Install:   func(context.Context, func(int64, int64)) error { return nil },
+				Prepare:   func(context.Context, func(int64, int64)) (Prepared, error) { return &testPrepared{}, nil },
 			}, nil
 		},
 	})
@@ -1045,68 +1045,6 @@ func TestChannelSwitchCancelsInFlightCheckAndDropsStaleResponse(t *testing.T) {
 		}
 		if u.Available.ReleaseURL != "" || !strings.Contains(u.Available.CommitURL, "/commit/4da745a4") {
 			t.Fatalf("main release URLs wrong: %+v", u.Available)
-		}
-	})
-}
-
-func TestChannelSwitchBlockedWhileDownloadingOrReadyToRestart(t *testing.T) {
-	t.Parallel()
-	installStarted := make(chan struct{}, 1)
-	finishInstall := make(chan struct{})
-	var channelSets []Channel
-	var mu sync.Mutex
-
-	h := newHarness(t, Deps{
-		Enabled:        func() bool { return true },
-		CurrentVersion: func() string { return "2.8.1" },
-		GOOS:           "darwin",
-		GOARCH:         "arm64",
-		SetChannel: func(ch Channel) {
-			mu.Lock()
-			channelSets = append(channelSets, ch)
-			mu.Unlock()
-		},
-		Check: func(context.Context, Channel) (*Release, error) {
-			return &Release{
-				Version: "2.8.2",
-				Install: func(_ context.Context, _ func(int64, int64)) error {
-					installStarted <- struct{}{}
-					<-finishInstall
-					return nil
-				},
-			}, nil
-		},
-	})
-
-	h.onUI(func(u *Updater) { u.CheckNow() })
-	h.waitFor(t, func(u *Updater) bool { return u.State == PhaseAvailable })
-
-	h.onUI(func(u *Updater) { u.Install() })
-	<-installStarted
-	h.waitFor(t, func(u *Updater) bool { return u.State == PhaseDownloading })
-
-	// Attempt to switch to Main while downloading -> must be rejected.
-	h.onUI(func(u *Updater) {
-		if u.CanSwitchChannel() {
-			t.Fatal("CanSwitchChannel should be false while downloading")
-		}
-		u.ApplyPreferences(Preferences{Channel: ChannelMain})
-		if u.Channel() != ChannelStable || u.State != PhaseDownloading {
-			t.Fatalf("channel switch leaked during download: ch=%q state=%v", u.Channel(), u.State)
-		}
-	})
-
-	close(finishInstall)
-	h.waitFor(t, func(u *Updater) bool { return u.State == PhaseReadyToRestart })
-
-	// Attempt to switch to RC while ready to restart -> must be rejected.
-	h.onUI(func(u *Updater) {
-		if u.CanSwitchChannel() {
-			t.Fatal("CanSwitchChannel should be false while ready to restart")
-		}
-		u.ApplyPreferences(Preferences{Channel: ChannelRC})
-		if u.Channel() != ChannelStable || u.State != PhaseReadyToRestart {
-			t.Fatalf("channel switch leaked while ready to restart: ch=%q state=%v", u.Channel(), u.State)
 		}
 	})
 }
@@ -1167,12 +1105,13 @@ func TestWaitingForLowerChannelAndUnsupportedMainGuard(t *testing.T) {
 	})
 }
 
-func TestCancelAfterInstallCompletedPreservesRestart(t *testing.T) {
+func TestCancelDiscardsQueuedPreparation(t *testing.T) {
 	t.Parallel()
 	posted := make(chan func(), 1)
+	pending := &testPrepared{}
 	release := Release{
 		Version: "2.8.2-rc.1",
-		Install: func(context.Context, func(int64, int64)) error { return nil },
+		Prepare: func(context.Context, func(int64, int64)) (Prepared, error) { return pending, nil },
 	}
 	u := New(func(fn func()) { posted <- fn }, Deps{
 		Enabled: func() bool { return true },
@@ -1186,12 +1125,11 @@ func TestCancelAfterInstallCompletedPreservesRestart(t *testing.T) {
 	u.State, u.Available = PhaseAvailable, &release
 	u.Install()
 	(<-posted)()       // Deliver the fresh manifest to start installation.
-	finish := <-posted // The install committed, but the UI has not yet received the result.
+	finish := <-posted // Preparation completed, but the UI has not yet received the result.
 	u.Cancel()
-	u.ApplyPreferences(Preferences{Channel: ChannelStable})
 	finish()
-	if u.Installed != "2.8.2-rc.1" || u.State != PhaseReadyToRestart || u.Channel() != ChannelRC || u.CanSwitchChannel() {
-		t.Fatalf("lost completed install: installed=%q state=%v channel=%v", u.Installed, u.State, u.Channel())
+	if pending.discards != 1 || pending.commits != 0 || u.State != PhaseAvailable || u.Installed != "" || u.HasPrompt() {
+		t.Fatalf("queued preparation resurrected: state=%v files=%+v", u.State, pending)
 	}
 }
 
@@ -1221,12 +1159,12 @@ func TestInstallRefreshesStalePromptOnSelectedChannel(t *testing.T) {
 					if checks.Add(1) == 1 {
 						version = tc.prompt
 					}
-					return &Release{Version: version, Install: func(context.Context, func(int64, int64)) error {
+					return &Release{Version: version, Prepare: func(context.Context, func(int64, int64)) (Prepared, error) {
 						installs.Add(1)
 						if version != tc.latest {
 							t.Errorf("installed stale package %s, want %s", version, tc.latest)
 						}
-						return nil
+						return &testPrepared{}, nil
 					}}, nil
 				},
 			})
@@ -1267,9 +1205,9 @@ func TestInstallRefreshGuards(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var installs atomic.Int32
-			install := func(context.Context, func(int64, int64)) error {
+			install := func(context.Context, func(int64, int64)) (Prepared, error) {
 				installs.Add(1)
-				return nil
+				return &testPrepared{}, nil
 			}
 			h := newHarness(t, Deps{
 				Enabled:        func() bool { return true },
@@ -1278,12 +1216,12 @@ func TestInstallRefreshGuards(t *testing.T) {
 					if tc.version == "" {
 						return nil, tc.err
 					}
-					return &Release{Version: tc.version, Notes: tc.notes, Install: install}, nil
+					return &Release{Version: tc.version, Notes: tc.notes, Prepare: install}, nil
 				},
 			})
 			h.onUI(func(u *Updater) {
 				u.ApplyPreferences(Preferences{AutoDownload: true, SkippedVersion: tc.skipped})
-				u.State, u.Available = PhaseAvailable, &Release{Version: "2.8.2", Install: install}
+				u.State, u.Available = PhaseAvailable, &Release{Version: "2.8.2", Prepare: install}
 				u.Install()
 			})
 			h.waitFor(t, func(u *Updater) bool { return u.State != PhaseChecking })
@@ -1316,16 +1254,16 @@ func TestInstallRefreshDiscardsQueuedResult(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			t.Parallel()
 			posted := make(chan func(), 1)
-			release := &Release{Version: "2.8.5", Install: func(context.Context, func(int64, int64)) error {
+			release := &Release{Version: "2.8.5", Prepare: func(context.Context, func(int64, int64)) (Prepared, error) {
 				t.Error("discarded refresh started an installation")
-				return nil
+				return &testPrepared{}, nil
 			}}
 			u := New(func(fn func()) { posted <- fn }, Deps{
 				Enabled: func() bool { return true },
 				Check:   func(context.Context, Channel) (*Release, error) { return release, nil },
 			})
 			t.Cleanup(u.Close)
-			u.State, u.Available = PhaseAvailable, &Release{Version: "2.8.1", Install: release.Install}
+			u.State, u.Available = PhaseAvailable, &Release{Version: "2.8.1", Prepare: release.Prepare}
 			u.Install()
 			finish := <-posted
 			if action == "cancel" {
@@ -1344,3 +1282,11 @@ func TestInstallRefreshDiscardsQueuedResult(t *testing.T) {
 		})
 	}
 }
+
+type testPrepared struct {
+	commits, discards int
+	err               error
+}
+
+func (p *testPrepared) Commit() error  { p.commits++; return p.err }
+func (p *testPrepared) Discard() error { p.discards++; return nil }

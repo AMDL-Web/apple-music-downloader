@@ -2498,6 +2498,9 @@
   "loginErrExpired": "The login expired. Start again.",
   "loginErrLocalOnly": "This server does not support signing in here.",
   "loginErrWrapperStopped": "The Apple Music engine is unavailable. Check the server logs.",
+  "updatesSkipVersion": "Skip",
+  "updatesUndoSkip": "Undo skip",
+  "updatesChannelOlderPending": "{channel} is older. Switching keeps only matching downloads.",
   "updatesSkippedMsg": "Skipped {version} for background checks",
   "@updatesSkippedMsg": {
     "placeholders": {
@@ -2511,7 +2514,7 @@
   "updatesAutoCheckHelpRC": "Checks after launch and every 30 minutes in the background.",
   "updatesAutoCheckHelpMain": "Checks after launch and every 15 minutes in the background.",
   "updatesAutoDownloadTitle": "Download updates automatically",
-  "updatesAutoDownloadHelp": "Downloads and installs updates found in the background; they apply on the next launch.",
+  "updatesAutoDownloadHelp": "Download and verify in the background. Install on quit.",
   "updatesAutoDownloadUnavailableHelp": "Available for writable installs (Windows installer, Linux tarball, macOS app).",
   "updatesChannelTitle": "Update channel",
   "updatesChannelStable": "Stable",
@@ -2531,7 +2534,12 @@
   "updatesChannelRCWarning": "RC may be unstable. Switching back won’t downgrade the app.",
   "updatesChannelMainWarning": "Main updates often and may crash. No automatic downgrade.",
   "updatesSwitchChannel": "Switch channel",
-  "updatesChannelLockedHelp": "Finish or cancel the current update before switching channels.",
+  "updatesChannelChecking": "Checking the target channel…",
+  "updatesChannelRestartHelp": "Switching keeps the download only if the build matches.",
+  "updatesChannelOlder": "Can’t switch to an older build ({channel}).",
+  "updatesChannelSaveFailed": "Couldn’t save the update channel. Try again.",
+  "updatesChannelUnknown": "Couldn’t verify the target revision. Try again later.",
+  "updatesCancel": "Cancel update",
   "updatesWaitingForChannel": "Waiting for a newer {channel} release. No automatic downgrade.",
   "@updatesWaitingForChannel": {
     "placeholders": {
@@ -2635,7 +2643,7 @@
       }
     }
   },
-  "updatesInstalledRestart": "{version} is installed · restart AMDL to finish updating",
+  "updatesInstalledRestart": "{version} is ready · restart AMDL to update",
   "@updatesInstalledRestart": {
     "placeholders": {
       "version": {

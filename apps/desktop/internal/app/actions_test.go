@@ -1,6 +1,10 @@
 package app
 
 import (
+	"context"
+	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/egoist/mygo/transfer"
@@ -64,7 +68,7 @@ func TestClipboardDataText(t *testing.T) {
 	}
 }
 
-func TestApplySettingsBlocksChannelSwitchWhileDownloadingOrReady(t *testing.T) {
+func TestApplySettingsPersistsChannelSwitchAfterDownload(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	s := mode.DefaultSettings()
@@ -72,7 +76,12 @@ func TestApplySettingsBlocksChannelSwitchWhileDownloadingOrReady(t *testing.T) {
 	s.RemoteURL = "http://127.0.0.1:18570"
 	s.UpdateChannel = mode.UpdateChannelStable
 
-	u := updater.New(func(fn func()) { fn() }, updater.Deps{
+	posted := make(chan func(), 1)
+	s.AutoCheckUpdates = false
+	u := updater.New(func(fn func()) { posted <- fn }, updater.Deps{
+		Probe: func(context.Context, string, updater.Channel) (*updater.Release, error) {
+			return &updater.Release{Version: "2.8.2-rc.1"}, nil
+		},
 		Enabled:        func() bool { return true },
 		CurrentVersion: func() string { return "2.8.1" },
 		GOOS:           "linux",
@@ -80,38 +89,53 @@ func TestApplySettingsBlocksChannelSwitchWhileDownloadingOrReady(t *testing.T) {
 	})
 	t.Cleanup(u.Close)
 	u.ApplyPreferences(updaterPrefs(s))
+	u.Start()
 
 	a := &App{
+		log:      slog.New(slog.DiscardHandler),
 		dirs:     mode.Dirs{Data: dir},
 		settings: s,
 		view:     &appui.App{Settings: s},
 		updater:  u,
 	}
 
-	// Downloading locks UpdateChannel so settings.json is not mutated to a mismatched channel.
-	u.State = updater.PhaseDownloading
+	// A second, unvalidated preference write cannot race a pending channel check.
+	u.State = updater.PhaseReadyToRestart
 	next := s
 	next.UpdateChannel = mode.UpdateChannelRC
+	probe := func() { u.SwitchChannel(updater.ChannelRC, func() { a.ApplySettings(next) }) }
+	probe()
 	a.ApplySettings(next)
 	if a.settings.UpdateChannel != mode.UpdateChannelStable || u.Channel() != updater.ChannelStable {
-		t.Fatalf("downloading allowed channel switch: settings=%q updater=%q", a.settings.UpdateChannel, u.Channel())
+		t.Fatalf("probe allowed unvalidated channel switch: settings=%q updater=%q", a.settings.UpdateChannel, u.Channel())
 	}
 
-	// Ready to restart also locks UpdateChannel.
-	u.State = updater.PhaseReadyToRestart
-	a.ApplySettings(next)
-	if a.settings.UpdateChannel != mode.UpdateChannelStable || u.Channel() != updater.ChannelStable {
-		t.Fatalf("ready-to-restart allowed channel switch: settings=%q updater=%q", a.settings.UpdateChannel, u.Channel())
+	// A failed settings write must leave the old package ready.
+	a.dirs.Data = filepath.Join(dir, "blocked")
+	if err := os.WriteFile(a.dirs.Data, nil, 0600); err != nil {
+		t.Fatal(err)
 	}
-
-	// Idle allows switching and persists update_channel.
-	u.State = updater.PhaseIdle
-	a.ApplySettings(next)
-	if a.settings.UpdateChannel != mode.UpdateChannelRC || u.Channel() != updater.ChannelRC {
-		t.Fatalf("idle failed to apply channel switch: settings=%q updater=%q", a.settings.UpdateChannel, u.Channel())
+	(<-posted)()
+	if u.ChannelError == "" || u.State != updater.PhaseReadyToRestart || u.Channel() != updater.ChannelStable || a.view.Settings.UpdateChannel != mode.UpdateChannelStable {
+		t.Fatal("save failure lost pending update")
+	}
+	a.dirs.Data = dir
+	probe()
+	(<-posted)()
+	if a.settings.UpdateChannel != mode.UpdateChannelRC || u.Channel() != updater.ChannelRC || u.State != updater.PhaseAvailable {
+		t.Fatalf("pending restart: settings=%q updater=%q state=%v", a.settings.UpdateChannel, u.Channel(), u.State)
 	}
 	loaded, err := mode.LoadSettings(dir)
 	if err != nil || loaded.UpdateChannel != mode.UpdateChannelRC {
 		t.Fatalf("persisted channel = %q, err=%v", loaded.UpdateChannel, err)
+	}
+
+	// Once idle, the normal channel switch still updates the saved preference.
+	u.State = updater.PhaseIdle
+	u.SwitchChannel(updater.ChannelStable, func() { a.ApplySettings(s) })
+	(<-posted)()
+	loaded, err = mode.LoadSettings(dir)
+	if err != nil || loaded.UpdateChannel != mode.UpdateChannelStable || u.Channel() != updater.ChannelStable {
+		t.Fatalf("idle: saved=%q updater=%q err=%v", loaded.UpdateChannel, u.Channel(), err)
 	}
 }

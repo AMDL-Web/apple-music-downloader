@@ -137,7 +137,7 @@ func (a View) UpdateNotesDialog() {
 				version:     rel.Version,
 				state:       u.State,
 				canInstall:  u.CanInstall,
-				hasInstall:  rel.Install != nil,
+				hasInstall:  rel.Prepare != nil,
 				downloadURL: rel.DownloadURL,
 				releaseURL:  rel.ReleaseURL,
 				commitURL:   rel.CommitURL,
@@ -321,6 +321,15 @@ func (a View) UpdateNotesDialog() {
 				ui.Text(u.Err).Style(style.Padding(0, padX, 10, padX), style.FontSize(12.5), style.TextColor(uitheme.AdaptiveInk.Bad), style.NoShrink(true))
 			}
 
+			cancel := func() {
+				if v := u.Cancel(); v != "" {
+					next := a.Settings()
+					next.SkippedVersion = v
+					a.SetSkippedVersion(v)
+					a.Actions().ApplySettings(next)
+				}
+				a.Sync()
+			}
 			// Footer actions
 			canInstallNow := k.state == updater.PhaseAvailable && k.canInstall && k.hasInstall
 			readOnlyAvailable := k.state == updater.PhaseAvailable && !canInstallNow
@@ -350,11 +359,12 @@ func (a View) UpdateNotesDialog() {
 				ui.Spacer()
 				switch k.state {
 				case updater.PhaseAvailable:
-					if rel.Version != "" && !k.skipped {
-						uikit.Button(uikit.ButtonGhost, locales.ActionSkip(), nil).Key("update-notes-skip").OnClick(func() {
+					if rel.Version != "" {
+						label := uikit.Pick(k.skipped, locales.UpdatesUndoSkip(), locales.UpdatesSkipVersion())
+						uikit.ButtonRooms(uikit.ButtonGhost, label, nil, false, locales.UpdatesSkipVersion(), locales.UpdatesUndoSkip()).Key("update-notes-skip").OnClick(func() {
 							next := a.Settings()
-							next.SkippedVersion = rel.Version
-							a.SetSkippedVersion(rel.Version)
+							next.SkippedVersion = uikit.Pick(k.skipped, "", rel.Version)
+							a.SetSkippedVersion(next.SkippedVersion)
 							a.Actions().ApplySettings(next)
 							a.CloseUpdateNotes()
 						})
@@ -384,10 +394,7 @@ func (a View) UpdateNotesDialog() {
 						})
 					}
 				case updater.PhaseChecking, updater.PhaseDownloading:
-					uikit.Button(uikit.ButtonGhost, locales.ActionCancel(), nil).OnClick(func() {
-						u.Cancel()
-						a.Sync()
-					})
+					uikit.Button(uikit.ButtonGhost, locales.ActionCancel(), nil).OnClick(cancel)
 					uikit.Button(uikit.ButtonPlain, locales.ActionClose(), nil).OnClick(a.CloseUpdateNotes)
 				case updater.PhaseFailed:
 					uikit.Button(uikit.ButtonPlain, locales.ActionClose(), nil).OnClick(a.CloseUpdateNotes)
@@ -398,6 +405,7 @@ func (a View) UpdateNotesDialog() {
 						})
 					}
 				case updater.PhaseReadyToRestart:
+					uikit.Button(uikit.ButtonGhost, locales.UpdatesCancel(), nil).OnClick(cancel)
 					uikit.Button(uikit.ButtonPlain, locales.ActionClose(), nil).OnClick(a.CloseUpdateNotes)
 					uikit.Button(uikit.ButtonPrimary, locales.UpdatesRestartNow(), nil).OnClick(func() {
 						u.Restart()

@@ -17,17 +17,6 @@ import (
 	"amdl/internal/format"
 )
 
-func updateChannelLabel(ch updater.Channel) string {
-	switch ch {
-	case updater.ChannelMain:
-		return locales.UpdatesChannelMain()
-	case updater.ChannelRC:
-		return locales.UpdatesChannelRC()
-	default:
-		return locales.UpdatesChannelStable()
-	}
-}
-
 // updatesSettings is Settings → Updates: the app's version, manual check and
 // install controls, and the user's automatic update preferences.
 func (a View) updatesSettings() {
@@ -51,7 +40,7 @@ func (a View) updatesSettings() {
 		canCheck    bool
 		demo        bool
 		isDev       bool
-		skipped     bool
+		skipped     string
 		level       updater.ReleaseLevel
 		manualOnly  bool
 		autoBlocked bool
@@ -89,14 +78,12 @@ func (a View) updatesSettings() {
 				uk.availCommit = cur.Available.CommitURL
 				uk.availRelURL = cur.Available.ReleaseURL
 				uk.availEmpty = cur.Available.ParsedNotes().Empty()
-				uk.hasInstall = cur.Available.Install != nil
+				uk.hasInstall = cur.Available.Prepare != nil
 				uk.level = cur.Available.EffectiveLevel()
 				uk.manualOnly = cur.Available.RequiresManualInstall()
 				uk.autoBlocked = cur.AutoInstallBlocked || (a.Settings().AutoDownloadUpdates && cur.CanInstall && uk.manualOnly)
 			}
-			if uk.availVer != "" {
-				uk.skipped = strings.TrimPrefix(strings.TrimSpace(a.Settings().SkippedVersion), "v") == uk.availVer
-			}
+			uk.skipped = a.Settings().SkippedVersion
 			if cur.State == updater.PhaseChecking {
 				uk.slow = a.Waited(true, cur.CheckedSince)
 			}
@@ -150,29 +137,6 @@ func (a View) updatesSettings() {
 				}).Style(style.Height(6))
 			})
 		})
-	})
-
-	skippedVer := func() string {
-		_ = a.RuntimeSettings()
-		return strings.TrimPrefix(strings.TrimSpace(a.Settings().SkippedVersion), "v")
-	}
-	ui.Show(func() bool { return skippedVer() != "" }, func() {
-		lastSkipped := ui.Untrack(skippedVer)
-		uikit.SettingsNoticeRow("update-skipped", func() {
-			ui.Text(func() string {
-				if v := skippedVer(); v != "" {
-					lastSkipped = v
-				}
-				return locales.UpdatesSkippedMsg(updater.DisplayLabel(lastSkipped))
-			}).Style(style.FontSize(12.5), style.TextColor(uitheme.AdaptiveInk.Muted), style.Grow(1), style.Shrink(1))
-			uikit.Button(uikit.ButtonGhost, locales.ActionClear(), nil).OnClick(func() {
-				next := a.Settings()
-				next.SkippedVersion = ""
-				a.Form().Draft.SkippedVersion = ""
-				a.Actions().ApplySettings(next)
-				a.Sync()
-			})
-		}, a.RevealMotion())
 	})
 
 	uikit.SettingsGroup("update-preferences", a.updatePreferences)
@@ -286,9 +250,30 @@ func (a View) updatePreferences() {
 		_ = a.RevUpdater().Get()
 		return u != nil && !u.CanSwitchChannel()
 	}
+	choiceDisabled := func(i int) bool {
+		return channelLocked() || u.ChannelOlder(channels[i])
+	}
 	channelHelp := func() string {
 		if channelLocked() {
-			return locales.UpdatesChannelLockedHelp()
+			return locales.UpdatesChannelChecking()
+		}
+		if u != nil && u.ChannelError != "" {
+			return u.ChannelError
+		}
+		var older []string
+		for i, ch := range channels {
+			if u.ChannelOlder(ch) {
+				older = append(older, channelLabels[i])
+			}
+		}
+		if len(older) == 1 && len(channels) > 2 && u.State == updater.PhaseReadyToRestart {
+			return locales.UpdatesChannelOlderPending(older[0])
+		}
+		if len(older) > 0 {
+			return locales.UpdatesChannelOlder(strings.Join(older, " / "))
+		}
+		if u != nil && u.State == updater.PhaseReadyToRestart {
+			return locales.UpdatesChannelRestartHelp()
 		}
 		switch currentChannel() {
 		case updater.ChannelMain:
@@ -300,37 +285,46 @@ func (a View) updatePreferences() {
 		}
 	}
 	row := uikit.SettingsRow(locales.UpdatesChannelTitle(), channelHelp, func() {
-		track := uikit.SettingsSegmentsDisabled("update-channel", chSig, channelLabels, channelLocked)
+		track := uikit.SettingsSegmentsDisabled("update-channel", chSig, channelLabels, choiceDisabled)
 		track.Label(locales.UpdatesChannelTitle()).OnChange(func() {
 			idx := chSig.Peek()
 			previous := channelIndex(a.Settings().UpdateChannel)
 			if idx == previous {
 				return
 			}
-			if idx < 0 || idx >= len(channels) || channelLocked() {
+			if idx < 0 || idx >= len(channels) || choiceDisabled(idx) {
 				chSig.Set(previous)
 				return
 			}
 			ch := channels[idx]
+			// Keep the current selection until both confirmation and the
+			// target revision check have succeeded.
+			chSig.Set(previous)
 			apply := func() {
-				// An automatic download can start while the warning is open.
-				next := a.Settings()
-				if channelLocked() || channelIndex(next.UpdateChannel) != previous {
+				if choiceDisabled(idx) || channelIndex(a.Settings().UpdateChannel) != previous {
 					return
 				}
-				next.UpdateChannel = string(ch)
-				a.Form().Draft.UpdateChannel = next.UpdateChannel
-				chSig.Set(idx)
-				a.Actions().ApplySettings(next)
+				save := func() {
+					next := a.Settings()
+					if channelIndex(next.UpdateChannel) != previous {
+						return
+					}
+					next.UpdateChannel = string(ch)
+					a.Actions().ApplySettings(next)
+					a.Form().Draft.UpdateChannel = a.Settings().UpdateChannel
+					a.Sync()
+				}
+				if u == nil {
+					save()
+					return
+				}
+				u.SwitchChannel(ch, save)
 				a.Sync()
 			}
 			if ch == updater.ChannelStable {
 				apply()
 				return
 			}
-			// The segmented control changes its signal before OnChange runs.
-			// Keep the saved channel selected until the user confirms.
-			chSig.Set(previous)
 			warning := locales.UpdatesChannelRCWarning()
 			if ch == updater.ChannelMain {
 				warning = locales.UpdatesChannelMainWarning()
@@ -344,6 +338,57 @@ func (a View) updatePreferences() {
 		})
 	})
 	row.Style(uikit.SettingsLabelOpacity(channelLocked))
+	if u != nil && !u.Demo && !u.IsDev() {
+		c := ui.Current()
+		visible := row.InView(ui.InViewOptions{})
+		ui.Watch(func() updater.Channel {
+			if !visible.Get() || a.ScreenSignal().Get() != uikit.ScreenSettings {
+				return ""
+			}
+			return currentChannel()
+		}, func(ch, _ updater.Channel) {
+			if ch == "" {
+				return
+			}
+			var cancel func()
+			var refresh func()
+			refresh = func() {
+				u.RefreshChannels()
+				cancel = c.After(updater.ChannelRefreshInterval, refresh)
+			}
+			refresh()
+			ui.OnCleanup(func() { cancel() })
+		})
+	}
+}
+
+func (a View) setSkippedVersion(v string) {
+	next := a.Settings()
+	next.SkippedVersion = v
+	a.Form().Draft.SkippedVersion = v
+	a.Actions().ApplySettings(next)
+	a.Sync()
+}
+
+func (a View) cancelDownload(u *updater.Updater) {
+	if v := u.Cancel(); v != "" {
+		a.setSkippedVersion(v)
+		return
+	}
+	a.Sync()
+}
+
+func updateActionButton(label string) ui.Element {
+	return uikit.ButtonRooms(uikit.ButtonGhost, label, nil, false, locales.UpdatesSkipVersion(), locales.UpdatesUndoSkip(), locales.UpdatesCancel())
+}
+
+// Keep Clear available after a restart, before the first update check.
+func (a View) clearSkippedButton() {
+	if v := a.Settings().SkippedVersion; v != "" {
+		updateActionButton(locales.UpdatesUndoSkip()).
+			Tooltip(locales.UpdatesSkippedMsg(updater.DisplayLabel(v))).
+			OnClick(func() { a.setSkippedVersion("") })
+	}
 }
 
 func (a View) updateStatusCard(u *updater.Updater) {
@@ -417,7 +462,7 @@ func (a View) updateStatusCard(u *updater.Updater) {
 		status := locales.UpdatesUpToDate()
 		glyph := updateGlyphOK
 		if u.WaitingForChannel() {
-			status = locales.UpdatesWaitingForChannel(updateChannelLabel(u.Channel()))
+			status = locales.UpdatesWaitingForChannel(u.Channel().Label())
 			glyph = updateGlyphIdle
 		} else if !u.CheckedAt.IsZero() {
 			if c.Now().Sub(u.CheckedAt) < time.Minute {
@@ -431,6 +476,7 @@ func (a View) updateStatusCard(u *updater.Updater) {
 				u.CheckNow()
 				a.Sync()
 			})
+			a.clearSkippedButton()
 		})
 
 	case updater.PhaseAvailable:
@@ -486,7 +532,7 @@ func (a View) updateStatusCard(u *updater.Updater) {
 			badge = func() { setupupgrade.ReleaseLevelPill(updater.LevelImportant).Style(style.NoShrink(true)) }
 		}
 		updateRowTitle(glyph, title, titleLink, badge, status, func() {
-			if u.CanInstall && rel != nil && rel.Install != nil {
+			if u.CanInstall && rel != nil && rel.Prepare != nil {
 				if manualOnly {
 					btn := uikit.Button(uikit.ButtonPrimary, locales.UpdatesReviewAndInstall(), uitheme.IcWarn)
 					if level == updater.LevelBreaking {
@@ -520,14 +566,11 @@ func (a View) updateStatusCard(u *updater.Updater) {
 			} else {
 				uikit.Button(uikit.ButtonPrimary, locales.ActionReleaseNotes(), nil).OnClick(a.OpenUpdateNotes)
 			}
-			if ver != "" && !skipped {
-				uikit.Button(uikit.ButtonGhost, locales.ActionSkip(), nil).OnClick(func() {
-					next := a.Settings()
-					next.SkippedVersion = ver
-					a.Form().Draft.SkippedVersion = ver
-					a.Actions().ApplySettings(next)
-					a.Sync()
-				})
+			if skipped {
+				a.clearSkippedButton()
+			} else if ver != "" {
+				updateActionButton(locales.UpdatesSkipVersion()).
+					OnClick(func() { a.setSkippedVersion(ver) })
 			}
 		})
 
@@ -541,8 +584,7 @@ func (a View) updateStatusCard(u *updater.Updater) {
 			return setupupgrade.DownloadStatus(verLabel, u)
 		}, func() {
 			uikit.Button(uikit.ButtonGhost, locales.ActionCancel(), nil).OnClick(func() {
-				u.Cancel()
-				a.Sync()
+				a.cancelDownload(u)
 			})
 		})
 
@@ -562,6 +604,7 @@ func (a View) updateStatusCard(u *updater.Updater) {
 					uikit.Button(uikit.ButtonPlain, locales.ActionReleaseNotes(), nil).OnClick(a.OpenUpdateNotes)
 				}
 			}
+			updateActionButton(locales.UpdatesCancel()).OnClick(func() { a.cancelDownload(u) })
 		})
 
 	case updater.PhaseFailed:
@@ -585,6 +628,7 @@ func (a View) updateStatusCard(u *updater.Updater) {
 					a.Actions().OpenURL(u.ReleaseURL())
 				})
 			}
+			a.clearSkippedButton()
 		})
 
 	default: // PhaseIdle
@@ -595,7 +639,7 @@ func (a View) updateStatusCard(u *updater.Updater) {
 		case u.IsDev():
 			status = locales.UpdatesDevUnavailable()
 		case u.WaitingForChannel():
-			status = locales.UpdatesWaitingForChannel(updateChannelLabel(u.Channel()))
+			status = locales.UpdatesWaitingForChannel(u.Channel().Label())
 		case !u.CanInstall:
 			status = locales.UpdatesReadOnlyFolder()
 		default:
@@ -612,6 +656,7 @@ func (a View) updateStatusCard(u *updater.Updater) {
 					a.Actions().OpenURL(u.ReleaseURL())
 				})
 			}
+			a.clearSkippedButton()
 		})
 	}
 }

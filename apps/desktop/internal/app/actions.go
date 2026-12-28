@@ -39,17 +39,19 @@ func updaterPrefs(s mode.Settings) updater.Preferences {
 func (a *App) ApplySettings(s mode.Settings) {
 	prev := a.settings
 	s.UpdateChannel = mode.NormalizeUpdateChannelForTarget(s.UpdateChannel, runtime.GOOS, runtime.GOARCH)
-	if a.updater != nil && !a.updater.CanSwitchChannel() && s.UpdateChannel != prev.UpdateChannel {
+	if a.updater != nil && s.UpdateChannel != prev.UpdateChannel && !a.updater.AcceptsChannel(updater.Channel(s.UpdateChannel)) {
 		s.UpdateChannel = prev.UpdateChannel
 	}
 	if prev.Mode == "" && s.Mode != "" && s.LastSeenVersion == "" {
 		s.MarkReleaseWelcomeSeen(a.currentReleaseVersion())
 	}
-	a.settings = s
-	a.view.Settings = s
 	if a.demo == nil && a.dirs.Data != "" {
 		if err := mode.SaveSettings(a.dirs.Data, s); err != nil {
 			a.log.Error("settings not saved", "error", err)
+			if s.UpdateChannel != prev.UpdateChannel && a.updater != nil {
+				a.updater.ChannelError = locales.UpdatesChannelSaveFailed()
+				return
+			}
 		}
 	} else if a.demo == nil && runtime.GOOS == "js" {
 		if s.Theme != prev.Theme {
@@ -71,6 +73,8 @@ func (a *App) ApplySettings(s mode.Settings) {
 			saveBrowserRecognizeAutoPlay(s.RecognizeAutoPlay)
 		}
 	}
+	a.settings = s
+	a.view.Settings = s
 	// Browser standalone also has a data directory, but restores player
 	// preferences from the same browser storage as remote mode.
 	if s.AudioPreferences != prev.AudioPreferences || s.LyricDetail != prev.LyricDetail || s.LyricSize != prev.LyricSize || s.SubtitleOffsetMS != prev.SubtitleOffsetMS || s.QualityMenu != prev.QualityMenu {

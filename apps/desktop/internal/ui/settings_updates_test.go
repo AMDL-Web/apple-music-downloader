@@ -27,7 +27,7 @@ func TestUpdateNotesReadingLayout(t *testing.T) {
 			Version: "2.8.1",
 			Notes: "## English\n\n### Breaking Changes\n\n" + strings.Repeat("- Check the old configuration before migrating.\n", 32) +
 				"\n### Upgrade & Migration\n\n- Back up the database.",
-			Install: func(context.Context, func(int64, int64)) error { return nil },
+			Prepare: func(context.Context, func(int64, int64)) (updater.Prepared, error) { return &testPrepared{}, nil },
 		},
 	}
 	a.OpenUpdateNotes()
@@ -130,11 +130,11 @@ AMDL 2.2.0 优化了播放体验。
 - 更快的队列下载（#123）。
 `, "2.2.0", latest),
 				ReleaseURL: "https://github.com/AMDL-Web/apple-music-downloader/releases/tag/v" + latest,
-				Install: func(_ context.Context, progress func(downloaded, total int64)) error {
+				Prepare: func(_ context.Context, progress func(downloaded, total int64)) (updater.Prepared, error) {
 					progress(2<<20, 4<<20)
 					<-installGate
 					progress(4<<20, 4<<20)
-					return nil
+					return &testPrepared{}, nil
 				},
 			}, nil
 		},
@@ -252,7 +252,7 @@ func TestSettingsUpdatesPreferencesAndSkip(t *testing.T) {
 	u.Available = &updater.Release{
 		Version:    "2.2.0",
 		ReleaseURL: "https://example.test/v2.2.0",
-		Install:    func(context.Context, func(int64, int64)) error { return nil },
+		Prepare:    func(context.Context, func(int64, int64)) (updater.Prepared, error) { return &testPrepared{}, nil },
 	}
 	a.Updater = u
 	a.GoSettings("updates")
@@ -277,12 +277,12 @@ func TestSettingsUpdatesPreferencesAndSkip(t *testing.T) {
 	})
 	a.Sync()
 	tt.Frame()
-	if tt.HasText("Update available") || !tt.HasText("Skipped v2.2.0 for background checks") {
-		t.Fatalf("expected sidebar prompt hidden and skip row shown: %q", tt.Texts())
+	if tt.HasText("Update available") || tt.HasText(locales.UpdatesSkipVersion()) || !tt.HasText(locales.UpdatesUndoSkip()) {
+		t.Fatalf("expected Clear in place of Skip and no sidebar prompt: %q", tt.Texts())
 	}
 
 	// Clear restores background prompts.
-	if err := tt.Click("Clear"); err != nil {
+	if err := tt.Click(locales.UpdatesUndoSkip()); err != nil {
 		t.Fatal(err)
 	}
 	if act.applied.SkippedVersion != "" {
@@ -394,13 +394,13 @@ Major breaking upgrade.
 - Back up config.yaml before upgrading.
 `,
 		ReleaseURL: "https://example.test/v3.0.0",
-		Install: func(context.Context, func(int64, int64)) error {
+		Prepare: func(context.Context, func(int64, int64)) (updater.Prepared, error) {
 			installed.Store(true)
 			select {
 			case installedCh <- struct{}{}:
 			default:
 			}
-			return nil
+			return &testPrepared{}, nil
 		},
 	}
 	u := updater.New(func(fn func()) {
@@ -517,33 +517,44 @@ func TestSettingsUpdatesChannelSelectorPlatformVisibilityAndLocking(t *testing.T
 		t.Fatalf("expected Main 15m and channel help: %q", tt.Texts())
 	}
 
-	// Downloading locks channel switching in UI.
-	u.State = updater.PhaseDownloading
+	// A ready Main update can be superseded without first restarting it.
 	u.Available = &updater.Release{Version: "2.8.2-main.763.g4da745a4"}
+	u.State = updater.PhaseReadyToRestart
+	u.Installed = u.Available.Version
 	a.Sync()
 	tt.Frame()
-	if !tt.HasText(locales.UpdatesChannelLockedHelp()) {
-		t.Fatalf("expected locked channel help while downloading: %q", tt.Texts())
+	if !tt.HasText(locales.UpdatesCancel()) || !tt.HasText(locales.UpdatesChannelRestartHelp()) {
+		t.Fatal("missing pending update actions")
 	}
 	act.applied = nil
-	_ = tt.Click(locales.UpdatesChannelStable())
-	tt.Frame()
-	if act.applied != nil {
-		t.Fatalf("channel switch must be blocked while downloading, got %+v", act.applied)
+	if err := tt.Click(locales.UpdatesChannelStable()); err != nil {
+		t.Fatal(err)
 	}
-
-	// Ready to restart also locks channel switching in UI.
-	u.State = updater.PhaseReadyToRestart
-	u.Installed = "2.8.2-main.763.g4da745a4"
+	tt.Frame()
+	if act.applied == nil || act.applied.UpdateChannel != mode.UpdateChannelStable {
+		t.Fatal("could not switch away from Main")
+	}
+	a.Settings = *act.applied
+	u.ApplyPreferences(updater.Preferences{AutoCheck: true, Channel: updater.ChannelStable})
 	a.Sync()
 	tt.Frame()
-	if !tt.HasText("Main · 4da745a4") || !tt.HasText(locales.UpdatesChannelLockedHelp()) {
-		t.Fatalf("expected Main label and locked channel help while ready to restart: %q", tt.Texts())
+	if tt.HasText(locales.UpdatesRestartNow()) || !tt.HasText(locales.UpdatesAutoCheckHelp()) {
+		t.Fatal("stale Main update after switching")
 	}
-	_ = tt.Click(locales.UpdatesChannelRC())
+
+	// Cancelling independently persists the skip and leaves the channel alone.
+	u.Available = &updater.Release{Version: "2.8.2"}
+	u.State = updater.PhaseReadyToRestart
+	u.Installed = u.Available.Version
+	a.Sync()
 	tt.Frame()
-	if act.applied != nil {
-		t.Fatalf("channel switch must be blocked while ready to restart, got %+v", act.applied)
+	act.applied = nil
+	if err := tt.Click(locales.UpdatesCancel()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if act.applied == nil || act.applied.SkippedVersion != "2.8.2" || act.applied.UpdateChannel != mode.UpdateChannelStable || tt.HasText(locales.UpdatesRestartNow()) {
+		t.Fatal("cancel did not clear the pending restart and persist the skip")
 	}
 
 	// Unsupported platform (windows/amd64): Main is hidden.
@@ -725,14 +736,15 @@ func TestSettingsUpdatesChannelConfirmation(t *testing.T) {
 	if act.applied != nil || !tt.HasText(locales.UpdatesChannelRCWarning()) {
 		t.Fatal("switching from Main to RC also needs confirmation")
 	}
-	// Automatic downloading may start while the confirmation is open.
-	u.State = updater.PhaseDownloading
+	// A concurrent channel probe must not be overridden by a stale confirmation.
+	u.Switching = updater.ChannelStable
 	a.SyncUpdater()
 	tt.Frame()
 	click(locales.UpdatesSwitchChannel())
 	if act.applied != nil {
-		t.Fatal("stale confirmation changed a locked channel")
+		t.Fatal("stale confirmation overrode a channel probe")
 	}
+	u.Switching = ""
 	u.State = updater.PhaseIdle
 	a.SyncUpdater()
 	tt.Frame()
@@ -756,9 +768,9 @@ func TestSettingsUpdatesRetryPreservesIntent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			posted := make(chan func(), 4)
 			var checks, installs atomic.Int32
-			install := func(context.Context, func(int64, int64)) error {
+			install := func(context.Context, func(int64, int64)) (updater.Prepared, error) {
 				installs.Add(1)
-				return nil
+				return &testPrepared{}, nil
 			}
 			u := updater.New(func(fn func()) { posted <- fn }, updater.Deps{
 				Enabled:        func() bool { return true },
@@ -767,12 +779,12 @@ func TestSettingsUpdatesRetryPreservesIntent(t *testing.T) {
 					if checks.Add(1) == 1 {
 						return nil, context.DeadlineExceeded
 					}
-					return &updater.Release{Version: "2.8.5", Install: install}, nil
+					return &updater.Release{Version: "2.8.5", Prepare: install}, nil
 				},
 			})
 			defer u.Close()
 			u.State = updater.PhaseAvailable
-			u.Available = &updater.Release{Version: "2.8.1", Install: install}
+			u.Available = &updater.Release{Version: "2.8.1", Prepare: install}
 			a, _ := newTestApp(remoteSettings())
 			a.Updater = u
 			a.GoSettings("updates")
@@ -812,5 +824,90 @@ func TestSettingsUpdatesRetryPreservesIntent(t *testing.T) {
 				t.Fatalf("retrying a menu check must only show the new offer, phase=%v installs=%d", u.State, installs.Load())
 			}
 		})
+	}
+}
+
+type testPrepared struct {
+	commits, discards int
+	err               error
+}
+
+func (p *testPrepared) Commit() error  { p.commits++; return p.err }
+func (p *testPrepared) Discard() error { p.discards++; return nil }
+
+func TestSettingsUpdatesDisableOnlyOlderChannel(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	s := remoteSettings()
+	s.UpdateChannel = mode.UpdateChannelMain
+	a, act := newTestApp(s)
+	posted := make(chan func(), 6)
+	now := time.Now()
+	var older atomic.Value
+	older.Store(updater.ChannelRC)
+	u := updater.New(func(f func()) { posted <- f }, updater.Deps{
+		GOOS: "linux", GOARCH: "amd64",
+		Now:            func() time.Time { return now },
+		CurrentVersion: func() string { return "2.8.2-main.789.g79b896c4" },
+		Probe: func(ctx context.Context, current string, ch updater.Channel) (*updater.Release, error) {
+			if ch == older.Load().(updater.Channel) {
+				return nil, updater.ErrOlderChannel
+			}
+			return nil, nil
+		},
+	})
+	t.Cleanup(u.Close)
+	u.ApplyPreferences(updater.Preferences{Channel: updater.ChannelMain})
+	u.State = updater.PhaseReadyToRestart
+	u.Installed = "2.8.2-main.790.g55e90bde"
+	u.Available = &updater.Release{Version: u.Installed}
+	a.Updater = u
+	a.GoSettings("updates")
+	tt := stillTester(a.View, 1280, 900)
+	defer tt.Close()
+	for range 5 {
+		tt.Frame()
+	}
+	deliver := func() {
+		t.Helper()
+		select {
+		case f := <-posted:
+			f()
+			a.SyncUpdater()
+			tt.Frame()
+		case <-time.After(3 * time.Second):
+			t.Fatal("visible choices were not checked")
+		}
+	}
+	check := func(blocked, available string) {
+		t.Helper()
+		deliver()
+		deliver()
+		for _, l := range []string{blocked, available, locales.UpdatesChannelMain()} {
+			n, ok := tt.AccessByRole(ui.RoleRadio, l)
+			if !ok || n.Disabled != (l == blocked) {
+				t.Fatalf("channel %q found=%v disabled=%v; blocked=%q", l, ok, n.Disabled, blocked)
+			}
+			if l == blocked {
+				tt.ClickAt(n.Bounds.Center())
+				tt.Frame()
+			}
+		}
+		if act.applied != nil || u.Switching != "" || tt.HasText(locales.UpdatesSwitchChannel()) || u.State != updater.PhaseReadyToRestart {
+			t.Fatal("disabled choice changed the pending update or opened confirmation")
+		}
+	}
+	check(locales.UpdatesChannelRC(), locales.UpdatesChannelStable())
+	older.Store(updater.ChannelStable)
+	now = now.Add(updater.ChannelRefreshInterval)
+	tt.Advance(updater.ChannelRefreshInterval)
+	tt.Frame()
+	check(locales.UpdatesChannelStable(), locales.UpdatesChannelRC())
+	if err := tt.Click(locales.UpdatesChannelRC()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText(locales.UpdatesSwitchChannel()) {
+		t.Fatal("available RC cannot be selected")
 	}
 }

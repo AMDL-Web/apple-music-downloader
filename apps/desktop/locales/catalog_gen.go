@@ -11773,6 +11773,42 @@ func (msgs Messages) LoginErrWrapperStopped() string {
 	return Catalog.Format(msgs.locale, "loginErrWrapperStopped", nil)
 }
 
+// UpdatesSkipVersion says "Skip"
+// in the language the app shows.
+func UpdatesSkipVersion() string {
+	return Catalog.Say("updatesSkipVersion", nil)
+}
+
+// UpdatesSkipVersion says "Skip"
+// in the language of msgs.
+func (msgs Messages) UpdatesSkipVersion() string {
+	return Catalog.Format(msgs.locale, "updatesSkipVersion", nil)
+}
+
+// UpdatesUndoSkip says "Undo skip"
+// in the language the app shows.
+func UpdatesUndoSkip() string {
+	return Catalog.Say("updatesUndoSkip", nil)
+}
+
+// UpdatesUndoSkip says "Undo skip"
+// in the language of msgs.
+func (msgs Messages) UpdatesUndoSkip() string {
+	return Catalog.Format(msgs.locale, "updatesUndoSkip", nil)
+}
+
+// UpdatesChannelOlderPending says "{channel} is older. Switching keeps only matching downloads."
+// in the language the app shows.
+func UpdatesChannelOlderPending(channel string) string {
+	return Catalog.Say("updatesChannelOlderPending", map[string]any{"channel": channel})
+}
+
+// UpdatesChannelOlderPending says "{channel} is older. Switching keeps only matching downloads."
+// in the language of msgs.
+func (msgs Messages) UpdatesChannelOlderPending(channel string) string {
+	return Catalog.Format(msgs.locale, "updatesChannelOlderPending", map[string]any{"channel": channel})
+}
+
 // UpdatesSkippedMsg says "Skipped {version} for background checks"
 // in the language the app shows.
 func UpdatesSkippedMsg(version string) string {
@@ -11845,13 +11881,13 @@ func (msgs Messages) UpdatesAutoDownloadTitle() string {
 	return Catalog.Format(msgs.locale, "updatesAutoDownloadTitle", nil)
 }
 
-// UpdatesAutoDownloadHelp says "Downloads and installs updates found in the background; they apply on the next launch."
+// UpdatesAutoDownloadHelp says "Download and verify in the background. Install on quit."
 // in the language the app shows.
 func UpdatesAutoDownloadHelp() string {
 	return Catalog.Say("updatesAutoDownloadHelp", nil)
 }
 
-// UpdatesAutoDownloadHelp says "Downloads and installs updates found in the background; they apply on the next launch."
+// UpdatesAutoDownloadHelp says "Download and verify in the background. Install on quit."
 // in the language of msgs.
 func (msgs Messages) UpdatesAutoDownloadHelp() string {
 	return Catalog.Format(msgs.locale, "updatesAutoDownloadHelp", nil)
@@ -12001,16 +12037,76 @@ func (msgs Messages) UpdatesSwitchChannel() string {
 	return Catalog.Format(msgs.locale, "updatesSwitchChannel", nil)
 }
 
-// UpdatesChannelLockedHelp says "Finish or cancel the current update before switching channels."
+// UpdatesChannelChecking says "Checking the target channel…"
 // in the language the app shows.
-func UpdatesChannelLockedHelp() string {
-	return Catalog.Say("updatesChannelLockedHelp", nil)
+func UpdatesChannelChecking() string {
+	return Catalog.Say("updatesChannelChecking", nil)
 }
 
-// UpdatesChannelLockedHelp says "Finish or cancel the current update before switching channels."
+// UpdatesChannelChecking says "Checking the target channel…"
 // in the language of msgs.
-func (msgs Messages) UpdatesChannelLockedHelp() string {
-	return Catalog.Format(msgs.locale, "updatesChannelLockedHelp", nil)
+func (msgs Messages) UpdatesChannelChecking() string {
+	return Catalog.Format(msgs.locale, "updatesChannelChecking", nil)
+}
+
+// UpdatesChannelRestartHelp says "Switching keeps the download only if the build matches."
+// in the language the app shows.
+func UpdatesChannelRestartHelp() string {
+	return Catalog.Say("updatesChannelRestartHelp", nil)
+}
+
+// UpdatesChannelRestartHelp says "Switching keeps the download only if the build matches."
+// in the language of msgs.
+func (msgs Messages) UpdatesChannelRestartHelp() string {
+	return Catalog.Format(msgs.locale, "updatesChannelRestartHelp", nil)
+}
+
+// UpdatesChannelOlder says "Can’t switch to an older build ({channel})."
+// in the language the app shows.
+func UpdatesChannelOlder(channel string) string {
+	return Catalog.Say("updatesChannelOlder", map[string]any{"channel": channel})
+}
+
+// UpdatesChannelOlder says "Can’t switch to an older build ({channel})."
+// in the language of msgs.
+func (msgs Messages) UpdatesChannelOlder(channel string) string {
+	return Catalog.Format(msgs.locale, "updatesChannelOlder", map[string]any{"channel": channel})
+}
+
+// UpdatesChannelSaveFailed says "Couldn’t save the update channel. Try again."
+// in the language the app shows.
+func UpdatesChannelSaveFailed() string {
+	return Catalog.Say("updatesChannelSaveFailed", nil)
+}
+
+// UpdatesChannelSaveFailed says "Couldn’t save the update channel. Try again."
+// in the language of msgs.
+func (msgs Messages) UpdatesChannelSaveFailed() string {
+	return Catalog.Format(msgs.locale, "updatesChannelSaveFailed", nil)
+}
+
+// UpdatesChannelUnknown says "Couldn’t verify the target revision. Try again later."
+// in the language the app shows.
+func UpdatesChannelUnknown() string {
+	return Catalog.Say("updatesChannelUnknown", nil)
+}
+
+// UpdatesChannelUnknown says "Couldn’t verify the target revision. Try again later."
+// in the language of msgs.
+func (msgs Messages) UpdatesChannelUnknown() string {
+	return Catalog.Format(msgs.locale, "updatesChannelUnknown", nil)
+}
+
+// UpdatesCancel says "Cancel update"
+// in the language the app shows.
+func UpdatesCancel() string {
+	return Catalog.Say("updatesCancel", nil)
+}
+
+// UpdatesCancel says "Cancel update"
+// in the language of msgs.
+func (msgs Messages) UpdatesCancel() string {
+	return Catalog.Format(msgs.locale, "updatesCancel", nil)
 }
 
 // UpdatesWaitingForChannel says "Waiting for a newer {channel} release. No automatic downgrade."
@@ -12253,13 +12349,13 @@ func (msgs Messages) UpdatesDownloadingProgress(version string, done string, tot
 	return Catalog.Format(msgs.locale, "updatesDownloadingProgress", map[string]any{"version": version, "done": done, "total": total})
 }
 
-// UpdatesInstalledRestart says "{version} is installed · restart AMDL to finish updating"
+// UpdatesInstalledRestart says "{version} is ready · restart AMDL to update"
 // in the language the app shows.
 func UpdatesInstalledRestart(version string) string {
 	return Catalog.Say("updatesInstalledRestart", map[string]any{"version": version})
 }
 
-// UpdatesInstalledRestart says "{version} is installed · restart AMDL to finish updating"
+// UpdatesInstalledRestart says "{version} is ready · restart AMDL to update"
 // in the language of msgs.
 func (msgs Messages) UpdatesInstalledRestart(version string) string {
 	return Catalog.Format(msgs.locale, "updatesInstalledRestart", map[string]any{"version": version})

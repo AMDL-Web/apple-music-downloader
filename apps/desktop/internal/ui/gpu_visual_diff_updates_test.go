@@ -3,7 +3,6 @@
 package ui
 
 import (
-	"context"
 	"reflect"
 	"time"
 
@@ -84,9 +83,9 @@ AMDL 3.0.0 升级了配置结构并引入桌面端内置结构化发版日志。
 - 修复混合 DPI 显示器下托盘图标偶发缩放异常（#704）。
 `,
 			ReleaseURL: "https://github.com/AMDL-Web/apple-music-downloader/releases/tag/v3.0.0",
-			Install:    func(context.Context, func(int64, int64)) error { return nil },
 		}
 		u.AutoInstallBlocked = true
+		gpuUpdateInstaller(u.Available)
 		a.Updater = u
 		a.GoSettings("updates")
 		a.OpenUpdateNotes()
@@ -132,8 +131,8 @@ AMDL 3.0.0 升级了配置结构并引入桌面端内置结构化发版日志。
 		u.Available = &updater.Release{
 			Version: "2.8.2-rc.1.main.766.g560fe9bf",
 			Date:    time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC),
-			Install: func(context.Context, func(int64, int64)) error { return nil },
 		}
+		gpuUpdateInstaller(u.Available)
 		a.Updater = u
 		a.GoSettings("updates")
 
@@ -151,5 +150,15 @@ AMDL 3.0.0 升级了配置结构并引入桌面端内置结构化发版日志。
 			Theme:       theme,
 		})
 		tt.Close()
+	}
+}
+
+// The same probe runs against the older, immediate-install API.
+func gpuUpdateInstaller(r *updater.Release) {
+	for _, name := range []string{"Prepare", "Install"} {
+		if f := reflect.ValueOf(r).Elem().FieldByName(name); f.IsValid() {
+			f.Set(reflect.MakeFunc(f.Type(), func([]reflect.Value) []reflect.Value { panic("visual probe cannot install") }))
+			return
+		}
 	}
 }
