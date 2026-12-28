@@ -34,8 +34,7 @@ const (
 	CodeCatalogNotFound ErrorCode = "catalog_not_found"
 	CodeHookNotFound    ErrorCode = "hook_not_found"
 	CodeRuleNotFound    ErrorCode = "rule_not_found"
-	// CodeResourceNotFound: no album or playlist record, or pending add,
-	// has the id.
+	// CodeResourceNotFound: no visible record, pending add or disk check has the id.
 	CodeResourceNotFound ErrorCode = "resource_not_found"
 	// 405
 	CodeMethodNotAllowed ErrorCode = "method_not_allowed"

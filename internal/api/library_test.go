@@ -139,6 +139,59 @@ func TestLibraryRoutesServeRecords(t *testing.T) {
 	}
 }
 
+// A client may first ask for its result after another check has started.
+func TestLibraryCheckByID(t *testing.T) {
+	t.Parallel()
+	s := newServer(t, Deps{})
+	h := s.Routes()
+	ctx := t.Context()
+	now := time.Now().UTC()
+	if _, err := s.store.AddAlbum(ctx, db.AlbumAdd{ID: "1", WantedAll: true, Source: domain.SourceManual, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.store.StartCheckRun(ctx, domain.CheckManual, "album:1", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.FinishCheckRun(ctx, first.ID, 12, 2, "", now); err != nil {
+		t.Fatal(err)
+	}
+	last, err := s.store.StartCheckRun(ctx, domain.CheckPatrol, domain.CheckScopeAll, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(query string) *httptest.ResponseRecorder {
+		return requestJSON(t, h, http.MethodGet, "/api/v1/library/check"+query, "")
+	}
+	read := func(query string) *domain.CheckRun {
+		t.Helper()
+		rec := get(query)
+		var out struct{ Check *domain.CheckRun }
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil || out.Check == nil {
+			t.Fatalf("GET %q = %d %s", query, rec.Code, rec.Body)
+		}
+		return out.Check
+	}
+	query := fmt.Sprintf("?check_id=%d", first.ID)
+	if c := read(query); c.ID != first.ID || c.Checked != 12 || c.Missing != 2 || c.FinishedAt == nil {
+		t.Errorf("first check = %+v", c)
+	}
+	// An unfinished row left by a stopped server has no finish time.
+	for _, q := range []string{"", fmt.Sprintf("?check_id=%d", last.ID)} {
+		if c := read(q); c.ID != last.ID || c.AbortedReason != domain.CheckAbortedInterrupted || c.FinishedAt != nil {
+			t.Errorf("last check = %+v", c)
+		}
+	}
+	for _, id := range []string{"", "0", "-1", "x", "9223372036854775808", "1&check_id=2"} {
+		assertErrorCode(t, get("?check_id="+id), http.StatusBadRequest, CodeInvalidRequest)
+	}
+	assertErrorCode(t, get("?check_id=999"), http.StatusNotFound, CodeResourceNotFound)
+	if _, err := s.store.DeleteRecord(ctx, domain.ResourceAlbum, "1", now); err != nil {
+		t.Fatal(err)
+	}
+	assertErrorCode(t, get(query), http.StatusNotFound, CodeResourceNotFound)
+}
+
 // Removing a record removes its runs, each with a job_deleted tombstone the
 // feeds pass on, and leaves other records' runs alone.
 func TestDeletingARecordDeletesItsRuns(t *testing.T) {

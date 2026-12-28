@@ -5,9 +5,28 @@ import { count } from './format.js';
 
 const plural = (n, one, many) => `${count(n)} ${n === 1 ? one : many}`;
 
-/** Whether a library disk check run is currently in progress. */
+/** A server that stopped mid-check reports an interruption without a finish time. */
+export function isCheckFinished(check) {
+  return Boolean(check && (check.finished_at || check.aborted_reason));
+}
+
 export function isCheckRunning(check) {
-  return Boolean(check && !check.finished_at);
+  return Boolean(check && !isCheckFinished(check));
+}
+
+// A bare {force: true} checks the entire library. Only offer that request
+// when the original scope explicitly covered the entire library.
+function forceCheck(scope) {
+  if (scope === 'all') {
+    return { body: { force: true }, title: 'Mark missing files in the library?' };
+  }
+  const match = typeof scope === 'string' && /^(album|playlist|music-video):(.+)$/.exec(scope);
+  if (!match || !match[2].trim()) return null;
+  const [, kind, id] = match;
+  return {
+    body: { kind: `${kind}s`, id, force: true },
+    title: kind === 'music-video' ? 'Mark this music video as missing?' : `Mark missing files in this ${kind}?`,
+  };
 }
 
 /** Concise one-line status view for the Activity -> Done disk check bar. */
@@ -21,12 +40,16 @@ export function diskCheckView({ check, missingCount = 0 }) {
       text: checked > 0 ? `Checking files on disk · ${plural(checked, 'file', 'files')} checked` : 'Checking files on disk…',
     };
   }
-  if (check && check.aborted_reason === 'too_many_missing') {
+  if (check && check.aborted_reason) {
+    const guarded = check.aborted_reason === 'too_many_missing';
+    let text = check.aborted_reason === 'interrupted' ? 'Disk check interrupted' : 'Disk check failed';
+    if (guarded) text = 'More than half the files appear to be missing. Nothing was marked.';
     return {
       role: 'warning',
       running: false,
       aborted: true,
-      text: 'More than half of files look missing (unmounted storage?); nothing was marked.',
+      force: guarded ? forceCheck(check.scope) : null,
+      text,
     };
   }
   if (missingCount > 0) {

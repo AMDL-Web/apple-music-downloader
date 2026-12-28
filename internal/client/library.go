@@ -2,6 +2,8 @@ package client
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -177,6 +179,24 @@ type RecordCounts struct {
 	Total  int                        `json:"total"`
 	States map[domain.RecordState]int `json:"states"`
 	Flags  map[string]int             `json:"flags"`
+}
+
+// Older backends silently ignore check_id. Do not pass a different check
+// through to waiters, check-status or the get_library_check tool.
+func verifyCheckID(query url.Values, raw json.RawMessage) error {
+	id, ok := domain.ParseCheckID(query["check_id"])
+	if !ok {
+		return &APIError{Status: http.StatusBadRequest, Code: "invalid_request", Message: "check_id must be a single positive integer"}
+	}
+	var out struct{ Check struct{ ID int64 } }
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return err
+	}
+	if out.Check.ID != id {
+		return &APIError{Status: http.StatusNotFound, Code: "resource_not_found",
+			Message: fmt.Sprintf("the server did not return disk check %d", id)}
+	}
+	return nil
 }
 
 // LibrarySummary is GET /api/v1/library/summary.

@@ -29,6 +29,34 @@ test('diskCheckView reflects running, aborted, missing, and verified states', ()
   assert.equal(ok.checked, 20);
 });
 
+test('an aborted disk check stops polling and only the missing-file guard offers force', () => {
+  for (const check of [
+    { id: 1, aborted_reason: 'interrupted' },
+    { id: 2, aborted_reason: 'interrupted', finished_at: '2026-12-11T10:00:00Z' },
+    { id: 3, aborted_reason: 'failed', finished_at: '2026-12-11T11:00:00Z' },
+  ]) {
+    assert.equal(isCheckRunning(check), false);
+    for (const missingCount of [0, 3]) {
+      const view = diskCheckView({ check, missingCount });
+      assert.equal(view.running, false);
+      assert.equal(view.aborted, true);
+      assert.equal(view.role, 'warning');
+      assert.equal(view.force, null);
+    }
+  }
+});
+
+test('a forced disk check repeats the original scope or stays unavailable', () => {
+  const retry = (scope) => diskCheckView({ check: { id: 1, scope, aborted_reason: 'too_many_missing' } }).force;
+  assert.deepEqual(retry('all').body, { force: true });
+  assert.deepEqual(retry('album:42').body, { kind: 'albums', id: '42', force: true });
+  assert.deepEqual(retry('playlist:pl.x').body, { kind: 'playlists', id: 'pl.x', force: true });
+  assert.deepEqual(retry('music-video:55').body, { kind: 'music-videos', id: '55', force: true });
+  for (const scope of [undefined, '', 'album:', 'album:  ', 'artist:42', 'all:42', ['album:42']]) {
+    assert.equal(retry(scope), null);
+  }
+});
+
 test('Apple Music bulk download labels and toast summaries', () => {
   assert.equal(appleBulkButtonLabel('albums', ''), 'Download all albums');
   assert.equal(appleBulkButtonLabel('songs', ''), 'Download all songs');

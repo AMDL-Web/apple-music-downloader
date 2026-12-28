@@ -64,9 +64,9 @@ type Backend struct {
 	hooks          client.Hooks
 	rules          *outputrule.Manager
 	// paused and removed are the album records paused and removed from
-	// amdl; check is the last disk check.
+	// amdl. Checks are stored in ID order for this session.
 	paused, removed map[string]bool
-	check           *domain.CheckRun
+	checks          []*domain.CheckRun
 	upgrade         *demoUpgradeState
 	themes          *themes.Store
 	drm             *drm.Store

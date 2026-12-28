@@ -469,6 +469,7 @@ The other outcomes are `completed`, `failed` and `removed`. Failed adds remain i
 curl -X POST http://localhost:18080/api/v1/library/check
 curl -X POST http://localhost:18080/api/v1/library/check -d '{"kind":"albums","id":"1463409338"}'
 curl http://localhost:18080/api/v1/library/check
+curl 'http://localhost:18080/api/v1/library/check?check_id=7'
 ```
 
 Stats the stored path of every done slot (audio files, not sidecars or covers) of the
@@ -482,6 +483,18 @@ at a time (`409 check_running`). `POST` answers `202 {check}`; `GET` answers the
 last `{check}` (`{id, trigger, scope, started_at, finished_at?, checked, missing,
 aborted_reason?}`, `null` before the first; a finished check of a record removed since is
 skipped), and the overview feed sends `check_updated` as it moves on.
+
+When retrying a single record with `force: true`, keep the original `kind`
+and `id` in the POST body. Sending only `{"force":true}` applies the override
+to the whole library.
+
+To follow one check, pass its `check.id` from the POST response as `check_id`
+on each GET. A newer check can start before the first poll. A missing check
+or a finished check of a removed record returns `404 resource_not_found`.
+A supplied ID must be a single positive integer (`400 invalid_request`).
+Older servers can ignore this filter, so verify the returned ID. Stop polling
+when either `finished_at` or `aborted_reason` is set. An interrupted check
+can lack a finish time.
 
 ## Downloads
 

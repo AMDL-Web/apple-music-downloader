@@ -15,6 +15,7 @@ import { useCloudAccounts, useStatus } from '../ui/system-status.js';
 import { html, useState, useEffect, useRef } from '../ui/preact.js';
 import { getRecord, pauseRecord, resumeRecord, resetRecord, repairRecordALAC, deleteRecord, downloadRecord, listDownloads } from '../api.js';
 import { alacRepairRemoteActive } from '../lib/settings.js';
+import { isCheckFinished } from '../lib/library-actions.js';
 import { artPalette, paletteStyle, artWidths, trackLength, count } from '../lib/format.js';
 import { recordTitle, recordSub, recordArt, recordPalette, recordView, trackState, slotQuality, audioView, slotStates, hasExtraSlots, extraCodecs, runSlot, recordHasWork, trackCountText, kindWord, commonQuality, resetNote, retryScope } from '../lib/records.js';
 import { slotChoices, CHOICE_LABEL } from '../lib/download-ask.js';
@@ -75,7 +76,7 @@ function useRecord(app, kind, id) {
       const mine = batch.some(
         (m) =>
           ((m.type === 'resource_updated' || m.type === 'resource_deleted') && m.resource_kind === res && m.resource_id === id) ||
-          (m.type === 'check_updated' && m.check && m.check.finished_at) ||
+          (m.type === 'check_updated' && isCheckFinished(m.check)) ||
           (m.type === 'download_upserted' && m.job && m.job.resource && m.job.resource.id === id),
       );
       if (!mine) return;

@@ -2,6 +2,7 @@ package domain
 
 import (
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -534,9 +535,19 @@ const (
 	CheckAbortedFailed = "failed"
 )
 
+// ParseCheckID reads the optional check_id filter. Only an omitted filter
+// selects the latest check (zero).
+func ParseCheckID(values []string) (int64, bool) {
+	if len(values) == 0 {
+		return 0, true
+	}
+	id, err := strconv.ParseInt(values[0], 10, 64)
+	return id, len(values) == 1 && err == nil && id > 0
+}
+
 // CheckRun is one disk check: it stats the stored path of every done slot in
 // its scope and marks the missing ones, unless it aborts. Scope is "all" or
-// "<kind>:<id>". FinishedAt is nil while it runs.
+// "<kind>:<id>". An interrupted check can lack a finish time.
 type CheckRun struct {
 	ID            int64        `json:"id"`
 	Trigger       CheckTrigger `json:"trigger"`

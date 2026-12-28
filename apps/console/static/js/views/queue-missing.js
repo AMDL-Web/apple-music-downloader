@@ -4,7 +4,7 @@
 
 import { html, useState, useEffect } from '../ui/preact.js';
 import { resetRecords, getLibraryCheck, startLibraryCheck } from '../api.js';
-import { diskCheckView, isCheckRunning } from '../lib/library-actions.js';
+import { diskCheckView, isCheckFinished } from '../lib/library-actions.js';
 import { count } from '../lib/format.js';
 import { useApp, Icon, Button, RelTime } from '../ui/components.js';
 import { ConfirmDialog } from '../ui/dialogs.js';
@@ -16,14 +16,15 @@ export function MissingBar({ summary, onChanged }) {
   const app = useApp();
   const [busyReset, setBusyReset] = useState(false);
   const [starting, setStarting] = useState(false);
-  const [forceAsk, setForceAsk] = useState(false);
+  const [forceCheckId, setForceCheckId] = useState(null);
   const [liveCheck, setLiveCheck] = useState(null);
 
   const check = liveCheck || (summary && summary.check) || null;
-  const running = isCheckRunning(check);
   const missing = summary
     ? (summary.albums.flags.missing || 0) + (summary.playlists.flags.missing || 0) + ((summary.music_videos && summary.music_videos.flags && summary.music_videos.flags.missing) || 0)
     : 0;
+  const view = diskCheckView({ check, missingCount: missing });
+  const running = view.running;
   const totalRecords = summary
     ? (summary.albums.total || 0) + (summary.playlists.total || 0) + ((summary.music_videos && summary.music_videos.total) || 0)
     : 0;
@@ -35,7 +36,7 @@ export function MissingBar({ summary, onChanged }) {
       for (const m of batch) {
         if (m.type === 'check_updated' && m.check) {
           setLiveCheck(m.check);
-          if (m.check.finished_at && onChanged) onChanged();
+          if (isCheckFinished(m.check) && onChanged) onChanged();
         }
       }
     });
@@ -50,7 +51,7 @@ export function MissingBar({ summary, onChanged }) {
         const res = await getLibraryCheck();
         if (!active || !res || !res.check) return;
         setLiveCheck(res.check);
-        if (res.check.finished_at && onChanged) onChanged();
+        if (isCheckFinished(res.check) && onChanged) onChanged();
       } catch {
         // Ignore transient poll failure; feed or next tick will recover.
       }
@@ -64,18 +65,18 @@ export function MissingBar({ summary, onChanged }) {
   // Clear local override once summary catches up to a newer/equal check.
   useEffect(() => {
     if (!liveCheck || !summary || !summary.check) return;
-    if (summary.check.id >= liveCheck.id && summary.check.finished_at) setLiveCheck(null);
+    if (summary.check.id >= liveCheck.id && isCheckFinished(summary.check)) setLiveCheck(null);
   }, [summary, liveCheck]);
 
   if (!missing && !running && !totalRecords && !check) return null;
 
-  const runCheck = async (force = false) => {
+  const runCheck = async (body = {}) => {
     if (starting || running) return;
     setStarting(true);
     try {
-      const res = await startLibraryCheck(force ? { force: true } : {});
+      const res = await startLibraryCheck(body);
       if (res && res.check) setLiveCheck(res.check);
-      setForceAsk(false);
+      setForceCheckId(null);
     } catch (e) {
       if (e && e.code === 'check_running') {
         try {
@@ -103,7 +104,6 @@ export function MissingBar({ summary, onChanged }) {
     onChanged();
   };
 
-  const view = diskCheckView({ check, missingCount: missing });
   const checking = running || starting;
 
   return html`<div class="card library-check" data-section="missing" data-role=${view.role}>
@@ -117,8 +117,8 @@ export function MissingBar({ summary, onChanged }) {
         </span>
       </span>
       <span class="library-check-actions">
-        ${view.aborted
-          ? html`<${Button} variant="secondary" size="sm" disabled=${checking} onClick=${() => setForceAsk(true)}>Force check…</${Button}>`
+        ${view.force
+          ? html`<${Button} variant="secondary" size="sm" disabled=${checking} onClick=${() => setForceCheckId(check.id)}>Force check…</${Button}>`
           : null}
         ${missing > 0
           ? html`<${Button} variant="primary" size="sm" icon="download" room=${['Download missing', 'Resetting…']} disabled=${busyReset} onClick=${downloadMissing}>Download ${count(missing)} missing</${Button}>`
@@ -130,21 +130,21 @@ export function MissingBar({ summary, onChanged }) {
           room=${['Check files', 'Checking…']}
           disabled=${checking}
           aria-busy=${checking ? 'true' : undefined}
-          onClick=${() => runCheck(false)}
+          onClick=${() => runCheck()}
         >${checking ? 'Checking…' : 'Check files'}</${Button}>
       </span>
     </div>
-    ${forceAsk
+    ${view.force && forceCheckId === check.id
       ? html`<${ConfirmDialog}
-          title="Force mark missing files?"
+          title=${view.force.title}
           confirmLabel="Force check"
           busyLabel="Starting…"
           danger
           busy=${starting}
-          onConfirm=${() => runCheck(true)}
-          onCancel=${() => setForceAsk(false)}
+          onConfirm=${() => runCheck(view.force.body)}
+          onCancel=${() => setForceCheckId(null)}
         >
-          <p>More than half of your tracks could not be found on disk. Confirm your storage volume is mounted before forcing missing marks.</p>
+          <p>Make sure the storage volume is mounted first.</p>
         </${ConfirmDialog}>`
       : null}
   </div>`;

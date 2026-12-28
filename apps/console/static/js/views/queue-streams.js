@@ -10,6 +10,7 @@
 import { useState, useEffect, useRef } from '../ui/preact.js';
 import { listAlbumRecords, listPlaylistRecords, listMusicVideoRecords, listDownloads } from '../api.js';
 import { cached, remember } from '../lib/cache.js';
+import { isCheckFinished } from '../lib/library-actions.js';
 import { tabStreams, streamQuery, appendItems, patchStream, dropFromStream, recordOnTab, stationOnTab, exhausted, recordKind, STREAM_PAGE } from '../lib/queue-rows.js';
 
 const REFRESH_MS = 1500;
@@ -123,7 +124,7 @@ export function useQueueStreams(app, filters, listKey, key) {
       const curStreams = held.current.key === listKey ? held.current.streams : {};
       let needsReload = false;
       for (const m of batch) {
-        if (m.type === 'check_updated' && m.check && m.check.finished_at) {
+        if (m.type === 'check_updated' && isCheckFinished(m.check)) {
           needsReload = true;
         } else if (m.type === 'resource_updated') {
           if (!m.resource) {

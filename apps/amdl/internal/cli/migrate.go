@@ -1,10 +1,10 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
-	"net/http"
 	"strings"
 	"time"
 
@@ -64,9 +64,11 @@ func migrateActionCmd(opID, cmdName string, fs *flag.FlagSet) func(e *env, args 
 		if toolID == "" {
 			toolID, _ = values["tool_id"].(string)
 		}
-		deadline := time.Now().Add(*timeout)
+		ctx, cancel := context.WithTimeout(e.ctx, *timeout)
+		defer cancel()
 		for isUpgradeActive(tool.State) {
-			if !time.Now().Before(deadline) {
+			listRaw, timedOut, err := e.pollStatus(ctx, migratePoll, "/api/v1/system/upgrades", nil)
+			if timedOut {
 				_ = e.out.result(tool)
 				return &cliError{
 					Code:    "wait_timeout",
@@ -75,12 +77,6 @@ func migrateActionCmd(opID, cmdName string, fs *flag.FlagSet) func(e *env, args 
 					Hint:    "amdl migrate list",
 				}
 			}
-			select {
-			case <-e.ctx.Done():
-				return e.ctx.Err()
-			case <-time.After(migratePoll):
-			}
-			listRaw, err := e.c.Call(e.ctx, http.MethodGet, "/api/v1/system/upgrades", nil, nil)
 			if err != nil {
 				return err
 			}

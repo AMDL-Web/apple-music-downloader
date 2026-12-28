@@ -86,3 +86,72 @@ func TestLibraryCheckWaitTimesOutWhileRunning(t *testing.T) {
 		t.Fatalf("got %+v after %d looks", r, gets.Load())
 	}
 }
+
+// A second check can finish before the first poll. A server that predates
+// check_id may ignore the filter and answer with another check or none.
+func TestLibraryCheckWaitFollowsStartedID(t *testing.T) {
+	fastCheckPoll(t)
+	const first = `{"check":{"id":7,"finished_at":"2026-11-03T08:00:03Z","checked":12}}`
+	const later = `{"check":{"id":8,"finished_at":"2026-11-03T08:00:04Z","checked":37}}`
+	for _, tc := range []struct {
+		name, answer string
+	}{
+		{"by ID", first},
+		{"older backend", later},
+		{"missing", `{"check":null}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodPost:
+					w.WriteHeader(http.StatusAccepted)
+					fmt.Fprint(w, `{"check":{"id":7}}`)
+				case r.URL.Query().Get("check_id") == "7":
+					fmt.Fprint(w, tc.answer)
+				default:
+					fmt.Fprint(w, later)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			for _, args := range [][]string{{"check", "--wait", "--timeout", "2s"}, {"check-status", "--check-id", "7"}} {
+				r := run(t, srv, "", append([]string{"library"}, args...)...)
+				if tc.answer != first {
+					if r.code != exitNotFound || errorCode(t, r.stderr) != "resource_not_found" || r.stdout != "" {
+						t.Errorf("%v: got %+v", args, r)
+					}
+					continue
+				}
+				var out struct{ Check struct{ ID, Checked int } }
+				if r.code != 0 || json.Unmarshal([]byte(r.stdout), &out) != nil || out.Check.ID != 7 || out.Check.Checked != 12 {
+					t.Errorf("%v: got %+v", args, r)
+				}
+			}
+		})
+	}
+}
+
+func TestLibraryCheckWaitReportsAbortedCheck(t *testing.T) {
+	fastCheckPoll(t)
+	for _, tc := range []struct{ reason, status string }{
+		{"interrupted", `{"check":{"id":7,"aborted_reason":"interrupted"}}`},
+		{"failed", `{"check":{"id":7,"finished_at":"2026-11-03T08:00:03Z","aborted_reason":"failed"}}`},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			var gets atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodPost {
+					w.WriteHeader(http.StatusAccepted)
+					fmt.Fprint(w, `{"check":{"id":7}}`)
+					return
+				}
+				gets.Add(1)
+				fmt.Fprint(w, tc.status)
+			}))
+			t.Cleanup(srv.Close)
+			r := run(t, srv, "", "library", "check", "--wait", "--timeout", "500ms")
+			if r.code != exitJobFailed || errorCode(t, r.stderr) != "check_failed" || !strings.Contains(r.stdout, tc.reason) || gets.Load() != 1 {
+				t.Fatalf("got %+v after %d GETs", r, gets.Load())
+			}
+		})
+	}
+}
