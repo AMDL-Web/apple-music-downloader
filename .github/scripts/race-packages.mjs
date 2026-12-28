@@ -8,17 +8,18 @@
 //   go test -list '^Test' amdl/internal/api | grep '^Test' | node .github/scripts/race-packages.mjs --tests 1/2
 import { fileURLToPath } from 'node:url';
 
-// Rounded ubuntu-latest `-race` package medians after virtual-clock tests
-// (#816/#817), !race CPU-render isolation, and LPT heaviest-first ordering.
-// Unlisted packages weigh 1.
+// Relative scheduling costs for four-vCPU race jobs. Package times overlap:
+// in run 52406156623 db alone took 122s of a 125s test step. Give it enough
+// headroom to run without cloudupload and media/integration competing for CPU.
+// Check the slowest shard's elapsed time when tuning. Unlisted packages weigh 1.
 export const PACKAGE_WEIGHTS = {
-  'amdl/internal/db': 115,
+  'amdl/internal/db': 225,
   'amdl/internal/jobs': 105,
-  'amdl/internal/api': 68,
+  'amdl/internal/api': 70,
   'amdl/internal/server': 68,
   'amdl/apps/desktop/internal/store': 55,
-  'amdl/internal/cloudupload': 45,
   'amdl/internal/media': 35,
+  'amdl/internal/cloudupload': 32,
   'amdl/internal/media/integration': 32,
   'amdl/apps/desktop/internal/artwork': 30,
   'amdl/apps/amdl': 30,

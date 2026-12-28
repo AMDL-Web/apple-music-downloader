@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  PACKAGE_WEIGHTS,
   parseShardSpec,
   partition,
   partitionTests,
@@ -78,6 +79,16 @@ test('multi-way split spreads the longest packages without pinning shard numbers
     .map((pkg) => other3.findIndex((shard) => shard[0] === pkg));
   assert.equal(new Set(owners).size, 3, `expected top 3 non-api packages first on 3 distinct shards, got ${owners}`);
   assert.ok(owners.every((idx) => idx >= 0), `expected top 3 non-api packages at index 0 of their shards, got ${owners}`);
+});
+
+test('three-way CI spreads the DB, cloud upload and media integration workloads', () => {
+  // Use the full weighted set: the smaller fixture above omits packages that
+  // determine where the next wave of CPU-heavy suites lands.
+  const heavy = new Set(['amdl/internal/db', 'amdl/internal/cloudupload', 'amdl/internal/media/integration']);
+  for (const shard of partition(Object.keys(PACKAGE_WEIGHTS), 3)) {
+    const suites = shard.filter(pkg => heavy.has(pkg));
+    assert.equal(suites.length, 1, `expected one heavy suite, got ${suites.join(', ')}`);
+  }
 });
 
 test('partition is deterministic regardless of input order and deduplicates blanks', () => {
