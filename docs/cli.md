@@ -225,13 +225,17 @@ and prints the batch, whose results carry `existing_job_id`.
   `accounts devices remove`, `config set`, `hooks delete`, `rules delete`, `migrate run`, and
   `wrapper logout`) ask `[y/N]` when stdin and stderr are a terminal and otherwise
   need `--yes`; without it they exit 10 before changing anything.
-- **`--dry-run`** on every command that changes something, except `mcp`, `tui`, and `serve`, prints
-  `{"method","url","body"}` and sends nothing; it needs no reachable server.
-  `service install` and `service uninstall` take it too and print their plan
-  (`{"dry_run":true,"action","manager","definition",…}`, with the command line, log and
-  config paths for `install`, its console URL with `<port>` for the free port the real
-  install picks and keeps, and a `note` that also says when a backend already runs on
-  the local files), writing and registering nothing.
+- **`--dry-run`** on API commands that change data prints `{"method","url","body"}`
+  without contacting the server. The preview uses the configured or recorded address
+  without checking its health and keeps account references as supplied. For example,
+  `amdl accounts delete jp --dry-run` shows `/api/v1/accounts/jp`. Only a live command
+  checks that the region names one active account and substitutes its ID.
+- **`service install --dry-run` and `service uninstall --dry-run`** print a plan
+  (`{"dry_run":true,"action","manager","definition",…}`) without writing files,
+  registering changes or contacting the backend. The install plan includes the command
+  line, log and config paths, and a console URL with `<port>` for an automatically
+  chosen port. If a local runtime file exists, the plan reports the recorded PID.
+  Use `amdl service status` to check whether that backend still runs.
 
 ## Which server
 

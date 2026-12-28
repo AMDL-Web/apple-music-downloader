@@ -150,14 +150,23 @@ func (e *env) hasAlternateLocalRuntime(current string) bool {
 	return rtURL != "" && rtURL != current
 }
 
-// thisMachine is the backend running on this machine, such as the desktop
-// app's, when its runtime file names one that answers.
+// localBackend uses the recorded address for a preview. A live command
+// must also check that the backend still answers.
+func (e *env) localBackend(dirs local.Dirs) (string, bool) {
+	if e.dry {
+		u, err := client.NormalizeBase(local.RuntimeFileURL(dirs))
+		return u, err == nil
+	}
+	return local.Find(e.ctx, dirs)
+}
+
+// thisMachine is this machine's backend, such as the desktop app's.
 func (e *env) thisMachine() (target, bool) {
 	dirs, err := local.DefaultDirs()
 	if err != nil {
 		return target{}, false
 	}
-	u, ok := local.Find(e.ctx, dirs)
+	u, ok := e.localBackend(dirs)
 	return target{URL: u, From: "desktop", Name: "this machine's backend"}, ok
 }
 
@@ -235,7 +244,7 @@ func (e *env) embed() (target, error) {
 	if err != nil {
 		return target{}, err
 	}
-	if u, ok := local.Find(e.ctx, dirs); ok {
+	if u, ok := e.localBackend(dirs); ok {
 		return target{URL: u, Name: "this machine's backend"}, nil
 	}
 	if e.dry {

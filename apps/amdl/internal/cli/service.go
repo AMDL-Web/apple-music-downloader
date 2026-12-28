@@ -196,8 +196,8 @@ func serviceInstallCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 				Installed: st.Installed, Exe: spec.Exe, Args: args, Log: spec.Log, Config: b.DBPath(),
 				Console: consoleURL,
 				Note:    note}
-			if rt, ok := local.ReadRuntime(e.ctx, dirs); ok {
-				plan.Note += fmt.Sprintf("; a backend (pid %d) already runs on these files, and the service waits until it stops", rt.PID)
+			if rt, ok := local.ReadRuntimeFile(dirs); ok {
+				plan.Note += fmt.Sprintf(". The runtime file lists a backend (pid %d). If it is still running, the service waits until it stops", rt.PID)
 			}
 			return e.out.result(plan)
 		}
@@ -274,13 +274,17 @@ func serviceUninstallCmd(*flag.FlagSet) func(e *env, args []string) error {
 		if len(args) > 0 {
 			return usageErr("usage: amdl service uninstall")
 		}
+		if e.dry {
+			st, err := serviceQuery()
+			if err != nil {
+				return serviceErr(err)
+			}
+			return e.out.result(servicePlan{DryRun: true, Action: "uninstall", Manager: st.Manager,
+				Definition: st.Definition, Installed: st.Installed})
+		}
 		before, err := currentStatus(e.ctx)
 		if err != nil {
 			return err
-		}
-		if e.dry {
-			return e.out.result(servicePlan{DryRun: true, Action: "uninstall", Manager: before.Manager,
-				Definition: before.Definition, Installed: before.Installed})
 		}
 		if !before.Installed && !before.Active {
 			return e.notManaged(before, "the service is not installed")

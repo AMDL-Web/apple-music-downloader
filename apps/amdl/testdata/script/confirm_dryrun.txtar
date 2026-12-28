@@ -1,3 +1,9 @@
+# With no backend listening, keep the account reference in the preview.
+exec amdl accounts delete jp --dry-run
+stdout '"method":"DELETE"'
+stdout '"url":"http://[^"]*/api/v1/accounts/jp"'
+! stderr .
+
 # A destructive command asks for --yes, and --dry-run prints the request
 # instead of sending it; the backend's state shows that neither sent it.
 demo-backend

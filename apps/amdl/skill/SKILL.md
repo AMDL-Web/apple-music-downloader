@@ -55,7 +55,7 @@ For processing rules, fetch the guide at guide_url from list_rule_catalog. Inclu
 
 ## Before you change anything
 
-- `--dry-run` prints the request and sends nothing.
+- `--dry-run` prints the request and sends nothing. Account references appear as supplied. Only a live command checks which account a region or Apple ID names.
 - Destructive commands include `jobs cancel`, `config set` and `migrate run`, as well as deletes, logout and resets. Non-interactive runs exit with code 10 without `--yes`. Ask the user before you add `--yes`.
 - Do not route around a refusal. Exit 10, exit 6 and an Apple Music account that is not signed in are the user's to resolve.
 
