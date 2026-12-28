@@ -569,9 +569,9 @@ func (s *Store) AppleLibraryPreviewMetadata(ctx context.Context, kind domain.Res
 		return JobPreviewMetadata{}, false, nil
 	}
 	var (
-		libKind   string
-		byItemID  bool
-		fallback  bool
+		libKind  string
+		byItemID bool
+		fallback bool
 	)
 	switch kind {
 	case domain.ResourceAlbum:

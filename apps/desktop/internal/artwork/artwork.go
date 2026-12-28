@@ -112,10 +112,10 @@ type Cache struct {
 	// disk, when set, keeps fetched covers across launches on native OSes.
 	// persist, when set, backs cross-session persistence on platforms without
 	// direct filesystem caching (such as browser IndexedDB on js/wasm).
-	disk       *diskCache
-	persist    persistentStore
-	staleAfter time.Duration
-	revalSem   chan struct{}
+	disk         *diskCache
+	persist      persistentStore
+	staleAfter   time.Duration
+	revalSem     chan struct{}
 	entries      map[coverKey]*entry
 	uploads      uploads
 	previews     previews

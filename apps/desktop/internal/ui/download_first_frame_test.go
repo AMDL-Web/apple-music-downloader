@@ -281,7 +281,23 @@ type firstFrameObserver struct {
 	detailDone   map[string]int
 	eventsOpened map[string]int
 	startedSent  map[string]bool
+	onChange     func()
 	listDone     atomic.Int32
+}
+
+func (o *firstFrameObserver) setOnChange(fn func()) {
+	o.mu.Lock()
+	o.onChange = fn
+	o.mu.Unlock()
+}
+
+func (o *firstFrameObserver) signal() {
+	o.mu.Lock()
+	fn := o.onChange
+	o.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
 }
 
 func newFirstFrameObserver() *firstFrameObserver {
@@ -320,6 +336,7 @@ func (o *firstFrameObserver) wrap(next http.Handler) http.Handler {
 				o.mu.Lock()
 				o.eventsOpened[id]++
 				o.mu.Unlock()
+				o.signal()
 				var buf bytes.Buffer
 				sw := &sseSniffWriter{
 					ResponseWriter: w,
@@ -329,6 +346,7 @@ func (o *firstFrameObserver) wrap(next http.Handler) http.Handler {
 							o.mu.Lock()
 							o.startedSent[id] = true
 							o.mu.Unlock()
+							o.signal()
 						}
 					},
 				}
@@ -341,6 +359,7 @@ func (o *firstFrameObserver) wrap(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 		if r.Method == http.MethodGet && p == "/api/v1/downloads" {
 			o.listDone.Add(1)
+			o.signal()
 			return
 		}
 		if r.Method == http.MethodGet && strings.HasPrefix(p, "/api/v1/downloads/") && !strings.HasSuffix(p, "/events") {
@@ -349,6 +368,7 @@ func (o *firstFrameObserver) wrap(next http.Handler) http.Handler {
 				o.mu.Lock()
 				o.detailDone[id]++
 				o.mu.Unlock()
+				o.signal()
 			}
 		}
 	})
@@ -558,6 +578,8 @@ func newFirstFrameHarness(
 	t.Cleanup(apiServer.EndStreams)
 
 	a, th := threadAppOn(t, remoteSettings(), apiClient, artRT)
+	obs.setOnChange(func() { th.Post(func() {}) })
+	t.Cleanup(func() { obs.setOnChange(nil) })
 	a.Theme = "dark"
 	a.PageMotion = false
 	tt := ui.NewTester(a.View, 1280, 800)
@@ -654,20 +676,12 @@ func (h *firstFrameHarness) assertSingleNowWindow(wantResourceID, wantTitle stri
 	// 3. Wait for real backend worker claim + GET /downloads/{id} + per-job SSE
 	// stream subscription to ALL complete BEFORE catalog resolution finishes.
 	h.proc.waitEntered(h.t, job.ID)
-	deadline := time.Now().Add(testkit.Stall)
-	for {
+	h.th.Until(func() bool {
 		h.step(16 * time.Millisecond)
 		checkFrame("pre-resolve-running", true)
 		cur := h.a.Store.Job(job.ID)
-		if cur != nil && cur.Status == domain.JobRunning && h.obs.hasDetail(job.ID) && h.obs.hasEvents(job.ID) {
-			break
-		}
-		if time.Now().After(deadline) {
-			h.t.Fatalf("timed out waiting for real backend detail+SSE sync: status=%v detail=%v events=%v",
-				cur.Status, h.obs.hasDetail(job.ID), h.obs.hasEvents(job.ID))
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return cur != nil && cur.Status == domain.JobRunning && h.obs.hasDetail(job.ID) && h.obs.hasEvents(job.ID)
+	})
 
 	// 4. Exercise the live per-job SSE job_started event path with the real
 	// persisted SQLite job payload (strictly after snapshotCursor, mirroring
@@ -684,22 +698,14 @@ func (h *firstFrameHarness) assertSingleNowWindow(wantResourceID, wantTitle stri
 	}); err != nil {
 		h.t.Fatalf("emit job_started: %v", err)
 	}
-	deadline = time.Now().Add(testkit.Stall)
-	for {
+	h.th.Until(func() bool {
 		h.step(16 * time.Millisecond)
 		checkFrame("post-job-started-sse", true)
-		if h.obs.hasStartedEventSent(job.ID) && len(h.a.Store.Job(job.ID).Activity) > 0 {
-			for range 3 {
-				h.step(16 * time.Millisecond)
-				checkFrame("post-job-started-settled", true)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			h.t.Fatalf("timed out waiting for live per-job SSE job_started delivery: sent=%v activity=%d",
-				h.obs.hasStartedEventSent(job.ID), len(h.a.Store.Job(job.ID).Activity))
-		}
-		time.Sleep(5 * time.Millisecond)
+		return h.obs.hasStartedEventSent(job.ID) && len(h.a.Store.Job(job.ID).Activity) > 0
+	})
+	for range 3 {
+		h.step(16 * time.Millisecond)
+		checkFrame("post-job-started-settled", true)
 	}
 
 	// 5. Exercise a real GET /api/v1/downloads snapshot refresh while still unresolved
@@ -1058,8 +1064,7 @@ func TestDownloadStartShowsCachedArtworkAcrossRealBackendWindow(t *testing.T) {
 			return false
 		})
 		h.proc.waitEntered(h.t, job2.ID)
-		deadline := time.Now().Add(testkit.Stall)
-		for {
+		h.th.Until(func() bool {
 			h.step(16 * time.Millisecond)
 			cur := h.a.Store.Job(job2.ID)
 			if cur == nil || cur.Title != "Detail Green Album" || cur.ArtworkURL == "" {
@@ -1085,13 +1090,7 @@ func TestDownloadStartShowsCachedArtworkAcrossRealBackendWindow(t *testing.T) {
 					h.t.Fatalf("batchCard stacked covers showed duplicate color instead of red+green: lead=%v second=%v", leadPx, secondPx)
 				}
 			}
-			if cur.Status == domain.JobRunning && h.obs.hasDetail(job2.ID) && h.obs.hasEvents(job2.ID) {
-				break
-			}
-			if time.Now().After(deadline) {
-				h.t.Fatalf("timed out waiting for batch job2 detail+SSE sync")
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
+			return cur.Status == domain.JobRunning && h.obs.hasDetail(job2.ID) && h.obs.hasEvents(job2.ID)
+		})
 	})
 }
