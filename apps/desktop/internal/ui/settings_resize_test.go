@@ -681,7 +681,7 @@ func TestSettingsNarrowAndTabletRowLayout(t *testing.T) {
 						assertNoSettingsTextControlOverlap(t, td, stag, 1200-ad.pageBottomInset())
 						assertRenderedSettingsTextReadable(t, td, ad.uiCtx(), stag, w, 1200-ad.pageBottomInset(), refH, false, nil, nil)
 						if sec == "updates" {
-							for _, bn := range []string{locales.UpdatesReviewAndInstall(), locales.ActionSkip()} {
+							for _, bn := range []string{locales.UpdatesReviewAndInstall(), locales.UpdatesSkipVersion()} {
 								if b, ok := td.AccessByRole(ui.RoleButton, bn); !ok || b.Offscreen || b.Bounds.X+b.Bounds.W > w+1 {
 									t.Errorf("[%s] button %q unreachable: %+v ok=%v", stag, bn, b, ok)
 								}
@@ -748,7 +748,7 @@ func TestSettingsNarrowAndTabletRowLayout(t *testing.T) {
 							if badge, ok := tt.Find(locales.UpdatesLevelBreaking()); !ok || badge.W < 40 {
 								t.Errorf("[%s] breaking badge crushed: %v ok=%v", tag, badge, ok)
 							}
-							for _, bn := range []string{locales.UpdatesReviewAndInstall(), locales.ActionSkip()} {
+							for _, bn := range []string{locales.UpdatesReviewAndInstall(), locales.UpdatesSkipVersion()} {
 								if b, ok := tt.AccessByRole(ui.RoleButton, bn); !ok || b.Offscreen || b.Bounds.X+b.Bounds.W > vp.w+1 {
 									t.Errorf("[%s] button %q unreachable: %+v ok=%v", tag, bn, b, ok)
 								}
