@@ -170,6 +170,9 @@ const MAIN_GRAPHQL_BATCH = 10; // Main suites fetch nested annotations; >15 hits
 const PR_GRAPHQL_BATCH = 25;
 const CACHE_LIMIT_BYTES = 10 * 1024 * 1024 * 1024;
 const CACHE_WARN_PCT = 85;
+const SHARD_WARN_MIN_RUNS = 3;
+const SHARD_WARN_SPREAD_SEC = 45;
+const SHARD_WARN_RATIO = 1.35;
 
 function readRace(run, checks) {
   if (!checks || checks.totalCount !== checks.nodes.length) return;
@@ -380,6 +383,40 @@ function speedSummary(runs) {
   return lines;
 }
 
+function medianOf(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.ceil(sorted.length * 0.5) - 1];
+}
+
+export function findRaceShardImbalances(runs) {
+  const eligible = runs.filter(r => r.conclusion === 'success' && r.run_attempt === 1);
+  const warnings = [];
+  for (const main of [false, true]) {
+    for (const group of raceGroups) {
+      const tuples = eligible
+        .filter(r => r.main === main && Array.isArray(r.race?.[group]) && r.race[group].length >= 2)
+        .map(r => r.race[group]);
+      if (tuples.length < SHARD_WARN_MIN_RUNS) continue;
+      const p50Spread = Math.round(medianOf(tuples.map(t => Math.max(...t) - Math.min(...t))));
+      const p50Ratio = medianOf(tuples.map(t => {
+        const lo = Math.min(...t);
+        return lo > 0 ? Math.max(...t) / lo : Infinity;
+      }));
+      if (p50Spread >= SHARD_WARN_SPREAD_SEC && p50Ratio >= SHARD_WARN_RATIO) {
+        warnings.push({
+          scope: main ? 'main' : 'PR',
+          group,
+          runs: tuples.length,
+          p50Spread,
+          p50Ratio,
+          message: `${main ? 'main' : 'PR'} · ${group} median shard spread ${p50Spread}s (${p50Ratio.toFixed(2)}x across ${tuples.length} runs) — update PACKAGE_WEIGHTS in .github/scripts/race-packages.mjs`,
+        });
+      }
+    }
+  }
+  return warnings;
+}
+
 function raceSummary(runs) {
   const eligible = runs.filter(r => r.conclusion === 'success' && r.run_attempt === 1);
   const incomplete = eligible.filter(r => r.race === undefined).length;
@@ -408,6 +445,13 @@ function raceSummary(runs) {
         idxCol = counts.join(' / ');
       }
       lines.push(`| ${main ? 'main' : 'PR'} · ${group} | ${tuples.length} | ${fastest} | ${slowest} | ${spread} | ${idxCol} |`);
+    }
+  }
+  const imbalances = findRaceShardImbalances(runs);
+  if (imbalances.length) {
+    lines.push('');
+    for (const w of imbalances) {
+      lines.push(`- **WARNING (shard imbalance)**: ${w.message}`);
     }
   }
   return lines;
@@ -480,6 +524,10 @@ if (import.meta.main) {
   const { GITHUB_REPOSITORY: repo, GH_TOKEN, GITHUB_STEP_SUMMARY } = process.env;
   const report = await collect(github(repo, GH_TOKEN));
   appendFileSync(GITHUB_STEP_SUMMARY, render(report, repo));
+  const recent7d = report.all.filter(r => r.time >= report.now - 7 * day);
+  for (const w of findRaceShardImbalances(recent7d)) {
+    console.log(`::warning title=Sustained race shard imbalance (${w.scope} · ${w.group})::${w.message}`);
+  }
   // Don't silently publish a clean-looking report after a permission failure.
   const main = report.all.filter(r => r.main && (r.red || r.conclusion === 'success'));
   const reruns = report.all.filter(r => r.rerun);

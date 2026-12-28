@@ -243,6 +243,27 @@ test('desktop UI race jobs (legacy single and 2-way shards), CI wall speed, and 
   assert.match(summary, /main · full CI \| 3 \|/);
   assert.match(summary, /\| Race detector \(desktop UI\) \| 2 \| 110 \| 420 \|/);
   assert.doesNotMatch(summary, /Build main web demo/);
+  assert.doesNotMatch(summary, /WARNING \(shard imbalance\)/);
+
+  // Sustained shard drift (>=3 runs with median spread >= 45s and ratio >= 1.35x) emits a warning.
+  const driftedSuites = [41, 42, 43].map((id) => ({
+    id: `suite-${id}`,
+    checkRuns: {
+      totalCount: 4,
+      nodes: [
+        mk('CI / Tests', 100),
+        mk('CI / Race detector (other 1/3)', 175),
+        mk('CI / Race detector (other 2/3)', 205),
+        mk('CI / Race detector (other 3/3)', 110),
+      ],
+    },
+  }));
+  const drifted = fixture({
+    mainUnified: [run(41, 'success'), run(42, 'success'), run(43, 'success')],
+    suites: driftedSuites,
+  });
+  const driftedSummary = render(await collect(drifted.api, now), repo);
+  assert.match(driftedSummary, /\*\*WARNING \(shard imbalance\)\*\*: main · other median shard spread 95s/);
 });
 
 test('leave a rate-limit reserve and do not leak API errors', async () => {
