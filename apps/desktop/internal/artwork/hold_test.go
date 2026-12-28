@@ -500,3 +500,80 @@ func TestReleaseDecodedAndRecreateIgnoresStaleFetchCallback(t *testing.T) {
 		t.Errorf("total CDN hits = %d, want 2 (no duplicate fetch)", got)
 	}
 }
+
+// TestHoldUsesDecodedBucketPreviewUntilTargetLoads verifies that Hold
+// synchronously initializes its Signal from any already-decoded bucket of the
+// same artwork (both downscaling e.g. 512->128 and upscaling e.g. 128->512),
+// protects the borrowed bitmap from idle pixel release while the target bucket
+// loads, and seamlessly swaps onto the exact same Signal once decoded.
+func TestHoldUsesDecodedBucketPreviewUntilTargetLoads(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	pic512 := photo(t, 64)
+	pic128 := photo(t, 16)
+
+	blockSmall := make(chan struct{})
+	cdn := memLink{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "128x128") {
+			select {
+			case <-blockSmall:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = w.Write(pic128)
+			return
+		}
+		_, _ = w.Write(pic512)
+	})}
+
+	clock := time.Date(2026, 12, 29, 6, 0, 0, 0, time.UTC)
+	posted := make(chan func(), 128)
+	c := NewWith(func(fn func()) { posted <- fn }, cdn).WithClock(func() time.Time { return clock })
+
+	tpl := cdnURL + "/bucket-fallback/{w}x{h}bb.jpg"
+	sig512, rel512 := c.Hold(tpl, 512)
+	for sig512.Peek() == nil || c.running != 0 {
+		(<-posted)()
+	}
+	bm512 := sig512.Peek()
+	bytesBefore := c.bytes
+
+	// Holding 80px (128px bucket) while 128px HTTP is blocked immediately
+	// returns the already-decoded 512px bitmap on the Signal without double-counting bytes.
+	sig128, rel128 := c.Hold(tpl, 80)
+	defer rel128()
+	if sig128.Peek() != bm512 {
+		t.Fatalf("Hold(80) initial Signal = %v, want decoded 512px bitmap %v", sig128.Peek(), bm512)
+	}
+	if c.Peek(tpl, 80) != nil {
+		t.Fatal("Peek(80) should stay nil until 128px bucket finishes decoding")
+	}
+	if c.bytes != bytesBefore {
+		t.Fatalf("borrowed preview changed c.bytes from %d to %d", bytesBefore, c.bytes)
+	}
+
+	// Even if 512px unmounts and idle sweep runs while 128px is still blocked,
+	// the borrowed 512px bitmap must not have its pixels stripped out from under sig128.
+	rel512()
+	clock = clock.Add(shownLately + time.Minute)
+	c.sweep(clock)
+	k, _ := Key(tpl, 512)
+	if e512 := c.entries[coverKey{k, 512}]; e512 == nil || e512.pixelsReleased {
+		t.Fatalf("sweep released pixels of actively borrowed 512px bitmap: %+v", e512)
+	}
+
+	// Unblock 128px: Signal swaps seamlessly to the 128px bitmap and clears borrow ref.
+	close(blockSmall)
+	for sig128.Peek() == bm512 || c.running != 0 {
+		(<-posted)()
+	}
+	if sig128.Peek() == nil || sig128.Peek() == bm512 {
+		t.Fatalf("128px decode did not replace borrowed preview on Signal")
+	}
+	if len(c.borrowedRefs) != 0 {
+		t.Fatalf("borrowedRefs not cleared after target decode: %v", c.borrowedRefs)
+	}
+	if c.Peek(tpl, 80) != sig128.Peek() {
+		t.Fatal("Peek(80) did not match final decoded 128px bitmap")
+	}
+}

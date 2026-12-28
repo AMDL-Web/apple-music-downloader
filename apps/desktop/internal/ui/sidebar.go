@@ -714,7 +714,6 @@ func (a *App) nowCard(j *store.Job) {
 			}
 			p := jobPalette(cur, false)
 			return widgets.Cover{
-				Image:           a.Art.Preview(cur.ArtworkURL),
 				ArtTemplate:     cur.ArtworkURL,
 				ArtPx:           80,
 				HoldArt:         a.holdArt,

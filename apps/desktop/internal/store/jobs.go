@@ -988,7 +988,6 @@ func (s *Store) upsertChecked(dj domain.Job, fromDetail bool) (*Job, bool) {
 	if dj.ID != "" && s.isJobDeleted(dj.ID) {
 		return nil, false
 	}
-	s.applyJobPreviewHint(&dj)
 	j := s.byID[dj.ID]
 	structural := false
 	var prevUpdatedAt time.Time

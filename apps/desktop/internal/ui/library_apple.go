@@ -1736,7 +1736,7 @@ func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, 
 					a.lib.addedAt = map[string]time.Time{}
 				}
 				a.lib.addedAt[cur.URL] = c.Now()
-				s.AddAppleItem(kind, cur)
+				s.AddApple(cur.URL, cur.Name)
 				a.Sync()
 			})
 		}
@@ -2012,7 +2012,7 @@ func (a *App) appleAdd(it domain.AppleLibraryItem) {
 			uikit.Pill(pillOK, icCheck, locales.LibraryInLibraryBadge())
 		default:
 			btn := button(buttonPlain, locales.ActionDownload(), icDown).Label(locales.TileDownloadItem(it.Name)).OnClick(func() {
-				s.AddAppleItem("songs", it)
+				s.AddApple(it.URL, it.Name)
 				a.Sync()
 			})
 			btn.Style(style.Dynamic(func() style.Attr {

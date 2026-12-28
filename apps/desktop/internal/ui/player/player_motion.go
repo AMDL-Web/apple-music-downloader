@@ -602,7 +602,7 @@ func (a View) deckCover(width func() float32, progress *ui.Animated, ready *ui.S
 	slot := widgets.ShowCover(func() widgets.Cover {
 		t := p.Current()
 		size := width()
-		return widgets.Cover{ArtTemplate: t.Cover, ArtPx: int(size * 2), Image: a.Art().Preview(t.Cover), ArtKey: a.ArtKey, HoldArt: a.HoldArt,
+		return widgets.Cover{ArtTemplate: t.Cover, ArtPx: int(size * 2), ArtKey: a.ArtKey, HoldArt: a.HoldArt,
 			Video: video(), HoldVideo: a.HoldMotion, VideoFadeOut: 1 - textmorph.Unit((progress.Get()-.2)/.7),
 			Placeholder: DeckMuted.Alpha(.1), Color: 1, Size: size, Radius: 14, Place: place}
 	}).Key("player-artwork").Label(locales.AlbumArtworkLabel())

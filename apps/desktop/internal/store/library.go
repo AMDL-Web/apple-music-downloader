@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -1517,11 +1516,6 @@ func (s *Store) ConfirmAppleBulkDownload() {
 	b.inFlight = true
 	b.Submitting = true
 	b.Err = ""
-	if b.Kind != "" && b.Kind == s.Library.AppleKind {
-		for _, it := range s.Library.Apple.Items {
-			s.rememberAppleItemPreview(b.Kind, it)
-		}
-	}
 	s.markDirty(DirtyLibrary)
 	req := client.AppleLibraryDownloadRequest{
 		Kind:    b.Kind,
@@ -1618,37 +1612,13 @@ func bulkKindCount(kind string, n int) string {
 
 // AddApple adds an Apple library item amdl has no record of.
 func (s *Store) AddApple(url, name string) {
-	var hints map[string]jobPreviewHint
-	for _, it := range s.Library.Apple.Items {
-		if it.URL == url {
-			if hint, ok := s.rememberAppleItemPreview(s.Library.AppleKind, it); ok {
-				hints = map[string]jobPreviewHint{canonicalLinkMatch(strings.TrimSpace(url)): hint}
-			}
-			break
-		}
-	}
-	s.addAppleWithHints(url, name, hints)
-}
-
-// AddAppleItem adds an Apple library item while pre-registering its known
-// Apple Music artwork and display metadata so the sidebar progress card
-// renders the cover on frame 1 before backend catalog resolution completes.
-func (s *Store) AddAppleItem(kind string, it domain.AppleLibraryItem) {
-	var hints map[string]jobPreviewHint
-	if hint, ok := s.rememberAppleItemPreview(kind, it); ok {
-		hints = map[string]jobPreviewHint{canonicalLinkMatch(strings.TrimSpace(it.URL)): hint}
-	}
-	s.addAppleWithHints(it.URL, it.Name, hints)
-}
-
-func (s *Store) addAppleWithHints(url, name string, hints map[string]jobPreviewHint) {
 	l := &s.Library
 	if _, on := l.Added[url]; on {
 		return
 	}
 	l.Added[url] = ""
 	s.markDirty(DirtyLibrary)
-	s.submitWithHints([]string{url}, nil, client.SubmitOptions{}, hints, func(res domain.BatchSubmitResponse, err error) {
+	s.submit([]string{url}, nil, client.SubmitOptions{}, func(res domain.BatchSubmitResponse, err error) {
 		delete(l.Added, url)
 		s.markDirty(DirtyLibrary)
 		switch {
