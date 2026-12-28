@@ -391,6 +391,15 @@ func (a View) updateStatusCard(u *updater.Updater) {
 
 	switch u.State {
 	case updater.PhaseChecking:
+		if u.Available != nil {
+			updateRowTitle(updateGlyphSpin, title, titleLink, nil, locales.UpdatesChecking(), func() {
+				uikit.Button(uikit.ButtonPlain, locales.ActionCancel(), nil).OnClick(func() {
+					u.Cancel()
+					a.Sync()
+				})
+			})
+			return
+		}
 		slow := a.Waited(true, u.CheckedSince)
 		status := locales.UpdatesChecking()
 		label := locales.UpdatesCheckingShort()
@@ -561,15 +570,9 @@ func (a View) updateStatusCard(u *updater.Updater) {
 			status = locales.UpdatesCheckFailed()
 		}
 		updateRowTitle(updateGlyphBad, title, titleLink, nil, status, func() {
-			switch {
-			case u.Available != nil && u.CanInstall && u.Available.Install != nil:
+			if u.CanCheck() {
 				uikit.Button(uikit.ButtonPlain, locales.ActionTryAgain(), nil).OnClick(func() {
-					u.Install()
-					a.Sync()
-				})
-			case u.CanCheck():
-				uikit.Button(uikit.ButtonPlain, locales.ActionTryAgain(), nil).OnClick(func() {
-					u.CheckNow()
+					u.Retry()
 					a.Sync()
 				})
 			}

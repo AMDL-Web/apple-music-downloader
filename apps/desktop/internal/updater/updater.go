@@ -254,6 +254,7 @@ type Updater struct {
 	Err                string
 	Manual             bool
 	Prefs              Preferences
+	retryInstall       bool // meaningful only in PhaseFailed
 
 	mu           sync.Mutex
 	closed       bool
@@ -548,6 +549,7 @@ func (u *Updater) CheckNow() {
 	if u.State == PhaseChecking || u.State == PhaseDownloading || u.State == PhaseReadyToRestart {
 		return
 	}
+	u.retryInstall = false
 	if u.Demo {
 		u.State = PhaseFailed
 		u.Err = locales.UpdaterErrDemoUnavailable()
@@ -562,32 +564,57 @@ func (u *Updater) CheckNow() {
 		}
 		return
 	}
-	u.beginCheck(true)
+	u.beginCheck(checkManual)
 }
 
-// Install downloads and installs the available update in place.
+// Install rechecks the selected channel before using a signed installer.
+// The prompt may have been open across several releases.
 func (u *Updater) Install() {
-	if u.State == PhaseDownloading || u.State == PhaseReadyToRestart {
+	if u.State != PhaseAvailable {
 		return
 	}
-	if !u.CanInstall || u.Available == nil || u.Available.Install == nil {
+	if !u.CanInstall || !u.CanCheck() || u.Available == nil || u.Available.Install == nil {
 		return
 	}
-	u.beginInstall(u.Available)
+	u.beginCheck(checkForInstall)
+}
+
+// Retry repeats the failed action. A menu check can leave an earlier offer
+// visible, so the presence of an installer does not imply consent to use it.
+func (u *Updater) Retry() {
+	if u.State != PhaseFailed {
+		return
+	}
+	if u.retryInstall {
+		u.beginCheck(checkForInstall)
+	} else {
+		u.CheckNow()
+	}
 }
 
 // Cancel requests cancellation. Keep switching and retries locked until the
 // installer acknowledges it. It may already have replaced the application and
 // posted a successful result, in which case we must still prompt for restart.
 func (u *Updater) Cancel() {
-	if u.State != PhaseDownloading {
+	checking := u.State == PhaseChecking && u.Available != nil
+	if !checking && u.State != PhaseDownloading {
 		return
 	}
 	u.mu.Lock()
 	cancel := u.cancel
+	if checking {
+		// A check cannot have committed an install. Discard even a result
+		// already queued on the UI thread before it can start the download.
+		u.opGen++
+		u.cancel = nil
+	}
 	u.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if checking {
+		u.State = PhaseAvailable
+		u.syncAutoInstallBlocked()
 	}
 }
 
@@ -626,13 +653,22 @@ func (u *Updater) schedule(d time.Duration) {
 				u.schedule(u.checkInterval())
 				return
 			}
-			u.beginCheck(false)
+			u.beginCheck(checkAutomatic)
 		})
 	})
 	u.mu.Unlock()
 }
 
-func (u *Updater) beginCheck(manual bool) {
+type checkKind int
+
+const (
+	checkAutomatic checkKind = iota
+	checkManual
+	checkForInstall
+)
+
+func (u *Updater) beginCheck(kind checkKind) {
+	manual := kind != checkAutomatic
 	slot := &feedVersionSlot{}
 	ctx, cancel := context.WithTimeout(withFeedVersionSlot(context.Background(), slot), checkTimeout)
 	u.mu.Lock()
@@ -677,12 +713,13 @@ func (u *Updater) beginCheck(manual bool) {
 		}
 		targetVer := slot.get()
 		u.deliver(gen, func() {
-			u.finishCheck(manual, ch, rel, targetVer, err)
+			u.finishCheck(kind, ch, rel, targetVer, err)
 		})
 	}()
 }
 
-func (u *Updater) finishCheck(manual bool, ch Channel, rel *Release, targetVer string, err error) {
+func (u *Updater) finishCheck(kind checkKind, ch Channel, rel *Release, targetVer string, err error) {
+	manual := kind != checkAutomatic
 	u.mu.Lock()
 	u.cancel = nil
 	if !manual {
@@ -693,6 +730,7 @@ func (u *Updater) finishCheck(manual bool, ch Channel, rel *Release, targetVer s
 	if err != nil {
 		if manual {
 			u.State = PhaseFailed
+			u.retryInstall = kind == checkForInstall
 			u.Err = formatUpdateError(err, stageCheck, u.Current, ch)
 		}
 		if u.Prefs.AutoCheck && u.CanCheck() {
@@ -729,23 +767,26 @@ func (u *Updater) finishCheck(manual bool, ch Channel, rel *Release, targetVer s
 	}
 	rel.Parsed = ParseReleaseNotes(rel.Version, rel.Notes)
 	u.TargetVersion = rel.Version
+	previous := u.Available
 	u.Available = rel
-
-	manualOnly := rel.RequiresManualInstall()
-	if !manual && u.isSkipped(rel.Version) {
-		u.State = PhaseAvailable
-		u.syncAutoInstallBlocked()
-		if u.Prefs.AutoCheck && u.CanCheck() {
-			u.schedule(u.checkInterval())
-		}
-		return
-	}
-
 	u.State = PhaseAvailable
 	u.syncAutoInstallBlocked()
-	// Breaking / manual-only updates override AutoDownload so users review
-	// what changed and explicitly trigger installation.
-	if !manual && u.Prefs.AutoDownload && u.CanInstall && rel.Install != nil && !manualOnly {
+
+	install := false
+	switch kind {
+	case checkAutomatic:
+		install = u.Prefs.AutoDownload && !u.isSkipped(rel.Version) && !rel.RequiresManualInstall()
+	case checkForInstall:
+		// Explicit consent to a skipped or manual-only release applies only
+		// to the version the user reviewed. Never silently step backwards.
+		if rel.Version == previous.Version {
+			install = !rel.RequiresManualInstall() || previous.RequiresManualInstall()
+		} else {
+			install = CompareVersions(rel.Version, previous.Version) > 0 &&
+				!u.isSkipped(rel.Version) && !rel.RequiresManualInstall()
+		}
+	}
+	if install && u.CanInstall && rel.Install != nil {
 		u.beginInstall(rel)
 		return
 	}
@@ -815,6 +856,7 @@ func (u *Updater) beginInstall(rel *Release) {
 					return
 				}
 				u.State = PhaseFailed
+				u.retryInstall = true
 				u.Err = formatUpdateError(err, stageInstall, u.Current, u.Channel())
 				if u.Prefs.AutoCheck && u.CanCheck() {
 					u.schedule(u.retryInterval())

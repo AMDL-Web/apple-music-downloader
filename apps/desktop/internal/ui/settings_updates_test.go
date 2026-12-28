@@ -102,14 +102,15 @@ func testSettingsUpdatesInstallAndRestartFlow(t *testing.T) {
 	}
 
 	var relaunched atomic.Bool
+	latest := "2.2.0"
 	installGate := make(chan struct{})
 	u := updater.New(post, updater.Deps{
 		Enabled:        func() bool { return true },
 		CurrentVersion: func() string { return "2.1.2" },
 		Check: func(context.Context, updater.Channel) (*updater.Release, error) {
 			return &updater.Release{
-				Version: "2.2.0",
-				Notes: `<!-- amdl-release: {"schema":1,"version":"v2.2.0","level":"standard","auto_install":true} -->
+				Version: latest,
+				Notes: strings.ReplaceAll(`<!-- amdl-release: {"schema":1,"version":"v2.2.0","level":"standard","auto_install":true} -->
 ## English
 
 AMDL 2.2.0 improves playback.
@@ -127,8 +128,8 @@ AMDL 2.2.0 优化了播放体验。
 ### 新功能
 
 - 更快的队列下载（#123）。
-`,
-				ReleaseURL: "https://github.com/AMDL-Web/apple-music-downloader/releases/tag/v2.2.0",
+`, "2.2.0", latest),
+				ReleaseURL: "https://github.com/AMDL-Web/apple-music-downloader/releases/tag/v" + latest,
 				Install: func(_ context.Context, progress func(downloaded, total int64)) error {
 					progress(2<<20, 4<<20)
 					<-installGate
@@ -203,18 +204,20 @@ AMDL 2.2.0 优化了播放体验。
 	if a.Screen != ScreenQueue || !a.updateNotesOpen || !tt.HasText("New Features") || u.State != updater.PhaseAvailable {
 		t.Fatalf("sidebar prompt changed screen or failed to open notes: screen=%v, open=%v", a.Screen, a.updateNotesOpen)
 	}
+	// The selected channel advances while the original dialog stays open.
+	latest = "2.2.4"
 	if err := tt.Click("Install update"); err != nil {
 		t.Fatal(err)
 	}
-	drain(tt, func() bool { return tt.HasText("Cancel") })
+	drain(tt, func() bool { return u.Downloaded > 0 && tt.HasText("Cancel") })
 
-	if a.Screen != ScreenQueue || !a.updateNotesOpen || !tt.HasText(locales.UpdatesDownloadingProgress("v2.2.0", "2.1 MB", "4.2 MB")) {
+	if a.Screen != ScreenQueue || !a.updateNotesOpen || !tt.HasText("AMDL v2.2.4") || !tt.HasText(locales.UpdatesDownloadingProgress("v2.2.4", "2.1 MB", "4.2 MB")) {
 		t.Fatalf("install should show progress over the queue: %q", tt.Texts())
 	}
 	close(installGate)
 	drain(tt, func() bool { return tt.HasText("Restart now") })
 
-	if !tt.HasText("Update ready") {
+	if !tt.HasText("Update ready") || u.Installed != latest {
 		t.Fatalf("expected sidebar ready prompt: %q", tt.Texts())
 	}
 	if err := tt.Click(locales.ActionClose()); err != nil {
@@ -375,19 +378,7 @@ func TestSettingsUpdatesBreakingRequiresReviewAndManualInstall(t *testing.T) {
 	posted := make(chan func(), 16)
 	a, _ := newTestApp(remoteSettings())
 	a.Settings.AutoDownloadUpdates = true
-	u := updater.New(func(fn func()) {
-		select {
-		case posted <- fn:
-		default:
-		}
-	}, updater.Deps{
-		Enabled:        func() bool { return true },
-		CurrentVersion: func() string { return "2.7.0" },
-	})
-	t.Cleanup(u.Close)
-	u.ApplyPreferences(updater.Preferences{AutoCheck: true, AutoDownload: true})
-	u.State = updater.PhaseAvailable
-	u.Available = &updater.Release{
+	release := updater.Release{
 		Version: "3.0.0",
 		Notes: `<!-- amdl-release: {"schema":1,"version":"v3.0.0","level":"breaking","auto_install":false} -->
 ## English
@@ -412,6 +403,23 @@ Major breaking upgrade.
 			return nil
 		},
 	}
+	u := updater.New(func(fn func()) {
+		select {
+		case posted <- fn:
+		default:
+		}
+	}, updater.Deps{
+		Enabled:        func() bool { return true },
+		CurrentVersion: func() string { return "2.7.0" },
+		Check: func(context.Context, updater.Channel) (*updater.Release, error) {
+			fresh := release
+			return &fresh, nil
+		},
+	})
+	t.Cleanup(u.Close)
+	u.ApplyPreferences(updater.Preferences{AutoCheck: true, AutoDownload: true})
+	u.State = updater.PhaseAvailable
+	u.Available = &release
 	u.AutoInstallBlocked = true
 	a.Updater = u
 	a.GoSettings("updates")
@@ -440,6 +448,12 @@ Major breaking upgrade.
 
 	if err := tt.Click("Install manually"); err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case finishCheck := <-posted:
+		finishCheck()
+	case <-time.After(2 * time.Second):
+		t.Fatal("pre-install check did not finish")
 	}
 	select {
 	case <-installedCh:
@@ -725,5 +739,78 @@ func TestSettingsUpdatesChannelConfirmation(t *testing.T) {
 	click(locales.UpdatesChannelStable())
 	if act.applied == nil || act.applied.UpdateChannel != mode.UpdateChannelStable || tt.HasText(locales.UpdatesSwitchChannel()) {
 		t.Fatal("returning to Stable should apply immediately")
+	}
+}
+
+func TestSettingsUpdatesRetryPreservesIntent(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, tc := range []struct {
+		name            string
+		dialog, install bool
+	}{
+		{"settings check", false, false},
+		{"dialog check", true, false},
+		{"dialog install", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			posted := make(chan func(), 4)
+			var checks, installs atomic.Int32
+			install := func(context.Context, func(int64, int64)) error {
+				installs.Add(1)
+				return nil
+			}
+			u := updater.New(func(fn func()) { posted <- fn }, updater.Deps{
+				Enabled:        func() bool { return true },
+				CurrentVersion: func() string { return "2.8.0" },
+				Check: func(context.Context, updater.Channel) (*updater.Release, error) {
+					if checks.Add(1) == 1 {
+						return nil, context.DeadlineExceeded
+					}
+					return &updater.Release{Version: "2.8.5", Install: install}, nil
+				},
+			})
+			defer u.Close()
+			u.State = updater.PhaseAvailable
+			u.Available = &updater.Release{Version: "2.8.1", Install: install}
+			a, _ := newTestApp(remoteSettings())
+			a.Updater = u
+			a.GoSettings("updates")
+			tt := stillTester(a.View, 1280, 900)
+			defer tt.Close()
+			if tc.dialog {
+				a.OpenUpdateNotes()
+			}
+			tt.Frame()
+			deliver := func() {
+				t.Helper()
+				select {
+				case fn := <-posted:
+					fn()
+					a.SyncUpdater()
+					tt.Frame()
+				case <-time.After(3 * time.Second):
+					t.Fatal("no updater result")
+				}
+			}
+			if tc.install {
+				u.Install()
+			} else {
+				u.CheckNow() // Menu check with an existing offer.
+			}
+			deliver()
+			if err := tt.Click(locales.ActionTryAgain()); err != nil {
+				t.Fatal(err)
+			}
+			deliver()
+			if tc.install {
+				deliver()
+				if u.Installed != "2.8.5" || installs.Load() != 1 {
+					t.Fatalf("retry installed %q %d times", u.Installed, installs.Load())
+				}
+			} else if u.State != updater.PhaseAvailable || u.Available.Version != "2.8.5" || installs.Load() != 0 {
+				t.Fatalf("retrying a menu check must only show the new offer, phase=%v installs=%d", u.State, installs.Load())
+			}
+		})
 	}
 }

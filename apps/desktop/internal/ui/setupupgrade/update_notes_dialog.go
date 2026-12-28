@@ -309,9 +309,12 @@ func (a View) UpdateNotesDialog() {
 				a.Sync()
 			}
 			switch k.state {
-			case updater.PhaseDownloading:
+			case updater.PhaseChecking, updater.PhaseDownloading:
 				ui.Text(func() string {
 					_ = a.RevUpdater().Get()
+					if k.state == updater.PhaseChecking {
+						return locales.UpdatesChecking()
+					}
 					return DownloadStatus(updater.DisplayLabel(k.version), u)
 				}).Style(style.Padding(0, padX, 10, padX), style.FontSize(12.5), style.TextColor(uitheme.AdaptiveInk.Muted), style.NoShrink(true))
 			case updater.PhaseFailed:
@@ -380,7 +383,7 @@ func (a View) UpdateNotesDialog() {
 							a.Actions().OpenURL(u.ReleaseURL())
 						})
 					}
-				case updater.PhaseDownloading:
+				case updater.PhaseChecking, updater.PhaseDownloading:
 					uikit.Button(uikit.ButtonGhost, locales.ActionCancel(), nil).OnClick(func() {
 						u.Cancel()
 						a.Sync()
@@ -388,8 +391,11 @@ func (a View) UpdateNotesDialog() {
 					uikit.Button(uikit.ButtonPlain, locales.ActionClose(), nil).OnClick(a.CloseUpdateNotes)
 				case updater.PhaseFailed:
 					uikit.Button(uikit.ButtonPlain, locales.ActionClose(), nil).OnClick(a.CloseUpdateNotes)
-					if k.canInstall && k.hasInstall {
-						uikit.Button(uikit.ButtonPrimary, locales.ActionTryAgain(), uitheme.IcDown).OnClick(install)
+					if u.CanCheck() {
+						uikit.Button(uikit.ButtonPrimary, locales.ActionTryAgain(), nil).OnClick(func() {
+							u.Retry()
+							a.Sync()
+						})
 					}
 				case updater.PhaseReadyToRestart:
 					uikit.Button(uikit.ButtonPlain, locales.ActionClose(), nil).OnClick(a.CloseUpdateNotes)
