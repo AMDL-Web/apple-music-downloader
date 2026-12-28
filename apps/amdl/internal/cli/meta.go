@@ -33,6 +33,9 @@ func exitCodes(c capability.Capability) []int {
 	if c.Command == "jobs wait" || c.Command == "download" || c.Command == "migrate scan" || c.Command == "migrate run" {
 		codes = append(codes, exitJobFailed, exitWaitTimeout)
 	}
+	if c.Command == "library check" || c.Command == "jobs watch" {
+		codes = append(codes, exitWaitTimeout)
+	}
 	if c.Safety == capability.Destructive || c.Command == "download" {
 		codes = append(codes, exitConfirm)
 	}

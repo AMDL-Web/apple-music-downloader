@@ -102,6 +102,8 @@ func TestMetaCommandsSchemaSearchAndSetup(t *testing.T) {
 		{"rules set", exitConflict},
 		{"rules delete", exitNotFound},
 		{"jobs wait", exitWaitTimeout},
+		{"jobs watch", exitWaitTimeout},
+		{"library check", exitWaitTimeout},
 		{"wrapper login", exitAuth},
 		{"jobs delete", exitConfirm},
 	} {

@@ -1,9 +1,9 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
-	"net/http"
 	"time"
 
 	"amdl/internal/capability"
@@ -48,19 +48,15 @@ func libraryCheckCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 			return err
 		}
 		check := started.Check
-		deadline := time.Now().Add(*timeout)
+		ctx, cancel := context.WithTimeout(e.ctx, *timeout)
+		defer cancel()
 		for check != nil && check.FinishedAt == nil {
-			if !time.Now().Before(deadline) {
+			raw, timedOut, err := e.pollStatus(ctx, checkPoll, req.Path)
+			if timedOut {
 				_ = e.out.result(map[string]any{"check": check}) // the error below is the outcome either way
 				return &cliError{Code: "wait_timeout", exit: exitWaitTimeout,
 					Message: "the disk check is still running", Hint: "amdl library check-status"}
 			}
-			select {
-			case <-e.ctx.Done():
-				return e.ctx.Err()
-			case <-time.After(checkPoll):
-			}
-			raw, err := e.c.Call(e.ctx, http.MethodGet, "/api/v1/library/check", nil, nil)
 			if err != nil {
 				return err
 			}

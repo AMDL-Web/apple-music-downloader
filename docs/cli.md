@@ -190,9 +190,13 @@ downloads it again (`--what audio`), and `library check` then `library reset --w
   catalog does not have the album or playlist in its storefront (with
   `amdl lookup <link>` and `amdl library delete <kind> <id>`), and `amdl jobs retry <job_id>`
   otherwise.
-- `library check` returns at once with the check just started. `--wait` follows it, asking
-  every second, until it is finished and prints `{check}` (`--timeout`, default `10m`; `0`
-  looks once; `wait_timeout` when it runs out). A check that ended `too_many_missing`
+- `library check`, `migrate scan` and `migrate run` return the initial status unless
+  given `--wait`. The CLI then polls once per second. The timeout starts after the
+  initial response and covers both the pauses and the status requests. It defaults
+  to `10m` for checks and `30m` for migrations. A value of `0` uses only the initial
+  response. When time runs out, the CLI prints the last known status and exits
+  with `wait_timeout` (8) without asking the backend to cancel the task.
+- `library check --wait` prints `{check}`. A check that ended `too_many_missing`
   carries a `hint` with the command that repeats it with `--force`.
 
 ## Errors and exit statuses
