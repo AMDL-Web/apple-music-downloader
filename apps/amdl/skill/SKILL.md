@@ -70,8 +70,8 @@ For processing rules, fetch the guide at guide_url from list_rule_catalog. Inclu
 | 4 | Conflict, such as a login already pending | Wait, or finish what is pending |
 | 5 | Server or Apple Music session unavailable | `amdl doctor`, then follow its hints |
 | 6 | Apple refused the sign-in | Tell the user; see below |
-| 7 | The job failed or was cancelled | `amdl jobs get <job_id>` shows each track's error; follow `error.hint`: `amdl jobs retry <job_id>`, or `amdl library resume <kind> <id>` when the record was paused. A link the catalog does not have fails again on a retry |
-| 8 | The wait timed out; the job goes on | Wait again |
+| 7 | The job, disk check or migration failed or stopped | Inspect the result and `error.hint`. For jobs, see `amdl jobs get <job_id>`. Resume a paused record with `amdl library resume <kind> <id>`. A missing catalog link fails again on retry |
+| 8 | The wait timed out without cancelling the task | Check progress with `amdl jobs get <job_id>`, `amdl library check-status --check-id <id>` or `amdl migrate list`. For MCP, pass `check.id` as `check_id` to `get_library_check` |
 | 10 | Needs confirmation | Ask the user; add `--yes` only if they agree |
 | 130 | Interrupted | |
 

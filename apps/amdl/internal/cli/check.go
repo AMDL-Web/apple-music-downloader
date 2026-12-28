@@ -3,7 +3,10 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
+	"net/url"
+	"strconv"
 	"time"
 
 	"amdl/internal/capability"
@@ -41,42 +44,55 @@ func libraryCheckCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 		if err != nil {
 			return err
 		}
-		var started struct {
-			Check *domain.CheckRun `json:"check"`
-		}
-		if err := json.Unmarshal(raw, &started); err != nil {
+		check, err := readCheck(raw)
+		if err != nil {
 			return err
 		}
-		check := started.Check
+		id := strconv.FormatInt(check.ID, 10)
+		query := url.Values{"check_id": {id}}
+		status := "amdl library check-status --check-id " + id
 		ctx, cancel := context.WithTimeout(e.ctx, *timeout)
 		defer cancel()
-		for check != nil && check.FinishedAt == nil {
-			raw, timedOut, err := e.pollStatus(ctx, checkPoll, req.Path)
+		for check.FinishedAt == nil && check.AbortedReason == "" {
+			raw, timedOut, err := e.pollStatus(ctx, checkPoll, req.Path, query)
 			if timedOut {
 				_ = e.out.result(map[string]any{"check": check}) // the error below is the outcome either way
 				return &cliError{Code: "wait_timeout", exit: exitWaitTimeout,
-					Message: "the disk check is still running", Hint: "amdl library check-status"}
+					Message: "the disk check is still running", Hint: status}
 			}
 			if err != nil {
 				return err
 			}
-			var now struct {
-				Check *domain.CheckRun `json:"check"`
-			}
-			if err := json.Unmarshal(raw, &now); err != nil {
+			check, err = readCheck(raw)
+			if err != nil {
 				return err
-			}
-			if now.Check != nil {
-				check = now.Check
 			}
 		}
 		out := map[string]any{"check": check}
-		if check != nil && check.AbortedReason == "too_many_missing" {
+		if check.AbortedReason == domain.CheckAbortedTooManyMissing {
 			out["hint"] = "more than half of the checked files are missing, so nothing was marked (an unmounted share looks like this); " +
 				"if they are really gone, run it again with --force: " + checkForceCommand(values)
 		}
-		return e.out.result(out)
+		if err := e.out.result(out); err != nil {
+			return err
+		}
+		if check.AbortedReason != "" && check.AbortedReason != domain.CheckAbortedTooManyMissing {
+			return &cliError{Code: "check_failed", exit: exitJobFailed,
+				Message: "disk check " + id + " ended " + check.AbortedReason, Hint: status}
+		}
+		return nil
 	}
+}
+
+func readCheck(raw json.RawMessage) (*domain.CheckRun, error) {
+	var out struct{ Check *domain.CheckRun }
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	if out.Check == nil || out.Check.ID <= 0 {
+		return nil, errors.New("server returned no disk check ID")
+	}
+	return out.Check, nil
 }
 
 // checkForceCommand is the command line that repeats a check with --force,

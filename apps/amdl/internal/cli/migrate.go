@@ -67,7 +67,7 @@ func migrateActionCmd(opID, cmdName string, fs *flag.FlagSet) func(e *env, args 
 		ctx, cancel := context.WithTimeout(e.ctx, *timeout)
 		defer cancel()
 		for isUpgradeActive(tool.State) {
-			listRaw, timedOut, err := e.pollStatus(ctx, migratePoll, "/api/v1/system/upgrades")
+			listRaw, timedOut, err := e.pollStatus(ctx, migratePoll, "/api/v1/system/upgrades", nil)
 			if timedOut {
 				_ = e.out.result(tool)
 				return &cliError{

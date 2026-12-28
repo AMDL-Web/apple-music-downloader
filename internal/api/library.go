@@ -392,7 +392,7 @@ func (s *Server) librarySummary(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, "count pending adds", err)
 		return
 	}
-	check, err := s.lastCheck(r)
+	check, err := s.libraryCheck(r, 0)
 	if err != nil {
 		writeStoreError(w, "read the last disk check", err)
 		return
@@ -816,25 +816,34 @@ func (s *Server) startCheck(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// getCheck answers GET /library/check: the running or last disk check, null
-// before the first.
+// getCheck answers GET /library/check. Without an ID it shows the running
+// or latest check, or null before the first.
 func (s *Server) getCheck(w http.ResponseWriter, r *http.Request) {
-	check, err := s.lastCheck(r)
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	id, ok := domain.ParseCheckID(query["check_id"])
+	if err != nil || !ok {
+		writeError(w, http.StatusBadRequest, CodeInvalidRequest, "check_id must be a single positive integer")
+		return
+	}
+	check, err := s.libraryCheck(r, id)
 	if err != nil {
-		writeStoreError(w, "read the last disk check", err)
+		writeStoreError(w, "read the disk check", err)
+		return
+	}
+	if id != 0 && check == nil {
+		writeError(w, http.StatusNotFound, CodeResourceNotFound, fmt.Sprintf("no disk check %d", id))
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"check": check})
 }
 
-// lastCheck is the check this process runs, else the newest stored one
-// (Store.LastCheckRun skips a finished check of a removed record); nil
-// before any.
-func (s *Server) lastCheck(r *http.Request) (*domain.CheckRun, error) {
-	if run, _, ok := s.manager.CheckStatus(); ok && run.FinishedAt == nil {
+// libraryCheck prefers live counts only for the requested run. With id
+// zero the caller wants whichever check ran most recently.
+func (s *Server) libraryCheck(r *http.Request, id int64) (*domain.CheckRun, error) {
+	if run, _, ok := s.manager.CheckStatus(); ok && run.FinishedAt == nil && (id == 0 || run.ID == id) {
 		return &run, nil
 	}
-	run, found, err := s.store.LastCheckRun(r.Context())
+	run, found, err := s.store.CheckRun(r.Context(), id)
 	if err != nil || !found {
 		return nil, err
 	}

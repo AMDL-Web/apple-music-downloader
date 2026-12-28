@@ -3,6 +3,7 @@ package demo
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -39,9 +40,20 @@ func (b *Backend) libraryRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/v1/library/reset", b.resetLibrary)
 	m.HandleFunc("POST /api/v1/library/check", b.startCheck)
 	m.HandleFunc("GET /api/v1/library/check", func(w http.ResponseWriter, r *http.Request) {
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		id, ok := domain.ParseCheckID(query["check_id"])
+		if err != nil || !ok {
+			writeError(w, http.StatusBadRequest, "invalid_request", "check_id must be a single positive integer")
+			return
+		}
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]any{"check": b.check})
+		check := b.checkRun(id)
+		if id != 0 && check == nil {
+			writeError(w, http.StatusNotFound, "resource_not_found", "no such disk check")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"check": check})
 	})
 	m.HandleFunc("GET /api/v1/apple-library/status", b.appleStatus)
 	m.HandleFunc("POST /api/v1/apple-library/sync", b.appleStatus)
@@ -183,7 +195,7 @@ func (b *Backend) librarySummary(w http.ResponseWriter, r *http.Request) {
 	}
 	empty := client.RecordCounts{States: map[domain.RecordState]int{domain.RecordNone: 0, domain.RecordPartial: 0, domain.RecordComplete: 0}, Flags: map[string]int{}}
 	writeJSON(w, http.StatusOK, client.LibrarySummary{Albums: albums, Playlists: empty,
-		Pending: map[domain.PendingAddState]int{domain.PendingAddPending: 0, domain.PendingAddFailed: 0}, Check: b.check})
+		Pending: map[domain.PendingAddState]int{domain.PendingAddPending: 0, domain.PendingAddFailed: 0}, Check: b.checkRun(0)})
 }
 
 // recordDo runs fn on the album record the path names, under b.mu.
@@ -462,6 +474,16 @@ func (b *Backend) feedRecord(a *album) {
 	}
 }
 
+func (b *Backend) checkRun(id int64) *domain.CheckRun {
+	if id == 0 {
+		id = int64(len(b.checks))
+	}
+	if id < 1 || id > int64(len(b.checks)) {
+		return nil
+	}
+	return b.checks[id-1]
+}
+
 // startCheck answers a disk check at once: the demo's files are all there.
 func (b *Backend) startCheck(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
@@ -471,13 +493,10 @@ func (b *Backend) startCheck(w http.ResponseWriter, r *http.Request) {
 	for _, rec := range b.records(nil) {
 		n += rec.TracksDone
 	}
-	id := int64(1)
-	if b.check != nil {
-		id = b.check.ID + 1
-	}
-	b.check = &domain.CheckRun{ID: id, Trigger: domain.CheckManual, Scope: "all", StartedAt: now, FinishedAt: &now, Checked: n}
-	b.send(domain.DownloadFeedMessage{Type: "check_updated", Check: b.check, EventID: b.seq, StatusCounts: b.counts()})
-	writeJSON(w, http.StatusAccepted, map[string]any{"check": b.check})
+	check := &domain.CheckRun{ID: int64(len(b.checks)) + 1, Trigger: domain.CheckManual, Scope: "all", StartedAt: now, FinishedAt: &now, Checked: n}
+	b.checks = append(b.checks, check)
+	b.send(domain.DownloadFeedMessage{Type: "check_updated", Check: check, EventID: b.seq, StatusCounts: b.counts()})
+	writeJSON(w, http.StatusAccepted, map[string]any{"check": check})
 }
 
 // retryJob answers POST /downloads/{id}/retry as a record's run does: it

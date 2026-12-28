@@ -202,6 +202,11 @@ func (c *Client) Call(ctx context.Context, method, path string, query url.Values
 	}
 	var raw json.RawMessage
 	err := cl.do(ctx, method, path, query, body, &raw)
+	if err == nil && method == http.MethodGet && path == "/api/v1/library/check" && query.Has("check_id") {
+		if err := verifyCheckID(query, raw); err != nil {
+			return nil, err
+		}
+	}
 	return raw, err
 }
 

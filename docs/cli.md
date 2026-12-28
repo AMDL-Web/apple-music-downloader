@@ -54,7 +54,7 @@ by meaning.
 | `library reset <kind> <id> --what [--slot] [--songs] [--codecs] [--states]`, `library reset-all --what --filter <json> [--kind]` | `POST /library/{kind}/{id}/reset`, `POST /library/reset` | destructive |
 | `library repair-alac <kind> <id>` | `POST /library/{kind}/{id}/repair-alac` | write |
 | `library delete <kind> <id>` | `DELETE /library/{kind}/{id}` | destructive |
-| `library check [--kind --id] [--force] [--wait] [--timeout]`, `library check-status` | `POST`/`GET /library/check` | write, read |
+| `library check [--kind --id] [--force] [--wait] [--timeout]`, `library check-status [--check-id <id>]` | `POST`/`GET /library/check` | write, read |
 | `library pending list [--state]`, `library pending get <pending_id>`, `library pending retry <pending_id>`, `library pending delete <pending_id>` | `/library/pending`, `GET …/{pending_id}`, `…/{pending_id}/retry`, `DELETE …/{pending_id}` | read, read, write, destructive |
 | `library sync get`, `library sync reset [--account]` | `/library-sync`, `…/reset` | read, destructive |
 | `apple-library list <kind> [--account] [--sort] [--order] [--q] [--limit] [--offset]`, `apple-library tracks <playlist_id> [--account]`, `apple-library status` | `GET /apple-library/{kind}`, `…/playlists/{playlist_id}/tracks`, `…/status` | read |
@@ -196,8 +196,14 @@ downloads it again (`--what audio`), and `library check` then `library reset --w
   to `10m` for checks and `30m` for migrations. A value of `0` uses only the initial
   response. When time runs out, the CLI prints the last known status and exits
   with `wait_timeout` (8) without asking the backend to cancel the task.
-- `library check --wait` prints `{check}`. A check that ended `too_many_missing`
-  carries a `hint` with the command that repeats it with `--force`.
+- `library check --wait` follows the ID it started and prints `{check}`. An
+  `interrupted` or `failed` check exits 7 even if it has no finish time.
+  A check that ended `too_many_missing` carries a `hint` with the command
+  that repeats it with `--force`.
+- `library check-status --check-id <id>` reads that same check later. Omit
+  `--check-id` for the running or latest check. If the requested check is
+  unavailable or an older server returns a different ID, both an explicit
+  lookup and a wait exit 3 with `resource_not_found`.
 
 ## Errors and exit statuses
 
@@ -214,8 +220,8 @@ to run next.
 | 4 | State conflict | the 409 codes |
 | 5 | Unavailable; retry later | 502, 503 and 504 codes, `server_unreachable`, `server_not_configured` |
 | 6 | Apple Music sign-in or auth failed | `authentication_failed`, `login_unsupported`, `wrapper_unauthorized` |
-| 7 | A waited-for job failed or was cancelled | `job_failed` |
-| 8 | The wait ended before the job did | `wait_timeout` |
+| 7 | The task failed, was cancelled or was interrupted | `job_failed`, `check_failed`, `migration_failed` |
+| 8 | The wait timed out | `wait_timeout` |
 | 10 | Confirmation needed; nothing was changed | `confirmation_required` |
 | 130 | Interrupted | |
 
@@ -386,7 +392,7 @@ error. `set_config`, like `config set`, answers with the keys it set, `persisted
   `existing_job_id`. Pending links in a batch share one `resolve_timeout_s` deadline (0–60s, default 15s) polled via
   `GET /library/pending/{pending_id}` so resolved links return `job_id`/`job_ids` directly; pass `resolve_timeout_s: 0`
   (or follow up on a timed-out `pending_id`) with `get_library_pending`. `reset_resource` downloads a record again, `check_library` checks its
-  files on disk (read the result with `get_library_check`), and `list_library`, `get_resource`
+  files on disk (pass its `check.id` as `check_id` to `get_library_check`), and `list_library`, `get_resource`
   (an album), `list_library_playlists`, `get_library_playlist` and `get_library_summary` read the
   records. `download_resource` downloads a record now or adds a second quality with `codec`
   (`{status: queued, job}`, whose `job.id` `wait_for_job` follows), `pause_resource` and

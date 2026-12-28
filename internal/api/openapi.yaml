@@ -3977,8 +3977,13 @@ paths:
   /api/v1/library/check:
     get:
       tags: [Library]
-      summary: Show the running or last disk check
+      summary: Show a disk check by ID, or the running or latest one
       operationId: getLibraryCheck
+      parameters:
+        - name: check_id
+          in: query
+          description: ID returned by POST /library/check. Omit to read the running or latest check.
+          schema: {type: integer, format: int64, minimum: 1}
       responses:
         '200':
           description: >-
@@ -3994,6 +3999,10 @@ paths:
                     oneOf:
                       - $ref: '#/components/schemas/CheckRun'
                       - type: 'null'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/ResourceNotFound'
         '500':
           $ref: '#/components/responses/StoreError'
     post:
@@ -5276,7 +5285,7 @@ components:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
     ResourceNotFound:
-      description: resource_not_found; no record (or pending add) has that id.
+      description: resource_not_found; no visible record, pending add or disk check has that id.
       content:
         application/json:
           schema:
@@ -10501,7 +10510,7 @@ components:
         finished_at:
           type: string
           format: date-time
-          description: Absent while the check runs.
+          description: Absent while the check runs or when the server stopped before recording its end. An aborted_reason is terminal even without a finish time.
         checked: {type: integer, description: Files stated so far.}
         missing: {type: integer, description: 'Of those, files not found.'}
         aborted_reason:

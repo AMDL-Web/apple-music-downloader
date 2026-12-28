@@ -735,6 +735,33 @@ func TestLibraryRecordToolsReachTheirRoutes(t *testing.T) {
 	}
 }
 
+func TestLibraryCheckToolKeepsTheRequestedID(t *testing.T) {
+	t.Parallel()
+	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("check_id") == "7" {
+			fmt.Fprint(w, `{"check":{"id":7,"checked":12}}`)
+			return
+		}
+		// Legacy servers return the latest check even for an unknown ID.
+		fmt.Fprint(w, `{"check":{"id":8,"checked":37}}`)
+	}))
+	for _, tc := range []struct {
+		args map[string]any
+		want float64
+	}{{map[string]any{}, 8}, {map[string]any{"check_id": 7}, 7}} {
+		out, isErr := s.call(t, "get_library_check", tc.args)
+		check, _ := out["check"].(map[string]any)
+		if isErr || check["id"] != tc.want {
+			t.Errorf("get_library_check(%v) = %v", tc.args, out)
+		}
+	}
+	out, isErr := s.call(t, "get_library_check", map[string]any{"check_id": 9})
+	apiErr, _ := out["error"].(map[string]any)
+	if !isErr || apiErr["code"] != "resource_not_found" || out["check"] != nil {
+		t.Errorf("wrong check returned for missing ID: %v", out)
+	}
+}
+
 func TestAccountToolsTakeARegionAndReachTheirRoutes(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex

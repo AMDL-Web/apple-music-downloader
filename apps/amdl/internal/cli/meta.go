@@ -23,8 +23,10 @@ func exitCodes(c capability.Capability) []int {
 	switch {
 	case c.Command == "rules set":
 		codes = append(codes, exitConflict)
-	case c.Command == "rules delete":
+	case c.Command == "rules delete", c.Command == "library check-status":
 		codes = append(codes, exitNotFound)
+	case c.Command == "library check":
+		codes = append(codes, exitNotFound, exitConflict, exitJobFailed, exitWaitTimeout)
 	case strings.HasPrefix(c.Command, "jobs ") && c.Command != "jobs list":
 		codes = append(codes, exitNotFound, exitConflict)
 	case strings.HasPrefix(c.Command, "wrapper "):
@@ -33,7 +35,7 @@ func exitCodes(c capability.Capability) []int {
 	if c.Command == "jobs wait" || c.Command == "download" || c.Command == "migrate scan" || c.Command == "migrate run" {
 		codes = append(codes, exitJobFailed, exitWaitTimeout)
 	}
-	if c.Command == "library check" || c.Command == "jobs watch" {
+	if c.Command == "jobs watch" {
 		codes = append(codes, exitWaitTimeout)
 	}
 	if c.Safety == capability.Destructive || c.Command == "download" {

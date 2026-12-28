@@ -56,16 +56,26 @@ func (s *Store) FinishCheckRun(ctx context.Context, id int64, checked, missing i
 	return err
 }
 
-// LastCheckRun returns the newest disk check and whether there is one. A
-// finished check of a record that has been removed since is skipped: what
-// it found belongs to nothing in the library.
+// LastCheckRun returns the newest visible disk check and whether there is one.
 func (s *Store) LastCheckRun(ctx context.Context) (domain.CheckRun, bool, error) {
-	c, err := scanCheckRun(s.readDB.QueryRowContext(ctx, `SELECT `+checkColumns+` FROM check_runs
-		WHERE finished_at IS NULL OR scope = 'all'
+	return s.CheckRun(ctx, 0)
+}
+
+// CheckRun reads one disk check, or the latest when id is zero. A finished
+// check of a record that has since been removed is hidden in both cases.
+func (s *Store) CheckRun(ctx context.Context, id int64) (domain.CheckRun, bool, error) {
+	const visible = `SELECT ` + checkColumns + ` FROM check_runs
+		WHERE (finished_at IS NULL OR scope = 'all'
 			OR (scope LIKE 'album:%' AND EXISTS (SELECT 1 FROM albums a WHERE a.id = substr(check_runs.scope, 7)))
 			OR (scope LIKE 'playlist:%' AND EXISTS (SELECT 1 FROM playlists p WHERE p.id = substr(check_runs.scope, 10)))
-			OR (scope LIKE 'music-video:%' AND EXISTS (SELECT 1 FROM music_videos m WHERE m.id = substr(check_runs.scope, 13)))
-		ORDER BY id DESC LIMIT 1`))
+			OR (scope LIKE 'music-video:%' AND EXISTS (SELECT 1 FROM music_videos m WHERE m.id = substr(check_runs.scope, 13))))`
+	var row *sql.Row
+	if id == 0 {
+		row = s.readDB.QueryRowContext(ctx, visible+` ORDER BY id DESC LIMIT 1`)
+	} else {
+		row = s.readDB.QueryRowContext(ctx, visible+` AND id = ?`, id)
+	}
+	c, err := scanCheckRun(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return domain.CheckRun{}, false, nil
 	}

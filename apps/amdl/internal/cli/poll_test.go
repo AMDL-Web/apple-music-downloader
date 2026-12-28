@@ -103,11 +103,11 @@ func TestStatusPollPreservesInterruptAndEarlierHTTPTimeout(t *testing.T) {
 		e := &env{ctx: parent, c: c.WithTimeout(time.Millisecond)}
 		wait, cancel := context.WithTimeout(parent, time.Minute)
 		defer cancel()
-		if _, expired, err := e.pollStatus(wait, time.Second, "/status"); expired || !errors.Is(err, context.DeadlineExceeded) {
+		if _, expired, err := e.pollStatus(wait, time.Second, "/status", nil); expired || !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("HTTP timeout: wait expired = %t, err = %v", expired, err)
 		}
 		time.AfterFunc(time.Second+time.Microsecond, interrupt)
-		if _, expired, err := e.pollStatus(wait, time.Second, "/status"); expired || !errors.Is(err, context.Canceled) {
+		if _, expired, err := e.pollStatus(wait, time.Second, "/status", nil); expired || !errors.Is(err, context.Canceled) {
 			t.Fatalf("interrupt: wait expired = %t, err = %v", expired, err)
 		}
 	})

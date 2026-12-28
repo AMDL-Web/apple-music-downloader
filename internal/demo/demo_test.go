@@ -3,9 +3,11 @@ package demo
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"image/png"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"sync"
@@ -415,6 +417,27 @@ func mustStarted(t *testing.T, c *client.Client, id string) *time.Time {
 		t.Fatalf("job %s: %+v, %v", id, d.Job, err)
 	}
 	return d.Job.StartedAt
+}
+
+func TestLibraryCheckByID(t *testing.T) {
+	t.Parallel()
+	_, c, _ := newDemo(t)
+	const path = "/api/v1/library/check"
+	for range 2 {
+		if _, err := c.Call(t.Context(), http.MethodPost, path, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		query url.Values
+		want  int64
+	}{{nil, 2}, {url.Values{"check_id": {"1"}}, 1}} {
+		raw, err := c.Call(t.Context(), http.MethodGet, path, tc.query, nil)
+		var out struct{ Check *domain.CheckRun }
+		if err != nil || json.Unmarshal(raw, &out) != nil || out.Check == nil || out.Check.ID != tc.want {
+			t.Errorf("query %v: %s (%v)", tc.query, raw, err)
+		}
+	}
 }
 
 // Pause, resume, reset and remove leave a record as the backend's do: a
