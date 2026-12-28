@@ -568,7 +568,7 @@ func TestAutoCheckAndAutoDownloadRespectSkippedVersion(t *testing.T) {
 	// Clearing SkippedVersion and running another automatic check downloads it.
 	h.onUI(func(u *Updater) {
 		u.ApplyPreferences(Preferences{AutoCheck: true, AutoDownload: true})
-		u.beginCheck(false)
+		u.beginCheck(checkAutomatic)
 	})
 	h.waitFor(t, func(u *Updater) bool { return u.State == PhaseReadyToRestart })
 	if installs.Load() != 1 {
@@ -616,7 +616,7 @@ func TestFallbackCheckForReadOnlyInstall(t *testing.T) {
 
 func TestCancelReschedulesAutomaticChecks(t *testing.T) {
 	t.Parallel()
-	var checks atomic.Int32
+	var cancelled atomic.Bool
 	installStarted := make(chan struct{}, 1)
 	h := newHarness(t, Deps{
 		Enabled:        func() bool { return true },
@@ -624,13 +624,13 @@ func TestCancelReschedulesAutomaticChecks(t *testing.T) {
 		FirstDelay:     5 * time.Millisecond,
 		CheckInterval:  10 * time.Millisecond,
 		Check: func(context.Context, Channel) (*Release, error) {
-			n := checks.Add(1)
-			if n == 1 {
+			if !cancelled.Load() {
 				return &Release{
 					Version: "2.2.0",
 					Install: func(ctx context.Context, _ func(int64, int64)) error {
 						installStarted <- struct{}{}
 						<-ctx.Done()
+						cancelled.Store(true)
 						return ctx.Err()
 					},
 				}, nil
@@ -650,7 +650,7 @@ func TestCancelReschedulesAutomaticChecks(t *testing.T) {
 	h.onUI(func(u *Updater) { u.Cancel() })
 
 	// After cancelling, automatic checks resume and pick up the next result.
-	h.waitFor(t, func(u *Updater) bool { return u.State == PhaseUpToDate && checks.Load() >= 2 })
+	h.waitFor(t, func(u *Updater) bool { return u.State == PhaseUpToDate && cancelled.Load() })
 }
 
 func TestDevBuildSkipsChecksAndExplainsOnManualCheck(t *testing.T) {
@@ -1170,19 +1170,177 @@ func TestWaitingForLowerChannelAndUnsupportedMainGuard(t *testing.T) {
 func TestCancelAfterInstallCompletedPreservesRestart(t *testing.T) {
 	t.Parallel()
 	posted := make(chan func(), 1)
-	u := New(func(fn func()) { posted <- fn }, Deps{Enabled: func() bool { return true }})
-	t.Cleanup(u.Close)
-	u.ApplyPreferences(Preferences{Channel: ChannelRC})
-	u.Available = &Release{
+	release := Release{
 		Version: "2.8.2-rc.1",
 		Install: func(context.Context, func(int64, int64)) error { return nil },
 	}
+	u := New(func(fn func()) { posted <- fn }, Deps{
+		Enabled: func() bool { return true },
+		Check: func(context.Context, Channel) (*Release, error) {
+			fresh := release
+			return &fresh, nil
+		},
+	})
+	t.Cleanup(u.Close)
+	u.ApplyPreferences(Preferences{Channel: ChannelRC})
+	u.State, u.Available = PhaseAvailable, &release
 	u.Install()
+	(<-posted)()       // Deliver the fresh manifest to start installation.
 	finish := <-posted // The install committed, but the UI has not yet received the result.
 	u.Cancel()
 	u.ApplyPreferences(Preferences{Channel: ChannelStable})
 	finish()
 	if u.Installed != "2.8.2-rc.1" || u.State != PhaseReadyToRestart || u.Channel() != ChannelRC || u.CanSwitchChannel() {
 		t.Fatalf("lost completed install: installed=%q state=%v channel=%v", u.Installed, u.State, u.Channel())
+	}
+}
+
+func TestInstallRefreshesStalePromptOnSelectedChannel(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		channel        Channel
+		prompt, latest string
+	}{
+		{ChannelStable, "2.8.1", "2.8.5"},
+		{ChannelRC, "2.8.1-rc.1", "2.8.1-rc.10"},
+		{ChannelMain, "2.8.1-rc.1.main.101.gabcdef1", "2.8.1-rc.1.main.120.gabcdef2"},
+	} {
+		t.Run(string(tc.channel), func(t *testing.T) {
+			t.Parallel()
+			var checks, installs atomic.Int32
+			h := newHarness(t, Deps{
+				Enabled:        func() bool { return true },
+				CurrentVersion: func() string { return "2.8.0" },
+				GOOS:           "linux",
+				GOARCH:         "amd64",
+				Check: func(_ context.Context, ch Channel) (*Release, error) {
+					if ch != tc.channel {
+						t.Errorf("checked %s, want %s", ch, tc.channel)
+					}
+					version := tc.latest
+					if checks.Add(1) == 1 {
+						version = tc.prompt
+					}
+					return &Release{Version: version, Install: func(context.Context, func(int64, int64)) error {
+						installs.Add(1)
+						if version != tc.latest {
+							t.Errorf("installed stale package %s, want %s", version, tc.latest)
+						}
+						return nil
+					}}, nil
+				},
+			})
+			h.onUI(func(u *Updater) {
+				u.ApplyPreferences(Preferences{Channel: tc.channel})
+				u.CheckNow()
+			})
+			h.waitFor(t, func(u *Updater) bool { return u.HasPrompt() })
+			h.onUI(func(u *Updater) {
+				u.Install()
+				u.Install()
+			})
+			h.waitFor(t, func(u *Updater) bool { return u.State == PhaseReadyToRestart })
+			h.onUI(func(u *Updater) {
+				if installs.Load() != 1 || checks.Load() != 2 || u.Installed != tc.latest || u.Available.Version != tc.latest || u.TargetVersion != tc.latest {
+					t.Fatalf("checks=%d installs=%d installed=%q available=%q target=%q", checks.Load(), installs.Load(), u.Installed, u.Available.Version, u.TargetVersion)
+				}
+			})
+		})
+	}
+}
+
+func TestInstallRefreshGuards(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                    string
+		version, notes, skipped string
+		err                     error
+		want                    Phase
+	}{
+		{name: "withdrawn", want: PhaseUpToDate},
+		{name: "offline", err: context.DeadlineExceeded, want: PhaseFailed},
+		{name: "skipped", version: "2.9.0", skipped: "v2.9.0", want: PhaseAvailable},
+		{name: "earlier", version: "2.8.1", want: PhaseAvailable},
+		{name: "breaking", version: "3.0.0", notes: "## English\n\n### Breaking Changes\n\n- Removed legacy support.", want: PhaseAvailable},
+		{name: "new manual requirement", version: "2.8.2", notes: `<!-- amdl-release: {"schema":1,"version":"v2.8.2","level":"standard","auto_install":false} -->`, want: PhaseAvailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var installs atomic.Int32
+			install := func(context.Context, func(int64, int64)) error {
+				installs.Add(1)
+				return nil
+			}
+			h := newHarness(t, Deps{
+				Enabled:        func() bool { return true },
+				CurrentVersion: func() string { return "2.8.0" },
+				Check: func(context.Context, Channel) (*Release, error) {
+					if tc.version == "" {
+						return nil, tc.err
+					}
+					return &Release{Version: tc.version, Notes: tc.notes, Install: install}, nil
+				},
+			})
+			h.onUI(func(u *Updater) {
+				u.ApplyPreferences(Preferences{AutoDownload: true, SkippedVersion: tc.skipped})
+				u.State, u.Available = PhaseAvailable, &Release{Version: "2.8.2", Install: install}
+				u.Install()
+			})
+			h.waitFor(t, func(u *Updater) bool { return u.State != PhaseChecking })
+			h.onUI(func(u *Updater) {
+				if u.State != tc.want || installs.Load() != 0 {
+					t.Fatalf("phase=%v, installs=%d", u.State, installs.Load())
+				}
+				switch tc.want {
+				case PhaseUpToDate:
+					if u.Available != nil {
+						t.Fatal("withdrawn update is still offered")
+					}
+				case PhaseFailed:
+					if u.Err == "" || u.Available == nil {
+						t.Fatal("refresh failure should explain the error and allow retry")
+					}
+				case PhaseAvailable:
+					if u.Available.Version != tc.version || (tc.notes != "" && !u.AutoInstallBlocked) {
+						t.Fatalf("available=%q blocked=%v", u.Available.Version, u.AutoInstallBlocked)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestInstallRefreshDiscardsQueuedResult(t *testing.T) {
+	t.Parallel()
+	for _, action := range []string{"cancel", "switch"} {
+		t.Run(action, func(t *testing.T) {
+			t.Parallel()
+			posted := make(chan func(), 1)
+			release := &Release{Version: "2.8.5", Install: func(context.Context, func(int64, int64)) error {
+				t.Error("discarded refresh started an installation")
+				return nil
+			}}
+			u := New(func(fn func()) { posted <- fn }, Deps{
+				Enabled: func() bool { return true },
+				Check:   func(context.Context, Channel) (*Release, error) { return release, nil },
+			})
+			t.Cleanup(u.Close)
+			u.State, u.Available = PhaseAvailable, &Release{Version: "2.8.1", Install: release.Install}
+			u.Install()
+			finish := <-posted
+			if action == "cancel" {
+				u.Cancel()
+				finish()
+				if u.State != PhaseAvailable || u.Available.Version != "2.8.1" {
+					t.Fatal("cancel did not preserve the original prompt")
+				}
+			} else {
+				u.ApplyPreferences(Preferences{Channel: ChannelRC})
+				finish()
+				if u.State != PhaseIdle || u.Available != nil || u.Channel() != ChannelRC {
+					t.Fatal("the previous channel's update survived a switch")
+				}
+			}
+		})
 	}
 }

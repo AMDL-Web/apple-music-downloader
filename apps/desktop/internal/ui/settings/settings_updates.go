@@ -391,6 +391,15 @@ func (a View) updateStatusCard(u *updater.Updater) {
 
 	switch u.State {
 	case updater.PhaseChecking:
+		if u.Available != nil {
+			updateRowTitle(updateGlyphSpin, title, titleLink, nil, locales.UpdatesChecking(), func() {
+				uikit.Button(uikit.ButtonPlain, locales.ActionCancel(), nil).OnClick(func() {
+					u.Cancel()
+					a.Sync()
+				})
+			})
+			return
+		}
 		slow := a.Waited(true, u.CheckedSince)
 		status := locales.UpdatesChecking()
 		label := locales.UpdatesCheckingShort()
