@@ -602,9 +602,13 @@ jobs:
       - name: Test
         env:
           RACE_SHARD: ${{ matrix.race_shard }}
-          GO_TEST_RERUN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '1' || '0' }}
           AMDL_SKIP_GPU_TESTS: '1'
-        run: make race RACE_SHARD="$RACE_SHARD" GO_TEST_RERUN="$GO_TEST_RERUN"
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            make race RACE_SHARD="$RACE_SHARD" GO_TEST='bash .github/scripts/race-main.sh'
+          else
+            make race RACE_SHARD="$RACE_SHARD"
+          fi
 
   # Split make ci-checks across four independent runners on full builds:
   # `unit` (fmt, native build, native/mygo vet, i18n), `cross` (windows/darwin/wasm
