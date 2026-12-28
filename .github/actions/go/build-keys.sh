@@ -8,7 +8,7 @@ case "$BUILD_FAMILY" in
   # multi-day GOCACHE objects (Go only trims objects untouched for 5 days) into
   # multi-GB tarballs. PR readers (save=false) still fall back to previous days
   # via $family while waiting for the first daily main writer.
-  plain|cover|race|race-ui|dist|lint) generation="$family$day-" ;;
+  plain|cover|race|raceui|dist|lint) generation="$family$day-" ;;
 esac
 scope="$generation$BUILD_SCOPE-"
 
@@ -18,6 +18,9 @@ echo "$scope$hash-"
 echo "$scope"
 echo "$generation"
 if [[ "$save" == false && "$generation" != "$family" ]]; then
+  # Match same-year dated keys (`...-race-2026-`) ahead of `$family` so legacy
+  # hyphenated siblings (e.g. `...-race-ui-...`) cannot shadow `race`.
+  echo "$family${day%%-*}-"
   echo "$family"
 fi
 echo 'END'

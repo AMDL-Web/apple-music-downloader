@@ -28,7 +28,7 @@ DEV_DIR := data/dev
 DEV_LISTEN := 127.0.0.1:18080
 DOCKER_IMAGE ?= amdl-backend:dev
 
-.PHONY: help build build-amdl run dev fmt fmt-check vet vet-native vet-cross ci-checks i18n-check tui-web wasm-console desktop-web-app test test-short cover race lint lint-workflows lint-shell lint-release-notes release-notes-draft vuln node-test verify verify-gpu verify-gpu-publish verify-changed check console-e2e upgradecheck docker dist dist-check desktop desktop-web site
+.PHONY: help build build-amdl run dev fmt fmt-check vet vet-native vet-cross ci-checks i18n-check tui-web wasm-console desktop-web-app test test-ci test-short cover race lint lint-workflows lint-shell lint-release-notes release-notes-draft vuln node-test verify verify-gpu verify-gpu-publish verify-changed check console-e2e upgradecheck docker dist dist-check desktop desktop-web site
 
 help: ## List the targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{ printf "  %-13s %s\n", $$1, $$2 }'
@@ -96,6 +96,12 @@ TEST_UI_SPLIT ?= 1
 GO_TEST_FLAGS ?=
 test: ## Run every Go test: unit, integration and the amdl end-to-end scripts
 	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" GO_TEST_FLAGS="$(GO_TEST_FLAGS)" TEST_UI_SPLIT="$(TEST_UI_SPLIT)" sh .github/scripts/test-ui-split.sh
+
+# CI pull requests run with -count=1 (never using Go's test result cache), so
+# compiling apps/desktop/internal/ui once and fanning out the single binary via
+# cover-ui.sh avoids 4x parallel UI test-binary compilation and linking.
+test-ci: ## Run every Go test once with single-compile 4-way UI sharding (for CI pull requests)
+	$(GO_TEST) $(GO_BUILD_FLAGS) $(COVER_EXEC) -count=1 ./...
 
 .PHONY: media-interop
 media-interop: ## Exercise real M4A/FLAC editors and decoders (see docs/media-compatibility.md)
