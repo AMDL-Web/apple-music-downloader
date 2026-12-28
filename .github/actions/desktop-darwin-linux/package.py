@@ -10,6 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from ulmo import convert_to_ulmo
 from verify import EXT, check_bundle, check_update, require
 
 DESKTOP = Path(__file__).resolve().parents[3] / "apps/desktop"
@@ -120,12 +121,14 @@ def build():
     dmg = None
     if not is_main:
         dmg = stage / f"amdl-desktop-{version[1:]}-{arch}.dmg"
-        layout = dict(fileName=dmg, title="AMDL", icon=app / "Contents/Resources/AppIcon.icns",
+        udzo = work / "unsigned.dmg"
+        layout = dict(fileName=udzo, title="AMDL", icon=app / "Contents/Resources/AppIcon.icns",
                       labelSize=14, iconSize=128, windowWidth=660, windowHeight=400,
                       background=work / "background.png", contents=[
                           dict(type="dir", path=app, x=180, y=190),
                           dict(type="link", path="/Applications", x=480, y=185)])
         subprocess.run([work / "mkdmg"], input=json.dumps(layout, default=str), text=True, check=True)
+        convert_to_ulmo(udzo, dmg)
         sign(work, apple, dmg)
 
     require(not list(stage.glob("*.delta")), "Unexpected delta files")
