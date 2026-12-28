@@ -21,6 +21,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { resolveBashEnv } from './bash-env.mjs';
 import { probePinnedFontEnv } from './gpu-visual-diff.mjs';
 
 import {
@@ -62,6 +63,7 @@ const GATE_PROBE_CONFIG_FILES = new Set([
   'go.work.sum',
   'Makefile',
   'scripts/ui-preview.sh',
+  '.github/scripts/bash-env.mjs',
   '.github/scripts/verify-changed.mjs',
   '.github/scripts/verify-gpu-cache.mjs',
   '.github/scripts/win-gpu-pref.mjs',
@@ -623,11 +625,17 @@ function inspectScriptWrapper(startRealPath, { includeSelf = false, hashLargeTar
 }
 
 export async function probeLocalToolsEnv({ cwd = process.cwd(), goBin = 'go', goBuildFlags = [], env = process.env } = {}) {
-  const probeVersion = async (cmd, args, label) => {
-    const resolved = resolveExecutableInPath(cmd, env, cwd);
+  let bash;
+  try {
+    bash = resolveBashEnv(env);
+  } catch (err) {
+    return { ok: false, reason: err.message };
+  }
+  const probeVersion = async (cmd, args, label, toolEnv = env) => {
+    const resolved = resolveExecutableInPath(cmd, toolEnv, cwd);
     if (!resolved) return { ok: false, reason: `${label} not found: ${cmd}` };
     try {
-      const { stdout } = await execFileAsync(resolved.resolvedPath, args, { cwd, env, timeout: 5000 });
+      const { stdout } = await execFileAsync(resolved.resolvedPath, args, { cwd, env: toolEnv, timeout: 5000 });
       return { ok: true, resolvedPath: resolved.resolvedPath, realPath: resolved.realPath, version: stdout.split(/\r?\n/)[0]?.trim() || '' };
     } catch (err) {
       return { ok: false, reason: `${label} version failed: ${err.message}` };
@@ -636,7 +644,7 @@ export async function probeLocalToolsEnv({ cwd = process.cwd(), goBin = 'go', go
 
   const [goInfo, bashInfo] = await Promise.all([
     probeVersion(goBin, ['version'], 'go'),
-    probeVersion('bash', ['--version'], 'bash'),
+    probeVersion(bash.bashPath, ['--version'], 'bash', bash.env),
   ]);
   for (const res of [goInfo, bashInfo]) {
     if (!res.ok) return res;
