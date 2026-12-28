@@ -563,3 +563,61 @@ func TestPrefetchDoesNotRaceWorkerClaim(t *testing.T) {
 		}
 	}
 }
+
+func TestInitialJobMetadataPrefillsFromPreviewCacheAndAppleLibrary(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := dbtest.Open(t)
+	m := NewManager(store, events.NewHub(), keyedProcessor{}, 1, slog.Default())
+
+	// 1. Persisted Apple Library SQLite table prefills library album and private playlist jobs with zero network.
+	if _, err := store.UpsertAppleLibraryItems(ctx, "acct-jp", "albums", []domain.AppleLibraryItem{
+		{ID: "l.lib1", CatalogID: "1783644603", Name: "Sakana", ArtistName: "Band", ArtworkURL: "https://art.test/lib/{w}x{h}.jpg"},
+	}, "r1", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertAppleLibraryItems(ctx, "acct-jp", "playlists", []domain.AppleLibraryItem{
+		{ID: "p.priv9", Name: "Night Drive", ArtworkURL: "https://art.test/priv-9"},
+	}, "r1", true); err != nil {
+		t.Fatal(err)
+	}
+
+	resp := m.SubmitBatch(ctx, []string{"album|jp|1783644603", "playlist|jp|p.priv9"}, nil)
+	if resp.Accepted != 2 || resp.Results[0].Job == nil || resp.Results[1].Job == nil {
+		t.Fatalf("submit = %+v", resp)
+	}
+	if j := resp.Results[0].Job; j.Title != "Sakana" || j.ArtistName != "Band" || j.ArtworkURL != "https://art.test/lib/{w}x{h}.jpg" {
+		t.Fatalf("library album job missing SQLite preview: %+v", j)
+	}
+	if j := resp.Results[1].Job; j.Title != "Night Drive" || j.ArtworkURL != "https://art.test/priv-9" {
+		t.Fatalf("private playlist job missing SQLite preview: %+v", j)
+	}
+
+	// 2. In-process preview cache (populated by search/browse/lookup/recognize) prefills catalog album & station jobs.
+	m.RememberPreview(JobMetadataTarget{Kind: "album", ID: "2002", Storefront: "us"}, JobMetadata{
+		Title: "Search Album", ArtistName: "Artist", ArtworkURL: "https://art.test/search/{w}x{h}.jpg",
+		ArtworkColors: domain.ArtworkColors{Bg: "112233", Text1: "ffffff"},
+	})
+	m.RememberPreview(JobMetadataTarget{Kind: "station", ID: "ra.55", Storefront: "us"}, JobMetadata{
+		Title: "Chill Radio", CuratorName: "Apple Music", ArtworkURL: "https://art.test/ra55/{w}x{h}.jpg",
+	})
+	resp2 := m.SubmitBatch(ctx, []string{"album|us|2002", "station|us|ra.55"}, nil)
+	if resp2.Accepted != 2 || resp2.Results[0].Job == nil || resp2.Results[1].Job == nil {
+		t.Fatalf("submit2 = %+v", resp2)
+	}
+	if j := resp2.Results[0].Job; j.Title != "Search Album" || j.ArtworkURL != "https://art.test/search/{w}x{h}.jpg" || j.ArtworkBgColor != "112233" {
+		t.Fatalf("search album job missing cached preview: %+v", j)
+	}
+	if j := resp2.Results[1].Job; j.Title != "Chill Radio" || j.CuratorName != "Apple Music" || j.ArtworkURL != "https://art.test/ra55/{w}x{h}.jpg" {
+		t.Fatalf("station job missing cached preview: %+v", j)
+	}
+
+	// Verify persisted DB rows (served to GET /downloads/{id} and SSE) carry the exact metadata.
+	got, err := store.GetJob(ctx, resp.Results[0].Job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Title != "Sakana" || got.ArtworkURL != "https://art.test/lib/{w}x{h}.jpg" {
+		t.Fatalf("persisted job missing prefill: %+v", got)
+	}
+}

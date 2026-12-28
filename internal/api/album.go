@@ -98,6 +98,7 @@ func (s *Server) getAlbum(w http.ResponseWriter, r *http.Request) {
 		s.writeCatalogError(ctx, w, r, err, lookupTimeout, nil, "album failed", "album_id", id, "storefront", storefront)
 		return
 	}
+	s.rememberAlbumPreview(storefront, id, album)
 	resp := newAlbumResponse(storefront, id, album)
 	// Preserve Apple's authoritative release track count without fabricating
 	// non-catalog placeholder tracks or guessing disc slots.

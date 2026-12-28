@@ -99,6 +99,7 @@ func (s *Server) finishRecognize(w http.ResponseWriter, r *http.Request, request
 		resp.Storefront = resolvedSF
 	}
 	if len(hits) > 0 {
+		s.rememberRecognizedHitPreviews(resp.Storefront, hits)
 		s.markAppleLibrary(ctx, resp.Storefront, applemusic.SearchSongs, hits, nil)
 		s.markResources(ctx, hits)
 		hits = rankRecognizedHits(hits, match)

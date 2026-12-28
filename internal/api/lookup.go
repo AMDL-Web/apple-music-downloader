@@ -136,6 +136,7 @@ func (s *Server) lookupLink(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		song := songs[0]
+		s.rememberSongAlbumPreview(readSF, song)
 		resp := songLookupResponse(song)
 		resp.lookupLinkFields = lookupLinkFields{Input: input, Type: applemusic.TypeSong, Storefront: sf, ID: song.ID}
 		if readSF != "" && !strings.EqualFold(readSF, sf) {
@@ -296,6 +297,7 @@ func (s *Server) previewLink(ctx context.Context, parsed applemusic.ParsedURL) (
 		if err != nil {
 			return resp, err
 		}
+		s.rememberSongAlbumPreview(parsed.Storefront, song)
 		resp = songLookupResponse(song)
 	case applemusic.TypeAlbum:
 		var (
@@ -320,6 +322,7 @@ func (s *Server) previewLink(ctx context.Context, parsed applemusic.ParsedURL) (
 		if err != nil {
 			return resp, err
 		}
+		s.rememberAlbumPreview(parsed.Storefront, parsed.ID, album)
 		resp.Title, resp.ArtistName, resp.ArtistID, resp.ArtistURL = album.Name, album.Artist, album.ArtistID, album.ArtistURL
 		resp.ArtistCredits = album.ArtistCredits
 		if resp.ArtistID == "" {
@@ -366,6 +369,7 @@ func (s *Server) previewLink(ctx context.Context, parsed applemusic.ParsedURL) (
 		if err != nil {
 			return resp, err
 		}
+		s.rememberPlaylistPreview(parsed.Storefront, parsed.ID, playlist)
 		resp.Title, resp.CuratorName = playlist.Name, playlist.Artist
 		resp.setArtwork(playlist.ArtworkURL, playlist.ArtworkColors)
 		resp.TrackCount = len(playlist.Tracks)
@@ -380,6 +384,7 @@ func (s *Server) previewLink(ctx context.Context, parsed applemusic.ParsedURL) (
 		if !station.Downloadable() {
 			return resp, notDownloadableError{fmt.Sprintf("station %q is a live radio stream; only track-based stations download", station.Name)}
 		}
+		s.rememberStationPreview(parsed.Storefront, station)
 		resp.Title, resp.CuratorName = station.Name, applemusic.StationCuratorName
 		resp.setArtwork(station.ArtworkURL, station.ArtworkColors)
 		resp.NeedsMediaUserToken = true
@@ -403,6 +408,7 @@ func (s *Server) previewLink(ctx context.Context, parsed applemusic.ParsedURL) (
 		if err != nil {
 			return resp, err
 		}
+		s.rememberMusicVideoPreview(parsed.Storefront, mv)
 		resp = songLookupResponse(mv)
 	default:
 		return resp, notDownloadableError{fmt.Sprintf("%s links have no preview", parsed.Type)}

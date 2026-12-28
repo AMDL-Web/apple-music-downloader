@@ -129,9 +129,7 @@ func (m *Manager) queueRecordRunAtLocked(ctx context.Context, kind domain.Resour
 		Status: domain.JobQueued, QueueOrder: frontOrder, CreatedAt: now, UpdatedAt: now,
 		ResourceKind: kind, ResourceID: id, Trigger: trigger, Priority: priority,
 	}
-	if rec.preview != nil {
-		applyPreviewToJob(&job, *rec.preview)
-	} else if meta, ok := m.cachedJobMetadata(JobMetadataTarget{
+	if meta, ok := m.initialJobMetadata(ctx, rec.preview, JobMetadataTarget{
 		Kind:       string(kind),
 		ID:         id,
 		Storefront: m.readStorefront(rec.pin),

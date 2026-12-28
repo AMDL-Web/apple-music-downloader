@@ -90,6 +90,9 @@ func (s *Server) appleLibraryList(w http.ResponseWriter, r *http.Request) {
 		writeAppleLibraryError(w, err, "list apple library")
 		return
 	}
+	if kind == string(applemusic.LibrarySongs) {
+		s.rememberAppleLibrarySongPreviews(page.Items)
+	}
 	s.markAppleLibraryItems(r.Context(), kind, page.Items)
 	writeJSON(w, http.StatusOK, page)
 }
@@ -219,6 +222,7 @@ func (s *Server) appleLibraryAlbum(w http.ResponseWriter, r *http.Request) {
 		s.writeCatalogError(ctx, w, r, err, lookupTimeout, nil, "library album failed", "album_id", id, "account", account)
 		return
 	}
+	s.rememberAlbumPreview(storefront, id, album)
 	resp := newAlbumResponse(storefront, id, album)
 	if resp.Resource = s.resourceMark(ctx, applemusic.TypeAlbum, id); resp.Resource != nil {
 		if states, err := s.store.AlbumTrackStates(ctx, id); err == nil {

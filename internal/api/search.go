@@ -413,6 +413,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 				if offset < len(songs) {
 					end := min(offset+limit, len(songs))
 					for _, song := range songs[offset:end] {
+						s.rememberSongAlbumPreview(storefront, song)
 						group.Items = append(group.Items, songHit(storefront, song))
 					}
 					if end < len(songs) {
@@ -464,6 +465,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 		switch t {
 		case applemusic.SearchSongs:
 			for _, song := range res.Songs {
+				s.rememberSongAlbumPreview(storefront, song)
 				hit := songHit(storefront, song)
 				hit.LyricSnippet = res.LyricSnippets[song.ID]
 				group.Items = append(group.Items, hit)
@@ -471,11 +473,13 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 			resp.Songs = group
 		case applemusic.SearchAlbums:
 			for _, album := range res.Albums {
+				s.rememberAlbumPreview(storefront, album.ID, album)
 				group.Items = append(group.Items, albumHit(storefront, album))
 			}
 			resp.Albums = group
 		case applemusic.SearchPlaylists:
 			for _, playlist := range res.Playlists {
+				s.rememberPlaylistPreview(storefront, playlist.ID, playlist)
 				group.Items = append(group.Items, playlistHit(storefront, playlist))
 			}
 			resp.Playlists = group
@@ -486,6 +490,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 			resp.Artists = group
 		case applemusic.SearchMusicVideos:
 			for _, mv := range res.MusicVideos {
+				s.rememberMusicVideoPreview(storefront, mv)
 				group.Items = append(group.Items, musicVideoHit(storefront, mv))
 			}
 			resp.MusicVideos = group
@@ -544,6 +549,7 @@ func (s *Server) artistAlbums(w http.ResponseWriter, r *http.Request) {
 			Albums:     hitGroup{Items: make([]*searchHit, 0, len(page.Albums)), NextOffset: page.NextOffset},
 		}
 		for _, album := range page.Albums {
+			s.rememberAlbumPreview(storefront, album.ID, album)
 			resp.Albums.Items = append(resp.Albums.Items, albumHit(storefront, album))
 		}
 		s.markAppleLibrary(r.Context(), storefront, applemusic.SearchArtists, []*searchHit{resp.Artist}, nil)
@@ -556,6 +562,14 @@ func (s *Server) artistAlbums(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeCatalogError(ctx, w, r, err, lookupTimeout, nil, "artist albums failed", "artist_id", id, "storefront", storefront)
 		return
+	}
+	for _, sec := range disc.Sections {
+		for _, album := range sec.Albums {
+			s.rememberAlbumPreview(storefront, album.ID, album)
+		}
+	}
+	for _, mv := range disc.MusicVideos {
+		s.rememberMusicVideoPreview(storefront, mv)
 	}
 	sections, primaryTracks, releaseGroups := buildArtistSections(disc)
 	if include == domain.ArtistIncludeMusicVideos {
