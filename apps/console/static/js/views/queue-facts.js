@@ -8,6 +8,7 @@
 import { useState, useEffect, useRef } from '../ui/preact.js';
 import { getLibrarySummary, listAlbumRecords, listPlaylistRecords, listMusicVideoRecords, listDownloads, listPendingAdds } from '../api.js';
 import { tabCounts, FAILED_FLAGS } from '../lib/queue-rows.js';
+import { isCheckFinished } from '../lib/library-actions.js';
 
 const REFRESH_MS = 1500;
 
@@ -80,7 +81,7 @@ export function useQueueFacts(app) {
           news = true;
         } else if (
           m.type === 'download_deleted' ||
-          (m.type === 'check_updated' && m.check && m.check.finished_at) ||
+          (m.type === 'check_updated' && isCheckFinished(m.check)) ||
           (m.type === 'download_upserted' && m.job && !m.job.resource && !['running'].includes(m.job.status))
         ) {
           news = true;

@@ -484,6 +484,10 @@ last `{check}` (`{id, trigger, scope, started_at, finished_at?, checked, missing
 aborted_reason?}`, `null` before the first; a finished check of a record removed since is
 skipped), and the overview feed sends `check_updated` as it moves on.
 
+When retrying a single record with `force: true`, keep the original `kind`
+and `id` in the POST body. Sending only `{"force":true}` applies the override
+to the whole library.
+
 To follow one check, pass its `check.id` from the POST response as `check_id`
 on each GET. A newer check can start before the first poll. A missing check
 or a finished check of a removed record returns `404 resource_not_found`.
