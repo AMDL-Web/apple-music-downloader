@@ -277,12 +277,12 @@ func TestSettingsUpdatesPreferencesAndSkip(t *testing.T) {
 	})
 	a.Sync()
 	tt.Frame()
-	if tt.HasText("Update available") || !tt.HasText("Skipped v2.2.0 for background checks") {
-		t.Fatalf("expected sidebar prompt hidden and skip row shown: %q", tt.Texts())
+	if tt.HasText("Update available") || tt.HasText(locales.UpdatesSkipVersion()) || !tt.HasText(locales.UpdatesUndoSkip()) {
+		t.Fatalf("expected Clear in place of Skip and no sidebar prompt: %q", tt.Texts())
 	}
 
 	// Clear restores background prompts.
-	if err := tt.Click("Clear"); err != nil {
+	if err := tt.Click(locales.UpdatesUndoSkip()); err != nil {
 		t.Fatal(err)
 	}
 	if act.applied.SkippedVersion != "" {
@@ -834,3 +834,80 @@ type testPrepared struct {
 
 func (p *testPrepared) Commit() error  { p.commits++; return p.err }
 func (p *testPrepared) Discard() error { p.discards++; return nil }
+
+func TestSettingsUpdatesDisableOnlyOlderChannel(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	s := remoteSettings()
+	s.UpdateChannel = mode.UpdateChannelMain
+	a, act := newTestApp(s)
+	posted := make(chan func(), 6)
+	now := time.Now()
+	var older atomic.Value
+	older.Store(updater.ChannelRC)
+	u := updater.New(func(f func()) { posted <- f }, updater.Deps{
+		GOOS: "linux", GOARCH: "amd64",
+		Now:            func() time.Time { return now },
+		CurrentVersion: func() string { return "2.8.2-main.789.g79b896c4" },
+		Probe: func(ctx context.Context, current string, ch updater.Channel) (*updater.Release, error) {
+			if ch == older.Load().(updater.Channel) {
+				return nil, updater.ErrOlderChannel
+			}
+			return nil, nil
+		},
+	})
+	t.Cleanup(u.Close)
+	u.ApplyPreferences(updater.Preferences{Channel: updater.ChannelMain})
+	u.State = updater.PhaseReadyToRestart
+	u.Installed = "2.8.2-main.790.g55e90bde"
+	u.Available = &updater.Release{Version: u.Installed}
+	a.Updater = u
+	a.GoSettings("updates")
+	tt := stillTester(a.View, 1280, 900)
+	defer tt.Close()
+	for range 5 {
+		tt.Frame()
+	}
+	deliver := func() {
+		t.Helper()
+		select {
+		case f := <-posted:
+			f()
+			a.SyncUpdater()
+			tt.Frame()
+		case <-time.After(3 * time.Second):
+			t.Fatal("visible choices were not checked")
+		}
+	}
+	check := func(blocked, available string) {
+		t.Helper()
+		deliver()
+		deliver()
+		for _, l := range []string{blocked, available, locales.UpdatesChannelMain()} {
+			n, ok := tt.AccessByRole(ui.RoleRadio, l)
+			if !ok || n.Disabled != (l == blocked) {
+				t.Fatalf("channel %q found=%v disabled=%v; blocked=%q", l, ok, n.Disabled, blocked)
+			}
+			if l == blocked {
+				tt.ClickAt(n.Bounds.Center())
+				tt.Frame()
+			}
+		}
+		if act.applied != nil || u.Switching != "" || tt.HasText(locales.UpdatesSwitchChannel()) || u.State != updater.PhaseReadyToRestart {
+			t.Fatal("disabled choice changed the pending update or opened confirmation")
+		}
+	}
+	check(locales.UpdatesChannelRC(), locales.UpdatesChannelStable())
+	older.Store(updater.ChannelStable)
+	now = now.Add(updater.ChannelRefreshInterval)
+	tt.Advance(updater.ChannelRefreshInterval)
+	tt.Frame()
+	check(locales.UpdatesChannelStable(), locales.UpdatesChannelRC())
+	if err := tt.Click(locales.UpdatesChannelRC()); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText(locales.UpdatesSwitchChannel()) {
+		t.Fatal("available RC cannot be selected")
+	}
+}

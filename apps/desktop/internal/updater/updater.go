@@ -170,7 +170,7 @@ func SystemDeps() Deps {
 	}
 	// A probe must not change the process-wide source. Its result carries
 	// the exact source and manifest used for the subsequent download.
-	check := func(ctx context.Context, current string, ch Channel) (*Release, error) {
+	check := func(ctx context.Context, current string, ch Channel, switching bool) (*Release, error) {
 		sameVersion := false
 		eligible := func(version string) (bool, error) {
 			if DisplayVersion(version) == DisplayVersion(current) {
@@ -189,7 +189,8 @@ func SystemDeps() Deps {
 			if ch == ChannelMain {
 				rel, err = CheckMainManifestForTarget(ctx, hc, DefaultMainFeedBase, DefaultGitHubAPI, DefaultRepo, "dev", runtime.GOOS, runtime.GOARCH)
 			} else {
-				rel, err = CheckGitHubReleaseForTarget(ctx, hc, DefaultGitHubAPI, DefaultRepo, "dev", ch == ChannelRC, runtime.GOOS, runtime.GOARCH)
+				selection := releaseSelection{includeRC: ch == ChannelRC, preferRC: switching && ch == ChannelRC}
+				rel, err = checkGitHubReleaseForTarget(ctx, hc, DefaultGitHubAPI, DefaultGitHubBase, DefaultRepo, "dev", selection, runtime.GOOS, runtime.GOARCH)
 			}
 			if err != nil {
 				return nil, err
@@ -205,6 +206,10 @@ func SystemDeps() Deps {
 		var src mygo.UpdateSource = ghSrc
 		if ch == ChannelMain {
 			src = mainSrc
+		} else if switching && ch == ChannelRC {
+			rc := *ghSrc
+			rc.preferRC = true
+			src = &rc
 		}
 		up, err := mygo.Updater.CheckSource(ctx, src, ch != ChannelStable, eligible)
 		if err == nil && up == nil && !sameVersion {
@@ -251,8 +256,8 @@ func SystemDeps() Deps {
 		}, nil
 	}
 	regular := func(ctx context.Context, current string, ch Channel) (*Release, error) {
-		r, err := check(ctx, current, ch)
-		if errors.Is(err, errOlderChannel) {
+		r, err := check(ctx, current, ch, false)
+		if errors.Is(err, ErrOlderChannel) {
 			return nil, nil
 		}
 		return r, err
@@ -261,14 +266,16 @@ func SystemDeps() Deps {
 		Enabled:        mygo.Updater.Enabled,
 		CurrentVersion: currentVersion,
 		SetChannel:     setChannel,
-		Probe:          check,
-		Check:          func(ctx context.Context, ch Channel) (*Release, error) { return regular(ctx, currentVersion(), ch) },
-		CheckFallback:  regular,
-		Relaunch:       func() { mygo.App.Relaunch() },
-		Now:            time.Now,
-		Repo:           DefaultRepo,
-		GOOS:           runtime.GOOS,
-		GOARCH:         runtime.GOARCH,
+		Probe: func(ctx context.Context, current string, ch Channel) (*Release, error) {
+			return check(ctx, current, ch, true)
+		},
+		Check:         func(ctx context.Context, ch Channel) (*Release, error) { return regular(ctx, currentVersion(), ch) },
+		CheckFallback: regular,
+		Relaunch:      func() { mygo.App.Relaunch() },
+		Now:           time.Now,
+		Repo:          DefaultRepo,
+		GOOS:          runtime.GOOS,
+		GOARCH:        runtime.GOARCH,
 	}
 }
 
@@ -316,6 +323,7 @@ type Updater struct {
 	ChannelError       string
 	probeCancel        context.CancelFunc
 	probeID            uint64
+	choices            map[Channel]*channelAvailability
 	approved           Channel
 	approvedRelease    *Release
 	retryInstall       bool // meaningful only in PhaseFailed
@@ -364,6 +372,7 @@ func New(post func(func()), deps Deps) *Updater {
 	canInstall := !deps.Demo && deps.Enabled()
 	return &Updater{
 		post:       post,
+		choices:    make(map[Channel]*channelAvailability),
 		deps:       deps,
 		Current:    DisplayVersion(rawVer),
 		CanInstall: canInstall,
@@ -544,6 +553,9 @@ func (u *Updater) Close() {
 		cancel()
 	}
 	u.stopProbe()
+	for ch := range u.choices {
+		u.forgetChoice(ch)
+	}
 	discard(p)
 }
 
@@ -560,6 +572,9 @@ func (u *Updater) ApplyPreferences(p Preferences) {
 	p.Channel = nextCh
 	u.Prefs = p
 	channelChanged := nextCh != prevCh
+	if channelChanged {
+		u.forgetChoice(nextCh)
+	}
 	// Stable and RC can point at the very same platform release. Only
 	// reuse an exact build, never another build from the same commit.
 	if channelChanged && u.approvedRelease != nil && u.Available != nil &&

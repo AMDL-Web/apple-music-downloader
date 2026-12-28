@@ -203,7 +203,7 @@ func TestOfflineBannerCollapsesSmoothly(t *testing.T) {
 	}
 }
 
-func TestUpdatesProgressAndSkippedBannerCollapseSmoothly(t *testing.T) {
+func TestUpdatesProgressCollapsesAndSkipKeepsCardHeight(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 
@@ -255,21 +255,19 @@ func TestUpdatesProgressAndSkippedBannerCollapseSmoothly(t *testing.T) {
 	tt.Frame()
 	assertSmoothGlideFn(t, tt, gapBelowCard, dlGap, restGap, "update progress collapse")
 
-	// 2. Skipped version banner expands and collapses smoothly when toggled.
-	a.Settings.SkippedVersion = "2.2.0"
-	a.Sync()
-	tt.Frame()
-	tt.Advance(300 * time.Millisecond)
-	tt.Frame()
-	skippedGap := gapBelowCard()
-	if skippedGap <= restGap+20 {
-		t.Fatalf("skipped banner did not shift toggles down: rest=%.1f skipped=%.1f", restGap, skippedGap)
+	// Cancelling and clearing the skip use one action slot in the card.
+	u.State = updater.PhaseAvailable
+	for _, v := range []string{"2.2.0", ""} {
+		a.Settings.SkippedVersion = v
+		a.Sync()
+		for range 20 {
+			tt.Advance(16 * time.Millisecond)
+			tt.Frame()
+			if gap := gapBelowCard(); gap != restGap {
+				t.Fatalf("skip %q shifted the controls: rest=%.1f gap=%.1f", v, restGap, gap)
+			}
+		}
 	}
-
-	a.Settings.SkippedVersion = ""
-	a.Sync()
-	tt.Frame()
-	assertSmoothGlideFn(t, tt, gapBelowCard, skippedGap, restGap, "skipped version banner collapse")
 }
 
 func TestSidebarUpdateSlotCollapsesSmoothly(t *testing.T) {

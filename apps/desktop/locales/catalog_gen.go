@@ -11773,6 +11773,42 @@ func (msgs Messages) LoginErrWrapperStopped() string {
 	return Catalog.Format(msgs.locale, "loginErrWrapperStopped", nil)
 }
 
+// UpdatesSkipVersion says "Skip"
+// in the language the app shows.
+func UpdatesSkipVersion() string {
+	return Catalog.Say("updatesSkipVersion", nil)
+}
+
+// UpdatesSkipVersion says "Skip"
+// in the language of msgs.
+func (msgs Messages) UpdatesSkipVersion() string {
+	return Catalog.Format(msgs.locale, "updatesSkipVersion", nil)
+}
+
+// UpdatesUndoSkip says "Undo skip"
+// in the language the app shows.
+func UpdatesUndoSkip() string {
+	return Catalog.Say("updatesUndoSkip", nil)
+}
+
+// UpdatesUndoSkip says "Undo skip"
+// in the language of msgs.
+func (msgs Messages) UpdatesUndoSkip() string {
+	return Catalog.Format(msgs.locale, "updatesUndoSkip", nil)
+}
+
+// UpdatesChannelOlderPending says "{channel} is older. Switching keeps only matching downloads."
+// in the language the app shows.
+func UpdatesChannelOlderPending(channel string) string {
+	return Catalog.Say("updatesChannelOlderPending", map[string]any{"channel": channel})
+}
+
+// UpdatesChannelOlderPending says "{channel} is older. Switching keeps only matching downloads."
+// in the language of msgs.
+func (msgs Messages) UpdatesChannelOlderPending(channel string) string {
+	return Catalog.Format(msgs.locale, "updatesChannelOlderPending", map[string]any{"channel": channel})
+}
+
 // UpdatesSkippedMsg says "Skipped {version} for background checks"
 // in the language the app shows.
 func UpdatesSkippedMsg(version string) string {
@@ -12025,13 +12061,13 @@ func (msgs Messages) UpdatesChannelRestartHelp() string {
 	return Catalog.Format(msgs.locale, "updatesChannelRestartHelp", nil)
 }
 
-// UpdatesChannelOlder says "{channel} is older than the running build. Try again later."
+// UpdatesChannelOlder says "Can’t switch to an older build ({channel})."
 // in the language the app shows.
 func UpdatesChannelOlder(channel string) string {
 	return Catalog.Say("updatesChannelOlder", map[string]any{"channel": channel})
 }
 
-// UpdatesChannelOlder says "{channel} is older than the running build. Try again later."
+// UpdatesChannelOlder says "Can’t switch to an older build ({channel})."
 // in the language of msgs.
 func (msgs Messages) UpdatesChannelOlder(channel string) string {
 	return Catalog.Format(msgs.locale, "updatesChannelOlder", map[string]any{"channel": channel})

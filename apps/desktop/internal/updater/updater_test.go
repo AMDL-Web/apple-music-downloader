@@ -388,25 +388,25 @@ func TestCheckGitHubReleaseFallsBackToWebOnRateLimit(t *testing.T) {
 	defer srv.Close()
 
 	// Stable fallback resolves v2.6.0 via /releases/latest redirect.
-	rel, err := checkGitHubReleaseForTarget(context.Background(), srv.Client(), srv.URL, srv.URL, "org/app", "v2.5.3", false, "linux", "arm64")
+	rel, err := checkGitHubReleaseForTarget(context.Background(), srv.Client(), srv.URL, srv.URL, "org/app", "v2.5.3", releaseSelection{}, "linux", "arm64")
 	if err != nil || rel == nil || rel.Version != "2.6.0" {
 		t.Fatalf("stable web fallback = %+v, %v; want 2.6.0", rel, err)
 	}
 
 	// Prerelease fallback picks v2.6.1-rc.1 for darwin/arm64.
-	rel, err = checkGitHubReleaseForTarget(context.Background(), srv.Client(), srv.URL, srv.URL, "org/app", "v2.6.0", true, "darwin", "arm64")
+	rel, err = checkGitHubReleaseForTarget(context.Background(), srv.Client(), srv.URL, srv.URL, "org/app", "v2.6.0", releaseSelection{includeRC: true}, "darwin", "arm64")
 	if err != nil || rel == nil || rel.Version != "2.6.1-rc.1" {
 		t.Fatalf("darwin/arm64 prerelease web fallback = %+v, %v; want 2.6.1-rc.1", rel, err)
 	}
 
 	// Prerelease fallback skips narrowed RC for linux/arm64 and resolves v2.6.0.
-	rel, err = checkGitHubReleaseForTarget(context.Background(), srv.Client(), srv.URL, srv.URL, "org/app", "v2.5.3", true, "linux", "arm64")
+	rel, err = checkGitHubReleaseForTarget(context.Background(), srv.Client(), srv.URL, srv.URL, "org/app", "v2.5.3", releaseSelection{includeRC: true}, "linux", "arm64")
 	if err != nil || rel == nil || rel.Version != "2.6.0" {
 		t.Fatalf("linux/arm64 prerelease web fallback = %+v, %v; want 2.6.0", rel, err)
 	}
 
 	// Already on v2.6.0 for linux/arm64 reports up-to-date.
-	rel, err = checkGitHubReleaseForTarget(context.Background(), srv.Client(), srv.URL, srv.URL, "org/app", "v2.6.0", true, "linux", "arm64")
+	rel, err = checkGitHubReleaseForTarget(context.Background(), srv.Client(), srv.URL, srv.URL, "org/app", "v2.6.0", releaseSelection{includeRC: true}, "linux", "arm64")
 	if err != nil || rel != nil {
 		t.Fatalf("linux/arm64 up-to-date web fallback = %+v, %v; want nil", rel, err)
 	}

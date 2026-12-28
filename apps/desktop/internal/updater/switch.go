@@ -7,11 +7,12 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"amdl/apps/desktop/locales"
 )
 
-var errOlderChannel = errors.New("target channel is behind the running build")
+var ErrOlderChannel = errors.New("target channel is behind the running build")
 var errUnknownCommit = errors.New("could not verify the target revision")
 
 // A Main build embeds the commit in the version. Releases have stable Git
@@ -49,7 +50,7 @@ func compareBuilds(ctx context.Context, hc *http.Client, api, repo, current, tar
 	case "identical", "ahead":
 		return nil
 	case "behind":
-		return errOlderChannel
+		return ErrOlderChannel
 	default:
 		return errUnknownCommit
 	}
@@ -97,6 +98,7 @@ func (u *Updater) SwitchChannel(ch Channel, save func()) {
 		return
 	}
 	u.stopProbe()
+	u.forgetChoice(ch)
 	id := u.probeID
 	u.Switching = ch
 	current := u.Current
@@ -115,8 +117,8 @@ func (u *Updater) SwitchChannel(ch Channel, save func()) {
 			u.stopProbe()
 			if err != nil {
 				switch {
-				case errors.Is(err, errOlderChannel):
-					u.ChannelError = locales.UpdatesChannelOlder(ch.Label())
+				case errors.Is(err, ErrOlderChannel):
+					u.choices[ch] = &channelAvailability{checked: u.deps.Now(), older: true}
 				case errors.Is(err, errUnknownCommit):
 					u.ChannelError = locales.UpdatesChannelUnknown()
 				default:
@@ -133,4 +135,58 @@ func (u *Updater) SwitchChannel(ch Channel, save func()) {
 			u.finishCheck(checkSwitch, ch, rel, current, nil)
 		})
 	}()
+}
+
+// Availability is advisory. A click still probes the target before changing
+// settings. Only a confirmed older build disables a choice; a network error
+// must leave a way to retry.
+type channelAvailability struct {
+	checked time.Time
+	cancel  context.CancelFunc
+	older   bool
+}
+
+const ChannelRefreshInterval = 5 * time.Minute
+
+func (u *Updater) ChannelOlder(ch Channel) bool {
+	return u != nil && ch != u.Channel() && u.choices[ch] != nil && u.choices[ch].older
+}
+
+func (u *Updater) forgetChoice(ch Channel) {
+	if old := u.choices[ch]; old != nil && old.cancel != nil {
+		old.cancel()
+	}
+	delete(u.choices, ch)
+}
+
+// RefreshChannels runs only while the channel control is in view. Each
+// result lands independently and never owns an installer or a preference.
+func (u *Updater) RefreshChannels() {
+	if u.deps.Probe == nil || u.IsDev() || u.Demo {
+		return
+	}
+	for _, ch := range []Channel{ChannelStable, ChannelRC, ChannelMain} {
+		if ch == u.Channel() || ch == u.Switching || ch == ChannelMain && !u.SupportsMain() {
+			continue
+		}
+		old := u.choices[ch]
+		if old != nil && (old.cancel != nil || u.deps.Now().Sub(old.checked) < ChannelRefreshInterval) {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
+		entry := &channelAvailability{cancel: cancel, checked: u.deps.Now(), older: u.ChannelOlder(ch)}
+		u.choices[ch] = entry
+		current := u.Current
+		go func() {
+			defer cancel()
+			_, err := u.deps.Probe(ctx, current, ch)
+			u.postIfOpen(func() {
+				if u.choices[ch] != entry {
+					return
+				}
+				entry.cancel = nil
+				entry.older = errors.Is(err, ErrOlderChannel)
+			})
+		}()
+	}
 }

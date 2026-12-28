@@ -349,7 +349,7 @@ func FetchGitHubReleaseNotes(ctx context.Context, hc *http.Client, apiBase, repo
 // CheckGitHubRelease checks GitHub Releases for a version newer than current
 // that ships desktop assets for the running OS/architecture, without requiring
 // an installed signing key or writable install directory. The returned Release
-// has a nil Install function, so the UI offers opening the release page instead
+// has a nil Prepare function, so the UI offers opening the release page instead
 // of installing in place.
 func CheckGitHubRelease(ctx context.Context, hc *http.Client, apiBase, repo, current string, prereleases bool) (*Release, error) {
 	return CheckGitHubReleaseForTarget(ctx, hc, apiBase, repo, current, prereleases, runtime.GOOS, runtime.GOARCH)
@@ -365,10 +365,18 @@ func CheckGitHubReleaseForTarget(ctx context.Context, hc *http.Client, apiBase, 
 	if apiBase == "" || strings.TrimSuffix(apiBase, "/") == DefaultGitHubAPI {
 		downloadBase = DefaultGitHubBase
 	}
-	return checkGitHubReleaseForTarget(ctx, hc, apiBase, downloadBase, repo, current, prereleases, goos, goarch)
+	return checkGitHubReleaseForTarget(ctx, hc, apiBase, downloadBase, repo, current, releaseSelection{includeRC: prereleases}, goos, goarch)
 }
 
-func checkGitHubReleaseForTarget(ctx context.Context, hc *http.Client, apiBase, downloadBase, repo, current string, prereleases bool, goos, goarch string) (*Release, error) {
+// Existing RC subscriptions also receive stable releases. When choosing
+// RC explicitly, probe its own latest build first, so a newer stable
+// release cannot hide a downgrade. Keep the platform fallback to stable.
+type releaseSelection struct {
+	includeRC bool
+	preferRC  bool
+}
+
+func checkGitHubReleaseForTarget(ctx context.Context, hc *http.Client, apiBase, downloadBase, repo, current string, selection releaseSelection, goos, goarch string) (*Release, error) {
 	if hc == nil {
 		hc = &http.Client{Timeout: checkTimeout}
 	}
@@ -395,12 +403,12 @@ func checkGitHubReleaseForTarget(ctx context.Context, hc *http.Client, apiBase, 
 	}
 
 	var best *githubRelease
-	if !prereleases {
+	if !selection.includeRC {
 		u := fmt.Sprintf("%s/repos/%s/releases/latest", apiBase, repo)
 		var r githubRelease
 		if err := getGitHubJSON(ctx, hc, u, &r); err != nil {
 			if errors.Is(err, errGitHubRateLimit) && downloadBase != "" {
-				return checkGitHubReleaseFromWeb(ctx, hc, downloadBase, repo, current, false, goos, goarch)
+				return checkGitHubReleaseFromWeb(ctx, hc, downloadBase, repo, current, releaseSelection{}, goos, goarch)
 			}
 			return nil, err
 		}
@@ -409,10 +417,12 @@ func checkGitHubReleaseForTarget(ctx context.Context, hc *http.Client, apiBase, 
 		}
 	} else {
 		var err error
-		best, err = latestCompatibleRelease(ctx, hc, apiBase, repo, compatible)
+		best, err = latestCompatibleRelease(ctx, hc, apiBase, repo, func(r *githubRelease) bool {
+			return (!selection.preferRC || isPrerelease(r.TagName)) && compatible(r)
+		})
 		if err != nil {
 			if errors.Is(err, errGitHubRateLimit) && downloadBase != "" {
-				return checkGitHubReleaseFromWeb(ctx, hc, downloadBase, repo, current, true, goos, goarch)
+				return checkGitHubReleaseFromWeb(ctx, hc, downloadBase, repo, current, selection, goos, goarch)
 			}
 			return nil, err
 		}
@@ -421,7 +431,7 @@ func checkGitHubReleaseForTarget(ctx context.Context, hc *http.Client, apiBase, 
 			var r githubRelease
 			if err := getGitHubJSON(ctx, hc, latestURL, &r); err != nil {
 				if errors.Is(err, errGitHubRateLimit) && downloadBase != "" {
-					return checkGitHubReleaseFromWeb(ctx, hc, downloadBase, repo, current, false, goos, goarch)
+					return checkGitHubReleaseFromWeb(ctx, hc, downloadBase, repo, current, releaseSelection{}, goos, goarch)
 				}
 				return nil, err
 			}
@@ -454,7 +464,7 @@ func checkGitHubReleaseForTarget(ctx context.Context, hc *http.Client, apiBase, 
 // checkGitHubReleaseFromWeb resolves releases through github.com web endpoints
 // (releases.atom and /releases/latest redirects), which are not subject to the
 // 60 req/hr unauthenticated api.github.com IP quota.
-func checkGitHubReleaseFromWeb(ctx context.Context, hc *http.Client, downloadBase, repo, current string, prereleases bool, goos, goarch string) (*Release, error) {
+func checkGitHubReleaseFromWeb(ctx context.Context, hc *http.Client, downloadBase, repo, current string, selection releaseSelection, goos, goarch string) (*Release, error) {
 	manifestName := manifestAssetName(goos, goarch)
 	webClient := *hc
 	webClient.CheckRedirect = func(req *http.Request, via []*http.Request) error {
@@ -468,13 +478,16 @@ func checkGitHubReleaseFromWeb(ctx context.Context, hc *http.Client, downloadBas
 		return http.ErrUseLastResponse
 	}
 
-	if prereleases {
+	if selection.includeRC {
 		atomURL := fmt.Sprintf("%s/%s/releases.atom", downloadBase, repo)
 		entries, err := fetchReleasesAtom(ctx, &webClient, atomURL)
 		if err != nil {
 			return nil, err
 		}
 		for _, entry := range entries {
+			if selection.preferRC && !isPrerelease(entry.Tag) {
+				continue
+			}
 			ver := strings.TrimPrefix(strings.TrimSpace(entry.Tag), "v")
 			manifestURL := tagAssetURL(downloadBase, repo, entry.Tag, manifestName)
 			exists, err := assetExists(ctx, &noRedirectClient, manifestURL)
@@ -527,6 +540,7 @@ func checkGitHubReleaseFromWeb(ctx context.Context, hc *http.Client, downloadBas
 // limits (60 req/hr), falling back to the REST API only if the Atom feed is
 // unavailable.
 type githubUpdateSource struct {
+	preferRC     bool
 	client       *http.Client
 	apiClient    *http.Client
 	apiBase      string
@@ -599,6 +613,9 @@ func (s *githubUpdateSource) manifest(ctx context.Context, prereleases bool) (io
 	entries, err := fetchReleasesAtom(ctx, s.apiClient, s.releasesAtomURL())
 	if err == nil && len(entries) > 0 {
 		for _, entry := range entries {
+			if s.preferRC && !isPrerelease(entry.Tag) {
+				continue
+			}
 			manifestURL := tagAssetURL(s.downloadBase, s.repo, entry.Tag, manifestName)
 			rc, ok, openErr := s.open(ctx, manifestURL, true)
 			if openErr != nil {
@@ -620,7 +637,7 @@ func (s *githubUpdateSource) manifest(ctx context.Context, prereleases bool) (io
 func (s *githubUpdateSource) manifestFromAPI(ctx context.Context, manifestName string) (io.ReadCloser, error) {
 	best, err := latestCompatibleRelease(ctx, s.apiClient, s.apiBase, s.repo, func(r *githubRelease) bool {
 		_, ok := findAssetURL(r.Assets, manifestName)
-		return ok
+		return ok && (!s.preferRC || isPrerelease(r.TagName))
 	})
 	if err != nil {
 		return nil, err

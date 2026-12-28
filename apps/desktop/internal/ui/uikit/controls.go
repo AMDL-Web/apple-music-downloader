@@ -261,7 +261,7 @@ func SettingsSegments(key string, selected *ui.Signal[int], labels []string) ui.
 	return SettingsSegmentsDisabled(key, selected, labels, nil)
 }
 
-func SettingsSegmentsDisabled(key string, selected *ui.Signal[int], labels []string, disabled func() bool) ui.Element {
+func SettingsSegmentsDisabled(key string, selected *ui.Signal[int], labels []string, disabled func(int) bool) ui.Element {
 	labelFns := make([]func() string, len(labels))
 	for i, l := range labels {
 		s := l
@@ -269,9 +269,8 @@ func SettingsSegmentsDisabled(key string, selected *ui.Signal[int], labels []str
 	}
 	track, segs := BuildSegments(key, selected, labelFns, nil, nil, nil, ControlSlide)
 	if disabled != nil {
-		track.Disabled(disabled).DimDisabled(false)
-		for _, seg := range segs {
-			seg.Disabled(disabled)
+		for i, seg := range segs {
+			seg.Disabled(func() bool { return disabled(i) })
 		}
 	}
 	return track

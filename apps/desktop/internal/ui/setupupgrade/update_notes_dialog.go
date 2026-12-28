@@ -359,11 +359,12 @@ func (a View) UpdateNotesDialog() {
 				ui.Spacer()
 				switch k.state {
 				case updater.PhaseAvailable:
-					if rel.Version != "" && !k.skipped {
-						uikit.Button(uikit.ButtonGhost, locales.ActionSkip(), nil).Key("update-notes-skip").OnClick(func() {
+					if rel.Version != "" {
+						label := uikit.Pick(k.skipped, locales.UpdatesUndoSkip(), locales.UpdatesSkipVersion())
+						uikit.ButtonRooms(uikit.ButtonGhost, label, nil, false, locales.UpdatesSkipVersion(), locales.UpdatesUndoSkip()).Key("update-notes-skip").OnClick(func() {
 							next := a.Settings()
-							next.SkippedVersion = rel.Version
-							a.SetSkippedVersion(rel.Version)
+							next.SkippedVersion = uikit.Pick(k.skipped, "", rel.Version)
+							a.SetSkippedVersion(next.SkippedVersion)
 							a.Actions().ApplySettings(next)
 							a.CloseUpdateNotes()
 						})

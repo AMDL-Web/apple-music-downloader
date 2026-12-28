@@ -2498,6 +2498,9 @@
   "loginErrExpired": "The login expired. Start again.",
   "loginErrLocalOnly": "This server does not support signing in here.",
   "loginErrWrapperStopped": "The Apple Music engine is unavailable. Check the server logs.",
+  "updatesSkipVersion": "Skip",
+  "updatesUndoSkip": "Undo skip",
+  "updatesChannelOlderPending": "{channel} is older. Switching keeps only matching downloads.",
   "updatesSkippedMsg": "Skipped {version} for background checks",
   "@updatesSkippedMsg": {
     "placeholders": {
@@ -2533,7 +2536,7 @@
   "updatesSwitchChannel": "Switch channel",
   "updatesChannelChecking": "Checking the target channel…",
   "updatesChannelRestartHelp": "Switching keeps this download only if the new channel offers the same build.",
-  "updatesChannelOlder": "{channel} is older than the running build. Try again later.",
+  "updatesChannelOlder": "Can’t switch to an older build ({channel}).",
   "updatesChannelSaveFailed": "Couldn’t save the update channel. Try again.",
   "updatesChannelUnknown": "Couldn’t verify the target revision. Try again later.",
   "updatesCancel": "Cancel update",

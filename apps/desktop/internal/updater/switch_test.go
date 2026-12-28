@@ -79,7 +79,7 @@ func TestChannelSwitchUsesRunningCommit(t *testing.T) {
 					if err := u.CommitPending(); err != nil || next.commits != 1 || old.commits != 0 {
 						t.Fatalf("quit: %v old=%+v next=%+v", err, old, next)
 					}
-				} else if saved != "" || u.Channel() != tc.from || u.ChannelError == "" || old.discards != 0 || u.Installed != "2.8.2-main.795.g98765432" {
+				} else if saved != "" || u.Channel() != tc.from || (u.ChannelError == "" && !u.ChannelOlder(tc.to)) || old.discards != 0 || u.Installed != "2.8.2-main.795.g98765432" {
 					t.Fatalf("rejection lost pending update: %s %s %+v", u.Channel(), u.Installed, old)
 				}
 			})
@@ -210,4 +210,35 @@ func TestChannelSwitchReusesSameRelease(t *testing.T) {
 			t.Fatalf("shared release downloaded again: %v original=%+v duplicate=%+v", err, pending, duplicate)
 		}
 	})
+}
+
+func TestChannelRCChoiceIsIndependentOfNewerStable(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/org/app/releases.atom":
+			fmt.Fprint(w, `<feed><entry><link href="https://github.com/org/app/releases/tag/v2.8.1"/></entry><entry><link href="https://github.com/org/app/releases/tag/v2.8.1-rc.1"/></entry></feed>`)
+		case "/repos/org/app/releases":
+			fmt.Fprint(w, `[{"tag_name":"v2.8.1"},{"tag_name":"v2.8.1-rc.1","prerelease":true}]`)
+		case "/org/app/releases/download/v2.8.1-rc.1/update-linux-amd64.json":
+			fmt.Fprint(w, `{"version":"2.8.1-rc.1"}`)
+		default:
+			t.Errorf("wrong feed %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	src := newGitHubUpdateSource(srv.URL, srv.URL, "org/app", "linux", "amd64", srv.Client().Transport)
+	src.preferRC = true
+	body, err := src.Manifest(t.Context(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body.Close()
+	for _, prefer := range []bool{true, false} {
+		r, err := checkGitHubReleaseForTarget(t.Context(), srv.Client(), srv.URL, srv.URL, "org/app", "dev", releaseSelection{includeRC: true, preferRC: prefer}, "linux", "amd64")
+		if err != nil || r == nil || isPrerelease(r.Version) != prefer {
+			t.Fatalf("prefer RC=%t release=%+v err=%v", prefer, r, err)
+		}
+	}
 }
