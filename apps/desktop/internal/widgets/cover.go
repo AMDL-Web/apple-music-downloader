@@ -519,11 +519,19 @@ func coverImageWithKey(read func() Cover, cv0 Cover) func() coverImageSnap {
 	var heldSig *ui.Signal[*ui.Signal[ui.ImageSource]]
 	var heldMeta *ui.Signal[artIdentity]
 	var prevImg *ui.Signal[coverImageSnap]
+	var lastFallback coverImageSnap
 	if cv0.HoldArt != nil {
 		// Acquire the initial artwork hold synchronously during mount so covers
 		// already decoded in cache start at revealAnim=1 with zero 1-frame
 		// placeholder flash (matching showStaticCover).
 		cur := artWatchOf(cv0)
+		if cv0.Image != nil {
+			k := keyOf(cv0, cv0.ImageTemplate)
+			if k == "" {
+				k = cur.id.key
+			}
+			lastFallback = coverImageSnap{img: cv0.Image, key: k, entity: cur.id.entity}
+		}
 		var initSig *ui.Signal[ui.ImageSource]
 		var holdRel func()
 		if cur.id.hasArt {
@@ -566,6 +574,10 @@ func coverImageWithKey(read func() Cover, cv0 Cover) func() coverImageSnap {
 				}
 				if carry.img == nil {
 					carry = prevImg.Peek()
+				}
+				if carry.img == nil && lastFallback.img != nil &&
+					(lastFallback.key == prev.key || (prev.entity != "" && lastFallback.entity == prev.entity)) {
+					carry = lastFallback
 				}
 			}
 			var newSig *ui.Signal[ui.ImageSource]
@@ -620,7 +632,9 @@ func coverImageWithKey(read func() Cover, cv0 Cover) func() coverImageSnap {
 		if k == "" {
 			k = keyOf(cv, cv.ArtTemplate)
 		}
-		return coverImageSnap{img: cv.Image, key: k, entity: cv.EntityKey}
+		snap := coverImageSnap{img: cv.Image, key: k, entity: cv.EntityKey}
+		lastFallback = snap
+		return snap
 	}
 }
 

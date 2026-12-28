@@ -267,6 +267,104 @@ func (s *Store) RememberHitPreview(h client.SearchHit) {
 	s.rememberHitPreview(h)
 }
 
+// RememberAppleItemPreview stores the known Apple Music display metadata of a
+// library tile or track so jobs created from Library controls show their
+// artwork on frame 1 before the backend resolves catalog metadata.
+func (s *Store) RememberAppleItemPreview(kind string, it domain.AppleLibraryItem) {
+	s.rememberAppleItemPreview(kind, it)
+}
+
+func previewHintFromAppleItem(kind string, it domain.AppleLibraryItem) (jobPreviewHint, []string) {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	if k == "" {
+		k = strings.ToLower(strings.TrimSpace(it.Kind))
+	}
+	if k == "" {
+		if typ, _, ok := parseLink(it.URL); ok {
+			k = typ
+		}
+	}
+	if k == "artists" || k == "artist" {
+		return jobPreviewHint{}, nil
+	}
+	hint := jobPreviewHint{
+		artworkURL: strings.TrimSpace(it.ArtworkURL),
+	}
+	var keys []string
+	addKey := func(key string) {
+		if key != "" && !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+	switch k {
+	case "songs", "song":
+		// A song download creates an album record run, so only the album's
+		// authoritative title (never the song title) may prefill the job title.
+		hint.title = strings.TrimSpace(it.AlbumName)
+		hint.artistName = strings.TrimSpace(it.ArtistName)
+	case "albums", "album":
+		hint.title = strings.TrimSpace(it.Name)
+		hint.artistName = strings.TrimSpace(it.ArtistName)
+		if it.CatalogID != "" {
+			addKey(jobPreviewKeyResource(domain.ResourceAlbum, it.CatalogID))
+			addKey(jobPreviewKeyLink("album", it.CatalogID))
+		} else if strings.HasPrefix(it.ID, "l.") {
+			addKey(jobPreviewKeyResource(domain.ResourceAlbum, it.ID))
+			addKey(jobPreviewKeyLink("album", it.ID))
+		}
+	case "playlists", "playlist":
+		hint.title = strings.TrimSpace(it.Name)
+		hint.curatorName = strings.TrimSpace(it.ArtistName)
+		if it.CatalogID != "" {
+			addKey(jobPreviewKeyResource(domain.ResourcePlaylist, it.CatalogID))
+			addKey(jobPreviewKeyLink("playlist", it.CatalogID))
+		} else if strings.HasPrefix(it.ID, "p.") {
+			addKey(jobPreviewKeyResource(domain.ResourcePlaylist, it.ID))
+			addKey(jobPreviewKeyLink("playlist", it.ID))
+		}
+	case "music-videos", "music-video":
+		hint.title = strings.TrimSpace(it.Name)
+		hint.artistName = strings.TrimSpace(it.ArtistName)
+		if it.CatalogID != "" {
+			addKey(jobPreviewKeyResource(domain.ResourceMusicVideo, it.CatalogID))
+			addKey(jobPreviewKeyLink("music-video", it.CatalogID))
+		}
+	default:
+		hint.title = strings.TrimSpace(it.Name)
+		hint.artistName = strings.TrimSpace(it.ArtistName)
+	}
+	if it.Resource != nil && it.Resource.Kind != "" && it.Resource.ID != "" {
+		addKey(jobPreviewKeyResource(it.Resource.Kind, it.Resource.ID))
+	}
+	if typ, id, ok := parseLink(it.URL); ok {
+		addKey(jobPreviewKeyLink(typ, id))
+		switch typ {
+		case "album":
+			addKey(jobPreviewKeyResource(domain.ResourceAlbum, id))
+		case "playlist":
+			addKey(jobPreviewKeyResource(domain.ResourcePlaylist, id))
+		case "music-video":
+			addKey(jobPreviewKeyResource(domain.ResourceMusicVideo, id))
+		}
+	}
+	if !hint.useful() {
+		return jobPreviewHint{}, nil
+	}
+	return hint, keys
+}
+
+func (s *Store) rememberAppleItemPreview(kind string, it domain.AppleLibraryItem) (jobPreviewHint, bool) {
+	hint, keys := previewHintFromAppleItem(kind, it)
+	if !hint.useful() {
+		return jobPreviewHint{}, false
+	}
+	now := s.now()
+	for _, k := range keys {
+		s.previewHints.put(k, hint, now)
+	}
+	return hint, true
+}
+
 func (s *Store) rememberHitPreview(h client.SearchHit) (jobPreviewHint, bool) {
 	hint, keys := previewHintFromHit(h)
 	if !hint.useful() {
