@@ -20,6 +20,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { styleText } from 'node:util';
 
+import { resolveBashEnv } from './bash-env.mjs';
 import { classify } from './changed-paths.mjs';
 import { checkGoTests } from './go-test-results.mjs';
 import { coveragePct, evaluateDiffCoverageGate, matchSceneIgnore, validateManifestStructure } from './gpu-visual-diff.mjs';
@@ -91,6 +92,7 @@ const FULL_VERIFY_PATTERNS = [
   /^\.github\/workflows\/ci\.yml$/,
   /^\.github\/workflows\/main\.yml$/,
   /^\.github\/scripts\/auto-release\.mjs$/,
+  /^\.github\/scripts\/bash-env\.mjs$/,
   /^\.github\/scripts\/changed-paths\.mjs$/,
   /^\.github\/scripts\/windows-tests\.json$/,
   /^\.github\/scripts\/cover-ui\.sh$/,
@@ -1113,7 +1115,9 @@ export async function runVerifyGpu(required, opts = {}) {
   let allowDesktopDiff = [];
   let minDiffCoverage;
   let coverageDegraded = false;
+  let bash;
   try {
+    bash = resolveBashEnv(stepEnv, { platform: opts.platform });
     allowDesktopDiff = parseGpuDiffAllowList(env.AMDL_GPU_DIFF_ALLOW || '');
     const parsedCov = parseGpuDiffMinCoverage(env.AMDL_GPU_DIFF_MIN_COV, { allowZero: !required });
     minDiffCoverage = parsedCov.value;
@@ -1218,14 +1222,11 @@ export async function runVerifyGpu(required, opts = {}) {
   log(`  ok gpu-motion (8 transitions on ${gpuRenderer}, ${(motion.ms / 1000).toFixed(2)}s)`);
 
   const outDir = mkdtempSync(path.join(os.tmpdir(), 'amdl-gpu-banding-'));
-  const bashCmd = process.platform === 'win32'
-    ? (resolveExecutableInPath('bash', stepEnv, cwd)?.resolvedPath || 'bash')
-    : 'bash';
-  const r = await runCmd('gpu-banding', bashCmd, [
+  const r = await runCmd('gpu-banding', bash.bashPath, [
     'scripts/ui-preview.sh', '--demo', '--data', path.join(outDir, 'data'),
     '--scenes', 'banding', '--frames', '1', '--trigger', '0', '--scale', '2',
     '--renderer', 'auto', '--no-player', '--lint', '--out', outDir,
-  ], { capture: true });
+  ], { capture: true, env: bash.env });
   const bandingCheck = parseGpuBandingResult(r.output, outDir, { requireArtifacts: true });
   if (r.code !== 0 || !bandingCheck.ok) {
     invalidatePriorPass();

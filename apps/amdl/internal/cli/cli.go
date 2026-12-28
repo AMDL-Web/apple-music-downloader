@@ -154,7 +154,7 @@ func Run(ctx context.Context, args []string, io IO) int {
 		fs.BoolVar(&e.yes, "yes", false, "confirm a destructive action without asking")
 	}
 	if cmd.dryRun {
-		dryUsage := "print the request instead of sending it"
+		dryUsage := "print the request without contacting the server"
 		if cmd.noServer {
 			dryUsage = "print what would be done instead of doing it"
 		}

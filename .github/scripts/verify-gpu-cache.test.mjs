@@ -174,8 +174,8 @@ function makeStubRunners({
   onStep = null,
 } = {}) {
   const calls = [];
-  const runCmd = async (label, cmd, args) => {
-    calls.push({ label, cmd, args });
+  const runCmd = async (label, cmd, args, { env } = {}) => {
+    calls.push({ label, cmd, args, env });
     if (onStep) await onStep(label, cmd, args);
     if (label === 'gpu-motion') {
       if (!motionOk) return { label, code: 1, ms: 10, output: 'FAIL TestGPUMotion' };
@@ -448,6 +448,7 @@ test('cache key invalidates on source, untracked, dependency, gate/probe/config,
     ['Makefile', () => writeFileSync(join(root, 'Makefile'), 'verify:\n\t@true\n# touch\n')],
     ['scripts/ui-preview.sh', () => writeFileSync(join(root, 'scripts/ui-preview.sh'), '#!/usr/bin/env bash\necho ok2\n')],
     ['gpu-visual-diff.mjs', () => writeFileSync(join(root, '.github/scripts/gpu-visual-diff.mjs'), '// changed\n')],
+    ['bash-env.mjs', () => writeFileSync(join(root, '.github/scripts/bash-env.mjs'), '// changed\n')],
     ['verify-changed.mjs', () => writeFileSync(join(root, '.github/scripts/verify-changed.mjs'), '// changed\n')],
     ['gpu-visual-gate.mjs', () => writeFileSync(join(root, '.github/scripts/gpu-visual-gate.mjs'), '// changed\n')],
     ['mygo.config.ts', () => writeFileSync(join(root, 'apps/desktop/mygo.config.ts'), 'export default { x: 1 }\n')],
@@ -1250,4 +1251,35 @@ test('resolveExecutableInPath matches Windows PATHEXT extensions and case-insens
   const hit = resolveExecutableInPath('motion-lint', { Path: dir, PATHEXT: '.EXE;.CMD' }, dir, { platform: 'win32' });
   assert.ok(hit);
   assert.equal(hit.resolvedPath, exe);
+});
+
+test('Windows GPU banding uses Git Bash even with WSL first and refuses WSL alone', async (t) => {
+  const { root, binDir, defaultProbes } = createFakeRepo(t);
+  const launchers = [join(binDir, 'Microsoft', 'WindowsApps'), join(binDir, 'Windows', 'System32')];
+  const gitRoot = join(binDir, 'Program Files', 'Git');
+  const usrBin = join(gitRoot, 'usr', 'bin');
+  for (const dir of [...launchers, usrBin]) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'bash.exe'), 'stub');
+  }
+  writeFileSync(join(usrBin, 'cygpath.exe'), 'stub');
+  const wsl = launchers.join(';');
+  const env = {
+    Path: wsl, ProgramFiles: join(binDir, 'Program Files'), 'ProgramFiles(x86)': binDir,
+    GIT_EXEC_PATH: join(gitRoot, 'mingw64', 'libexec', 'git-core'),
+  };
+  const stubs = makeStubRunners();
+  const { opts, logs } = makeVerifyOpts(root, defaultProbes, stubs, { env, platform: 'win32' });
+  assert.equal(await runVerifyGpu(true, opts), 0, logs.join('\n'));
+  const banding = stubs.calls.find(c => c.label === 'gpu-banding');
+  assert.equal(banding.cmd, join(usrBin, 'bash.exe'));
+  assert.equal(banding.env.Path, `${usrBin};${wsl}`);
+  assert.equal(env.Path, wsl);
+
+  rmSync(join(usrBin, 'bash.exe'));
+  stubs.calls.length = 0;
+  assert.equal(await runVerifyGpu(true, opts), 1);
+  assert.match(logs.at(-1), /Git Bash/);
+  assert.equal(stubs.calls.length, 0);
+  assert.deepEqual(readUiGpuVerificationStamps(root), []);
 });

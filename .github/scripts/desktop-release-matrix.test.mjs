@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { resolveBashEnv } from './bash-env.mjs';
 import {
   formatGitHubOutputs,
   isPrereleaseVersion,
@@ -17,56 +18,6 @@ const repoRoot = path.resolve(__dirname, '..', '..');
 
 function readNormalizedUtf8(filePath) {
   return fs.readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n');
-}
-
-function resolveBashEnv(env = process.env) {
-  if (process.platform !== 'win32') {
-    return { bashPath: 'bash', env };
-  }
-  const candidates = [];
-  try {
-    const execPath = execFileSync('git', ['--exec-path'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    if (execPath) {
-      // Git for Windows: <git-root>/mingw64/libexec/git-core -> <git-root>/usr/bin/bash.exe
-      const gitRoot = path.resolve(execPath, '..', '..', '..');
-      candidates.push(path.join(gitRoot, 'usr', 'bin', 'bash.exe'));
-      candidates.push(path.join(gitRoot, 'bin', 'bash.exe'));
-    }
-  } catch {
-    // Fall through to standard Git for Windows locations and PATH.
-  }
-  const programFiles = process.env.ProgramFiles || 'C:\\Program Files';
-  const programFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
-  candidates.push(
-    path.join(programFiles, 'Git', 'usr', 'bin', 'bash.exe'),
-    path.join(programFiles, 'Git', 'bin', 'bash.exe'),
-    path.join(programFilesX86, 'Git', 'usr', 'bin', 'bash.exe'),
-    path.join(programFilesX86, 'Git', 'bin', 'bash.exe'),
-  );
-  for (const dir of (env.PATH || env.Path || '').split(path.delimiter)) {
-    if (!dir) continue;
-    // Skip Windows System32/SysWOW64 bash.exe (WSL launcher, incompatible with Windows temp paths).
-    if (/[/\\]windows[/\\](?:system32|syswow64)[/\\]?$/i.test(dir)) continue;
-    candidates.push(path.join(dir, 'bash.exe'));
-  }
-
-  for (const candidate of candidates) {
-    if (!fs.existsSync(candidate)) continue;
-    const bashDir = path.dirname(candidate);
-    const usrBinDir =
-      path.basename(bashDir).toLowerCase() === 'bin' &&
-      fs.existsSync(path.join(path.dirname(bashDir), 'usr', 'bin', 'find.exe'))
-        ? path.join(path.dirname(bashDir), 'usr', 'bin')
-        : bashDir;
-    const nextEnv = { ...env };
-    const pathKey = Object.keys(nextEnv).find((k) => k.toLowerCase() === 'path') || 'PATH';
-    nextEnv[pathKey] = `${usrBinDir}${path.delimiter}${nextEnv[pathKey] || ''}`;
-    return { bashPath: candidate, env: nextEnv };
-  }
-  return { bashPath: 'bash', env };
 }
 
 test('isPrereleaseVersion distinguishes stable and prerelease/RC tags and rejects invalid strings', () => {
