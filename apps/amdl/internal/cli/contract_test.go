@@ -356,6 +356,39 @@ func TestAsCLIErrorMappingsAndHints(t *testing.T) {
 	}
 }
 
+// A preview must not even send a health check or look up an account.
+// recordingServer deliberately omits account lookups from its request log.
+func TestDryRunDoesNotContactBackend(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"accounts", "set", "JP", "--default"}, "/api/v1/accounts/JP"},
+		{[]string{"apple-library", "sync", "--account", "b@icloud.com"}, `"account":"b@icloud.com"`},
+		{[]string{"wrapper", "logout", "--account-id", "b2"}, `"account_id":"b2"`},
+		{[]string{"jobs", "retry", "job_x", "--server", "embedded"}, "/api/v1/downloads/job_x/retry"},
+		{[]string{"service", "install"}, "4242"},
+		{[]string{"service", "uninstall"}, `"action":"uninstall"`},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("dry run sent %s %s", r.Method, r.URL)
+				_, _ = io.WriteString(w, accountsBody)
+			}))
+			t.Cleanup(srv.Close)
+			writeRuntime(t, srv.URL)
+			calls := fakeManager(t, service.State{Installed: true})
+			r := run(t, nil, "", append(tc.args, "--dry-run")...)
+			if r.code != exitOK || !strings.Contains(r.stdout, tc.want) || len(*calls) != 0 {
+				t.Fatalf("dry run = %+v, manager calls %v", r, *calls)
+			}
+			if tc.args[0] != "service" && !strings.Contains(r.stdout, srv.URL+"/api/v1/") {
+				t.Errorf("preview lost the recorded backend URL: %s", r.stdout)
+			}
+		})
+	}
+}
+
 func TestServerPrecedenceAndContextLifecycle(t *testing.T) {
 	withClosedDefaultURL(t)
 	// Start two distinguishable mock servers.

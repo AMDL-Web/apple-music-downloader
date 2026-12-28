@@ -9,6 +9,15 @@ import (
 	"amdl/internal/capability"
 )
 
+// Previews keep the supplied reference without fetching the account list.
+// Cloud operations always require the exact ID, even on a live request.
+func (e *env) resolveAccounts(op capability.Operation, values map[string]any) error {
+	if e.dry || op.ExactAccount() {
+		return nil
+	}
+	return e.c.ResolveAccounts(e.ctx, values)
+}
+
 // accountsSetCmd is amdl accounts set: the spec's body fields as flags that
 // take on or off, and --default for position 0.
 func accountsSetCmd(fs *flag.FlagSet) func(e *env, args []string) error {
@@ -50,7 +59,7 @@ func accountsSetCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 			return usageErr("nothing to change; give --enabled, --library-sync, --apple-library or --default")
 		}
 		values["account_id"] = args[0]
-		if err := e.c.ResolveAccounts(e.ctx, values); err != nil {
+		if err := e.resolveAccounts(op, values); err != nil {
 			return err
 		}
 		req, err := op.Build(values)
@@ -82,7 +91,7 @@ func wrapperLogoutCmd(fs *flag.FlagSet) func(e *env, args []string) error {
 		if len(args) > 0 || (values["username"] == nil) == (values["account_id"] == nil) {
 			return usageErr("give exactly one of --username and --account-id; %s", usage)
 		}
-		if err := e.c.ResolveAccounts(e.ctx, values); err != nil {
+		if err := e.resolveAccounts(op, values); err != nil {
 			return err
 		}
 		req, err := op.Build(values)

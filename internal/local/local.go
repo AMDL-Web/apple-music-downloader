@@ -355,29 +355,32 @@ func IsLoopbackAddr(addr string) bool {
 
 func runtimePath(d Dirs) string { return filepath.Join(d.ServerDir(), "runtime.json") }
 
-// RuntimeFileURL returns the URL recorded in server/runtime.json without
-// probing its health endpoint, or "" when no valid runtime file exists.
-func RuntimeFileURL(d Dirs) string {
-	raw, err := os.ReadFile(runtimePath(d))
-	if err != nil {
-		return ""
-	}
-	var r Runtime
-	if json.Unmarshal(raw, &r) != nil {
-		return ""
-	}
-	return r.URL
-}
-
-// ReadRuntime returns the runtime file and whether the backend it names
-// answers its health check.
-func ReadRuntime(ctx context.Context, d Dirs) (Runtime, bool) {
+// ReadRuntimeFile reads server/runtime.json without contacting the backend.
+// A record can outlive its process. Use ReadRuntime to check that it answers.
+func ReadRuntimeFile(d Dirs) (Runtime, bool) {
 	raw, err := os.ReadFile(runtimePath(d))
 	if err != nil {
 		return Runtime{}, false
 	}
 	var r Runtime
 	if json.Unmarshal(raw, &r) != nil || r.URL == "" {
+		return Runtime{}, false
+	}
+	return r, true
+}
+
+// RuntimeFileURL returns the recorded URL without probing its health
+// endpoint, or "" when no valid runtime file exists.
+func RuntimeFileURL(d Dirs) string {
+	r, _ := ReadRuntimeFile(d)
+	return r.URL
+}
+
+// ReadRuntime returns the runtime file and whether the backend it names
+// answers its health check.
+func ReadRuntime(ctx context.Context, d Dirs) (Runtime, bool) {
+	r, ok := ReadRuntimeFile(d)
+	if !ok {
 		return Runtime{}, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
