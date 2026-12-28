@@ -275,7 +275,21 @@ func Run(opts Options) error {
 	if runtime.GOOS != "js" && opts.Shots == "" && opts.Preview == "" && !opts.Headless {
 		mygo.App.OnOpenURL(a.handleOpenURL)
 	}
-	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { a.quit() })
+	mygo.App.OnBeforeQuit(func(e *mygo.QuitEvent) {
+		if a.updater != nil {
+			if err := a.updater.CommitPending(); err != nil {
+				a.log.Error("install desktop update before quit", "error", err)
+				if !e.SessionEnding {
+					e.PreventDefault()
+					a.ShowWindow()
+					a.view.GoSettings("updates")
+					a.view.SyncUpdater()
+					return
+				}
+			}
+		}
+		a.quit()
+	})
 	mygo.App.WhenReady(a.ready)
 	return mygo.App.Run()
 }

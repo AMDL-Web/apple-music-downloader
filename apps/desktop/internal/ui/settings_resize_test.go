@@ -574,7 +574,7 @@ func TestSettingsNarrowAndTabletRowLayout(t *testing.T) {
 			Available: &updater.Release{
 				Version: "3.0.0",
 				Parsed:  &updater.ParsedReleaseNotes{Level: updater.LevelBreaking},
-				Install: func(context.Context, func(int64, int64)) error { return nil },
+				Prepare: func(context.Context, func(int64, int64)) (updater.Prepared, error) { return &testPrepared{}, nil },
 			},
 		}
 		a.Store.Config.Values = map[string]any{

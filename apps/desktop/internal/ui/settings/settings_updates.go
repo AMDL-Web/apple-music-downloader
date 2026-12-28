@@ -17,17 +17,6 @@ import (
 	"amdl/internal/format"
 )
 
-func updateChannelLabel(ch updater.Channel) string {
-	switch ch {
-	case updater.ChannelMain:
-		return locales.UpdatesChannelMain()
-	case updater.ChannelRC:
-		return locales.UpdatesChannelRC()
-	default:
-		return locales.UpdatesChannelStable()
-	}
-}
-
 // updatesSettings is Settings → Updates: the app's version, manual check and
 // install controls, and the user's automatic update preferences.
 func (a View) updatesSettings() {
@@ -89,7 +78,7 @@ func (a View) updatesSettings() {
 				uk.availCommit = cur.Available.CommitURL
 				uk.availRelURL = cur.Available.ReleaseURL
 				uk.availEmpty = cur.Available.ParsedNotes().Empty()
-				uk.hasInstall = cur.Available.Install != nil
+				uk.hasInstall = cur.Available.Prepare != nil
 				uk.level = cur.Available.EffectiveLevel()
 				uk.manualOnly = cur.Available.RequiresManualInstall()
 				uk.autoBlocked = cur.AutoInstallBlocked || (a.Settings().AutoDownloadUpdates && cur.CanInstall && uk.manualOnly)
@@ -288,7 +277,13 @@ func (a View) updatePreferences() {
 	}
 	channelHelp := func() string {
 		if channelLocked() {
-			return locales.UpdatesChannelLockedHelp()
+			return locales.UpdatesChannelChecking()
+		}
+		if u != nil && u.ChannelError != "" {
+			return u.ChannelError
+		}
+		if u != nil && u.State == updater.PhaseReadyToRestart {
+			return locales.UpdatesChannelRestartHelp()
 		}
 		switch currentChannel() {
 		case updater.ChannelMain:
@@ -312,25 +307,34 @@ func (a View) updatePreferences() {
 				return
 			}
 			ch := channels[idx]
+			// Keep the current selection until both confirmation and the
+			// target revision check have succeeded.
+			chSig.Set(previous)
 			apply := func() {
-				// An automatic download can start while the warning is open.
-				next := a.Settings()
-				if channelLocked() || channelIndex(next.UpdateChannel) != previous {
+				if channelLocked() || channelIndex(a.Settings().UpdateChannel) != previous {
 					return
 				}
-				next.UpdateChannel = string(ch)
-				a.Form().Draft.UpdateChannel = next.UpdateChannel
-				chSig.Set(idx)
-				a.Actions().ApplySettings(next)
+				save := func() {
+					next := a.Settings()
+					if channelIndex(next.UpdateChannel) != previous {
+						return
+					}
+					next.UpdateChannel = string(ch)
+					a.Actions().ApplySettings(next)
+					a.Form().Draft.UpdateChannel = a.Settings().UpdateChannel
+					a.Sync()
+				}
+				if u == nil {
+					save()
+					return
+				}
+				u.SwitchChannel(ch, save)
 				a.Sync()
 			}
 			if ch == updater.ChannelStable {
 				apply()
 				return
 			}
-			// The segmented control changes its signal before OnChange runs.
-			// Keep the saved channel selected until the user confirms.
-			chSig.Set(previous)
 			warning := locales.UpdatesChannelRCWarning()
 			if ch == updater.ChannelMain {
 				warning = locales.UpdatesChannelMainWarning()
@@ -344,6 +348,16 @@ func (a View) updatePreferences() {
 		})
 	})
 	row.Style(uikit.SettingsLabelOpacity(channelLocked))
+}
+
+func (a View) cancelDownload(u *updater.Updater) {
+	if v := u.Cancel(); v != "" {
+		next := a.Settings()
+		next.SkippedVersion = v
+		a.Form().Draft.SkippedVersion = v
+		a.Actions().ApplySettings(next)
+	}
+	a.Sync()
 }
 
 func (a View) updateStatusCard(u *updater.Updater) {
@@ -417,7 +431,7 @@ func (a View) updateStatusCard(u *updater.Updater) {
 		status := locales.UpdatesUpToDate()
 		glyph := updateGlyphOK
 		if u.WaitingForChannel() {
-			status = locales.UpdatesWaitingForChannel(updateChannelLabel(u.Channel()))
+			status = locales.UpdatesWaitingForChannel(u.Channel().Label())
 			glyph = updateGlyphIdle
 		} else if !u.CheckedAt.IsZero() {
 			if c.Now().Sub(u.CheckedAt) < time.Minute {
@@ -486,7 +500,7 @@ func (a View) updateStatusCard(u *updater.Updater) {
 			badge = func() { setupupgrade.ReleaseLevelPill(updater.LevelImportant).Style(style.NoShrink(true)) }
 		}
 		updateRowTitle(glyph, title, titleLink, badge, status, func() {
-			if u.CanInstall && rel != nil && rel.Install != nil {
+			if u.CanInstall && rel != nil && rel.Prepare != nil {
 				if manualOnly {
 					btn := uikit.Button(uikit.ButtonPrimary, locales.UpdatesReviewAndInstall(), uitheme.IcWarn)
 					if level == updater.LevelBreaking {
@@ -541,8 +555,7 @@ func (a View) updateStatusCard(u *updater.Updater) {
 			return setupupgrade.DownloadStatus(verLabel, u)
 		}, func() {
 			uikit.Button(uikit.ButtonGhost, locales.ActionCancel(), nil).OnClick(func() {
-				u.Cancel()
-				a.Sync()
+				a.cancelDownload(u)
 			})
 		})
 
@@ -562,6 +575,7 @@ func (a View) updateStatusCard(u *updater.Updater) {
 					uikit.Button(uikit.ButtonPlain, locales.ActionReleaseNotes(), nil).OnClick(a.OpenUpdateNotes)
 				}
 			}
+			uikit.Button(uikit.ButtonGhost, locales.UpdatesCancel(), nil).OnClick(func() { a.cancelDownload(u) })
 		})
 
 	case updater.PhaseFailed:
@@ -595,7 +609,7 @@ func (a View) updateStatusCard(u *updater.Updater) {
 		case u.IsDev():
 			status = locales.UpdatesDevUnavailable()
 		case u.WaitingForChannel():
-			status = locales.UpdatesWaitingForChannel(updateChannelLabel(u.Channel()))
+			status = locales.UpdatesWaitingForChannel(u.Channel().Label())
 		case !u.CanInstall:
 			status = locales.UpdatesReadOnlyFolder()
 		default:
