@@ -12049,13 +12049,13 @@ func (msgs Messages) UpdatesChannelChecking() string {
 	return Catalog.Format(msgs.locale, "updatesChannelChecking", nil)
 }
 
-// UpdatesChannelRestartHelp says "Switching keeps this download only if the new channel offers the same build."
+// UpdatesChannelRestartHelp says "Switching keeps the download only if the build matches."
 // in the language the app shows.
 func UpdatesChannelRestartHelp() string {
 	return Catalog.Say("updatesChannelRestartHelp", nil)
 }
 
-// UpdatesChannelRestartHelp says "Switching keeps this download only if the new channel offers the same build."
+// UpdatesChannelRestartHelp says "Switching keeps the download only if the build matches."
 // in the language of msgs.
 func (msgs Messages) UpdatesChannelRestartHelp() string {
 	return Catalog.Format(msgs.locale, "updatesChannelRestartHelp", nil)

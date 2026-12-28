@@ -2535,7 +2535,7 @@
   "updatesChannelMainWarning": "Main updates often and may crash. No automatic downgrade.",
   "updatesSwitchChannel": "Switch channel",
   "updatesChannelChecking": "Checking the target channel…",
-  "updatesChannelRestartHelp": "Switching keeps this download only if the new channel offers the same build.",
+  "updatesChannelRestartHelp": "Switching keeps the download only if the build matches.",
   "updatesChannelOlder": "Can’t switch to an older build ({channel}).",
   "updatesChannelSaveFailed": "Couldn’t save the update channel. Try again.",
   "updatesChannelUnknown": "Couldn’t verify the target revision. Try again later.",
