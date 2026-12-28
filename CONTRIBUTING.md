@@ -89,6 +89,11 @@ the same plan selects shared Go code for native testing.
   separately for PRs and main. A persistent gap in one direction is a reason
   to check package timings before tuning `.github/scripts/race-packages.mjs`;
   job times include setup and package tests can overlap.
+  On main pushes, cached results often free up the second runner. It takes
+  `internal/db` migration tests in exchange for sending `internal/cloudupload`
+  to the first runner, which keeps the remaining DB tests.
+  To replay this split locally on Linux, run `make race RACE_SHARD=1/3 GO_TEST='bash .github/scripts/race-main.sh'`
+  and repeat with `2/3` and `3/3`. PRs keep the whole-package plan.
 - **CI benchmark** (manual) compares `plain`, `cover`, `upgrade` or `console`
   at one commit. Compare start-to-first-completion, not just test time. Check
   matched keys for misses; the repeat uses the same VM, not another cache
