@@ -72,11 +72,12 @@ test('multi-way split spreads the longest packages without pinning shard numbers
   const otherPkgs = SAMPLE_PKGS.filter((pkg) => pkg !== 'amdl/internal/api');
   const other2 = selectShard(otherPkgs, '1/2');
   assert.notEqual(other2.includes('amdl/internal/db'), other2.includes('amdl/internal/jobs'));
-  // 3-way split places the three heaviest non-api packages on three distinct shards.
+  // 3-way split places the three heaviest non-api packages first on three distinct shards.
   const other3 = partition(otherPkgs, 3);
-  const owners = ['amdl/internal/db', 'amdl/internal/jobs', 'amdl/apps/desktop/internal/store']
-    .map((pkg) => other3.findIndex((shard) => shard.includes(pkg)));
-  assert.equal(new Set(owners).size, 3, `expected top 3 non-api packages on 3 distinct shards, got ${owners}`);
+  const owners = ['amdl/internal/db', 'amdl/internal/jobs', 'amdl/internal/server']
+    .map((pkg) => other3.findIndex((shard) => shard[0] === pkg));
+  assert.equal(new Set(owners).size, 3, `expected top 3 non-api packages first on 3 distinct shards, got ${owners}`);
+  assert.ok(owners.every((idx) => idx >= 0), `expected top 3 non-api packages at index 0 of their shards, got ${owners}`);
 });
 
 test('partition is deterministic regardless of input order and deduplicates blanks', () => {

@@ -391,6 +391,7 @@ jobs:
     secrets:
       MACOS_RUNNER_PROBE_TOKEN: ${{ secrets.MACOS_RUNNER_PROBE_TOKEN }}
     permissions:
+      actions: read
       contents: read
       id-token: write
       statuses: write

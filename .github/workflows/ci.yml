@@ -79,6 +79,7 @@ jobs:
       heavy_runner: ${{ steps.runner.outputs.heavy_runner }}
       use_gcp: ${{ steps.runner.outputs.use_gcp }}
       use_blacksmith: ${{ steps.runner.outputs.use_blacksmith }}
+      gcp_wake_triggered: ${{ steps.gcp-wake.outputs.triggered == 'true' }}
       windows_runner: ${{ steps.z16.outputs.windows_runner }}
       use_z16_windows: ${{ steps.z16.outputs.use_z16_windows }}
       use_z16_gpu: ${{ steps.z16.outputs.use_z16_gpu }}
@@ -197,6 +198,7 @@ jobs:
           access_token_scopes: https://www.googleapis.com/auth/compute
 
       - name: Wake GCP C4D runner asynchronously
+        id: gcp-wake
         if: steps.gcp-auth.outcome == 'success' && steps.gcp-auth.outputs.access_token != ''
         continue-on-error: true
         env:
@@ -211,7 +213,59 @@ jobs:
             -H "Content-Length: 0" \
             "https://compute.googleapis.com/compute/v1/projects/${GCP_PROJECT}/zones/${GCP_ZONE}/instances/${GCP_INSTANCE}/start" \
             >/dev/null
-          echo "Triggered async start for GCP runner ${GCP_INSTANCE} (${GCP_ZONE}); this run proceeds immediately on fallback."
+          echo "triggered=true" >> "$GITHUB_OUTPUT"
+          echo "Triggered start for GCP runner ${GCP_INSTANCE} (${GCP_ZONE}); heavy jobs will wait briefly for it while ordinary jobs start immediately."
+
+  # Runs in parallel with all ordinary CI jobs ONLY when `changes` just woke a
+  # sleeping GCP C4D VM. Real VM boot + runner registration takes ~25s, whereas
+  # falling back immediately to ubuntu-latest costs +2-3 minutes on Tests and
+  # Race UI. Falls back cleanly to Tier 2/3 after 60s so a PR can never hang.
+  wake-gcp:
+    name: Wait for GCP C4D runner
+    needs: changes
+    if: needs.changes.outputs.go == 'true' && needs.changes.outputs.gcp_wake_triggered == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      heavy_runner: ${{ steps.wait.outputs.heavy_runner }}
+      use_gcp: ${{ steps.wait.outputs.use_gcp }}
+    steps:
+      - name: Wait up to 60s for GCP C4D slots to come online
+        id: wait
+        env:
+          RUNNER_PROBE_TOKEN: ${{ secrets.MACOS_RUNNER_PROBE_TOKEN }}
+          FALLBACK_RUNNER: ${{ needs.changes.outputs.heavy_runner }}
+        run: |
+          set -eu
+          use_gcp=false
+          heavy_runner="$FALLBACK_RUNNER"
+          if [ -n "$RUNNER_PROBE_TOKEN" ]; then
+            for attempt in $(seq 1 20); do
+              body=$(curl -fsS --connect-timeout 3 --max-time 8 \
+                -H "Accept: application/vnd.github+json" \
+                -H "Authorization: Bearer $RUNNER_PROBE_TOKEN" \
+                -H "X-GitHub-Api-Version: 2022-11-28" \
+                "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runners?per_page=100" 2>/dev/null || true)
+              online=0
+              if [ -n "$body" ]; then
+                online=$(printf '%s' "$body" | jq '[.runners[]? | select((.status // "" | ascii_downcase) == "online") | select((.labels | map(.name | ascii_downcase)) as $l | ($l | index("self-hosted")) and ($l | index("linux")) and ($l | index("x64")) and ($l | index("gcp-c4d")))] | length' 2>/dev/null || echo 0)
+              fi
+              if [ "$online" -ge 2 ] || { [ "$attempt" -ge 15 ] && [ "$online" -ge 1 ]; }; then
+                echo "GCP C4D online ($online slot(s)) after attempt $attempt; routing heavy jobs to GCP C4D."
+                use_gcp=true
+                heavy_runner='["self-hosted","Linux","X64","gcp-c4d"]'
+                break
+              fi
+              [ "$attempt" -lt 20 ] && sleep 3
+            done
+          fi
+          if [ "$use_gcp" != "true" ]; then
+            echo "GCP C4D did not come online within 60s; falling back to $heavy_runner."
+          fi
+          {
+            echo "use_gcp=$use_gcp"
+            echo "heavy_runner=$heavy_runner"
+          } >> "$GITHUB_OUTPUT"
 
   # On official non-fork PRs touching UI/rendering paths, automatically run the
   # hardware GPU verification suite on the self-hosted Z16 Windows GPU runner
@@ -324,31 +378,25 @@ jobs:
           AUTO_RELEASE_ACTORS: ${{ vars.AUTO_RELEASE_ACTORS }}
         run: node .github/scripts/gpu-visual-gate.mjs --verify-pr
 
-  # Dispatch the heaviest test/race matrix first so critical-path jobs claim
-  # runners ahead of lighter checks whenever concurrency is busy.
+  # Heavy test/race jobs (`Tests` and `Race detector (desktop UI)`) route to
+  # GCP C4D → Blacksmith PR-only → ubuntu-latest, waiting briefly on `wake-gcp`
+  # only when a sleeping GCP VM was just started.
   #
-  # On pull requests, `Tests` runs plain `make test` (avoiding the ~90s
-  # `-coverpkg=./...` compile overhead and 1.8 GiB cover cache; main/release
-  # pushes still run `make cover` for full cross-package coverage summaries).
-  # Desktop UI race tests run dynamically 4-way balanced on a single heavy
-  # runner (GCP C4D → Blacksmith PR-only → ubuntu-latest), and all non-UI race
-  # packages (including internal/api) balance across three ubuntu-latest shards.
-  test:
+  # On pull requests, `Tests` runs `make test-ci` (single-compile 4-way UI
+  # sharding via cover-ui.sh, avoiding 4x UI test-binary linking and the ~90s
+  # `-coverpkg=./...` overhead; main/release pushes still run `make cover`).
+  test-heavy:
     name: ${{ matrix.name }}
-    needs: changes
-    if: needs.changes.outputs.go == 'true'
-    runs-on: ${{ fromJSON(matrix.heavy && needs.changes.outputs.heavy_runner || '["ubuntu-latest"]') }}
+    needs: [changes, wake-gcp]
+    if: always() && needs.changes.result == 'success' && needs.changes.outputs.go == 'true' && (needs.wake-gcp.result == 'success' || needs.wake-gcp.result == 'skipped')
+    runs-on: ${{ fromJSON(needs.wake-gcp.outputs.heavy_runner || needs.changes.outputs.heavy_runner) }}
     timeout-minutes: 25
     strategy:
-      # Keep the other jobs running so one run shows every failure.
       fail-fast: false
       matrix:
         include:
-          - { name: Tests, target: tests, race_shard: '', heavy: true }
-          - { name: 'Race detector (desktop UI)', target: race-ui, race_shard: 'ui', heavy: true }
-          - { name: 'Race detector (other 1/3)', target: race, race_shard: '1/3', heavy: false }
-          - { name: 'Race detector (other 2/3)', target: race, race_shard: '2/3', heavy: false }
-          - { name: 'Race detector (other 3/3)', target: race, race_shard: '3/3', heavy: false }
+          - { name: Tests, target: tests, race_shard: '' }
+          - { name: 'Race detector (desktop UI)', target: race-ui, race_shard: 'ui' }
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -357,7 +405,7 @@ jobs:
           persist-credentials: false
 
       - name: Prepare preinstalled toolchain on GCP C4D runner
-        if: ${{ matrix.heavy && needs.changes.outputs.use_gcp == 'true' }}
+        if: ${{ (needs.wake-gcp.outputs.use_gcp || needs.changes.outputs.use_gcp) == 'true' }}
         run: |
           set -eu
           go version
@@ -367,14 +415,14 @@ jobs:
           go mod download
 
       - name: Install test-only ffmpeg oracle
-        if: ${{ !(matrix.heavy && needs.changes.outputs.use_gcp == 'true') && (matrix.target == 'tests' || matrix.target == 'race') }}
+        if: ${{ (needs.wake-gcp.outputs.use_gcp || needs.changes.outputs.use_gcp) != 'true' && matrix.target == 'tests' }}
         uses: ./.github/actions/ffmpeg
         with:
           phase: start
 
       # Overlap CJK font install with Go cache restore on race-ui (no ffmpeg dpkg contention).
       - name: Install CJK font in the background
-        if: ${{ !(matrix.heavy && needs.changes.outputs.use_gcp == 'true') && matrix.target == 'race-ui' }}
+        if: ${{ (needs.wake-gcp.outputs.use_gcp || needs.changes.outputs.use_gcp) != 'true' && matrix.target == 'race-ui' }}
         run: |
           rm -f "$RUNNER_TEMP/cjk-font.rc" "$RUNNER_TEMP/cjk-font.log" "$RUNNER_TEMP/cjk-font.sh"
           if [ -n "$(fc-list :lang=ja)" ]; then
@@ -394,15 +442,17 @@ jobs:
           nohup setsid bash "$RUNNER_TEMP/cjk-font.sh" </dev/null > "$RUNNER_TEMP/cjk-font.log" 2>&1 &
 
       - name: Set up Go
-        if: ${{ !(matrix.heavy && needs.changes.outputs.use_gcp == 'true') }}
+        if: ${{ (needs.wake-gcp.outputs.use_gcp || needs.changes.outputs.use_gcp) != 'true' }}
         uses: ./.github/actions/go
         with:
-          name: ${{ matrix.target == 'tests' && (github.event_name == 'pull_request' && 'plain' || 'cover') || matrix.target }}
-          scope: ${{ matrix.target == 'tests' && (github.event_name == 'pull_request' && 'native' || 'cover') || matrix.target }}
-          save: ${{ (matrix.target == 'tests' || matrix.target == 'race-ui' || matrix.race_shard == '1/3') && 'auto' || 'false' }}
+          # Keep `raceui` distinct from `race` so PR readers for `race` can
+          # never prefix-match the UI-only race cache.
+          name: ${{ matrix.target == 'tests' && (github.event_name == 'pull_request' && 'plain' || 'cover') || 'raceui' }}
+          scope: ${{ matrix.target == 'tests' && (github.event_name == 'pull_request' && 'native' || 'cover') || 'raceui' }}
+          save: auto
 
       - name: Set up Node.js
-        if: ${{ !(matrix.heavy && needs.changes.outputs.use_gcp == 'true') }}
+        if: ${{ (needs.wake-gcp.outputs.use_gcp || needs.changes.outputs.use_gcp) != 'true' }}
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '26'
@@ -411,14 +461,14 @@ jobs:
       # synthesizes real codec fixtures and cross-checks pure-Go .m4a outputs
       # against ffmpeg as an external golden oracle (skipping when absent).
       - name: Wait for test-only ffmpeg oracle
-        if: ${{ !(matrix.heavy && needs.changes.outputs.use_gcp == 'true') && (matrix.target == 'tests' || matrix.target == 'race') }}
+        if: ${{ (needs.wake-gcp.outputs.use_gcp || needs.changes.outputs.use_gcp) != 'true' && matrix.target == 'tests' }}
         uses: ./.github/actions/ffmpeg
         with:
           phase: wait
-          save: ${{ (matrix.target == 'tests' || matrix.race_shard == '1/3') && 'auto' || 'false' }}
+          save: auto
 
       - name: Wait for CJK font for desktop UI text-layout tests
-        if: ${{ !(matrix.heavy && needs.changes.outputs.use_gcp == 'true') && matrix.target == 'race-ui' }}
+        if: ${{ (needs.wake-gcp.outputs.use_gcp || needs.changes.outputs.use_gcp) != 'true' && matrix.target == 'race-ui' }}
         run: |
           for _ in $(seq 180); do
             [ -f "$RUNNER_TEMP/cjk-font.rc" ] && break
@@ -431,7 +481,7 @@ jobs:
           fi
 
       - name: Install CJK font for desktop UI text-layout tests
-        if: ${{ !(matrix.heavy && needs.changes.outputs.use_gcp == 'true') && matrix.target == 'tests' }}
+        if: ${{ (needs.wake-gcp.outputs.use_gcp || needs.changes.outputs.use_gcp) != 'true' && matrix.target == 'tests' }}
         run: test -n "$(fc-list :lang=ja)" || sudo DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Lock::Timeout=60 install -yq --no-install-recommends fonts-noto-cjk || (sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Lock::Timeout=60 install -yq --no-install-recommends fonts-noto-cjk)
 
       # Sample the existing UI scenes once in the Tests binary. Only a broken
@@ -451,7 +501,7 @@ jobs:
           set -eu
           if [ "$MATRIX_TARGET" = "tests" ]; then
             if [ "$EVENT_NAME" = "pull_request" ]; then
-              make test GO_TEST_FLAGS="-count=1"
+              make test-ci
             else
               make cover GO_TEST_RERUN="$GO_TEST_RERUN"
             fi
@@ -502,6 +552,59 @@ jobs:
           path: ${{ env.AMDL_GEOMETRY_AUDIT_OUT }}
           if-no-files-found: error
           retention-days: 7
+
+  # All non-UI race packages (including internal/api) balance across three
+  # ubuntu-latest shards and start immediately after `changes` (never waiting on
+  # GCP wake). Each shard keeps its own scoped daily build cache on main (~230 MiB).
+  test:
+    name: ${{ matrix.name }}
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: 'Race detector (other 1/3)', race_shard: '1/3', cache_scope: 'race-1' }
+          - { name: 'Race detector (other 2/3)', race_shard: '2/3', cache_scope: 'race-2' }
+          - { name: 'Race detector (other 3/3)', race_shard: '3/3', cache_scope: 'race-3' }
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install test-only ffmpeg oracle
+        uses: ./.github/actions/ffmpeg
+        with:
+          phase: start
+
+      - name: Set up Go
+        uses: ./.github/actions/go
+        with:
+          name: race
+          scope: ${{ matrix.cache_scope }}
+          save: auto
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '26'
+
+      - name: Wait for test-only ffmpeg oracle
+        uses: ./.github/actions/ffmpeg
+        with:
+          phase: wait
+          save: ${{ matrix.race_shard == '1/3' && 'auto' || 'false' }}
+
+      - name: Test
+        env:
+          RACE_SHARD: ${{ matrix.race_shard }}
+          GO_TEST_RERUN: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '1' || '0' }}
+          AMDL_SKIP_GPU_TESTS: '1'
+        run: make race RACE_SHARD="$RACE_SHARD" GO_TEST_RERUN="$GO_TEST_RERUN"
 
   # Split make ci-checks across four independent runners on full builds:
   # `unit` (fmt, native build, native/mygo vet, i18n), `cross` (windows/darwin/wasm
@@ -773,10 +876,13 @@ jobs:
   # as passing to branch protection.
   build-and-test:
     name: Build and test
-    needs: [changes, gpu-gate, unit, cross, lint, scripts, test, light, console-e2e, dist, upgrade, docker, windows-os]
+    needs: [changes, gpu-gate, unit, cross, lint, scripts, test-heavy, test, light, console-e2e, dist, upgrade, docker, windows-os]
     if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       passed_sha: ${{ steps.gate.outputs.passed_sha }}
       full_passed: ${{ steps.gate.outputs.full_passed }}
@@ -802,6 +908,18 @@ jobs:
           fi
           echo "passed_sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           echo "full_passed=$full_passed" >> "$GITHUB_OUTPUT"
+
+      - name: Warn on race shard timing imbalance
+        if: needs.changes.outputs.go == 'true' && needs.test.result == 'success'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -eu
+          gh api --paginate "repos/${REPO}/actions/runs/${RUN_ID}/jobs?per_page=100" \
+            | node .github/scripts/ci-gate.mjs --check-race-balance
 
   # Normal releases use the same cross-build as CI and publish its verified files.
   dist:
