@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 	"testing/synctest"
@@ -184,6 +185,110 @@ func TestOmniboxSubmitPrefillsJobFromLookupMetadata(t *testing.T) {
 		j := s.Job("job-555")
 		if j.ArtworkURL != artURL || j.Title != "Blue Hour" || j.ArtistName != "Wave" || j.ArtworkBgColor != "123456" {
 			t.Fatalf("omnibox submitted job = %+v, want prefilled lookup metadata", j)
+		}
+	})
+}
+
+func TestAddAppleItemAndAddApplePrefillUnresolvedJobs(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+		albURL := "https://music.apple.com/jp/album/meisekiha/1783644603"
+		albArt := "https://cdn.test/lib-alb/{w}x{h}bb.jpg"
+		libPlURL := "https://music.apple.com/jp/playlist/p.my-mix"
+		libPlArt := "https://blobstore.apple.com/private/cover?X-Amz-Signature=sig1"
+		songURL := "https://music.apple.com/jp/song/haruhikage/9001"
+		songArt := "https://cdn.test/lib-song/{w}x{h}bb.jpg"
+
+		s, th := liveInProc(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != "/api/v1/downloads" {
+				http.NotFound(w, r)
+				return
+			}
+			var req struct {
+				URLs []string `json:"urls"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if len(req.URLs) == 0 {
+				http.Error(w, "empty", http.StatusBadRequest)
+				return
+			}
+			switch req.URLs[0] {
+			case albURL:
+				testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{
+					Accepted: 1,
+					Results: []domain.SubmitResult{{
+						URL:    albURL,
+						Status: domain.SubmitAccepted,
+						Job: &domain.Job{
+							ID: "job-lib-alb", Type: "album", Status: domain.JobQueued,
+							ResourceKind: domain.ResourceAlbum, ResourceID: "1783644603",
+							Input: albURL, CreatedAt: now,
+						},
+					}},
+				})
+			case libPlURL:
+				testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{
+					Accepted: 1,
+					Results: []domain.SubmitResult{{
+						URL:    libPlURL,
+						Status: domain.SubmitAccepted,
+						Job: &domain.Job{
+							ID: "job-lib-pl", Type: "playlist", Status: domain.JobQueued,
+							ResourceKind: domain.ResourcePlaylist, ResourceID: "p.my-mix",
+							Input: libPlURL, CreatedAt: now,
+						},
+					}},
+				})
+			case songURL:
+				testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{
+					Accepted: 1,
+					Results: []domain.SubmitResult{{
+						URL:    songURL,
+						Status: domain.SubmitAccepted,
+						Job: &domain.Job{
+							ID: "job-lib-song", Type: "album", Status: domain.JobQueued,
+							ResourceKind: domain.ResourceAlbum, ResourceID: "alb-9001",
+							Input: "https://music.apple.com/jp/album/alb-9001", CreatedAt: now,
+						},
+					}},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		s.SetClock(func() time.Time { return now })
+
+		// 1. Library tile bottom-right button -> AddAppleItem (catalog album).
+		s.AddAppleItem("albums", domain.AppleLibraryItem{
+			ID: "l.abc", CatalogID: "1783644603", URL: albURL,
+			Name: "迷跡波", ArtistName: "MyGO!!!!!", ArtworkURL: albArt,
+		})
+		th.Until(func() bool { return s.Job("job-lib-alb") != nil })
+		if j := s.Job("job-lib-alb"); j.ArtworkURL != albArt || j.Title != "迷跡波" || j.ArtistName != "MyGO!!!!!" {
+			t.Fatalf("library album job = %+v, want prefilled library metadata", j)
+		}
+
+		// 2. Library-only playlist (p.*) -> AddAppleItem.
+		s.AddAppleItem("playlists", domain.AppleLibraryItem{
+			ID: "p.my-mix", URL: libPlURL, Name: "Night Mix", ArtworkURL: libPlArt,
+		})
+		th.Until(func() bool { return s.Job("job-lib-pl") != nil })
+		if j := s.Job("job-lib-pl"); j.ArtworkURL != libPlArt || j.Title != "Night Mix" {
+			t.Fatalf("library playlist job = %+v, want prefilled playlist metadata", j)
+		}
+
+		// 3. Library song row -> AddApple (fallback lookup in Library.Apple.Items)
+		// must use AlbumName rather than song title and bind via response job ID.
+		s.Library.AppleKind = "songs"
+		s.Library.Apple.Items = []domain.AppleLibraryItem{{
+			ID: "i.9001", CatalogID: "9001", URL: songURL,
+			Name: "春日影", AlbumName: "迷跡波", ArtistName: "MyGO!!!!!", ArtworkURL: songArt,
+		}}
+		s.AddApple(songURL, "春日影")
+		th.Until(func() bool { return s.Job("job-lib-song") != nil })
+		if j := s.Job("job-lib-song"); j.ArtworkURL != songArt || j.Title != "迷跡波" {
+			t.Fatalf("library song job = (title=%q art=%q), want (迷跡波, %q)", j.Title, j.ArtworkURL, songArt)
 		}
 	})
 }

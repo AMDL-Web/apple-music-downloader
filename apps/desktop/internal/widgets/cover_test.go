@@ -985,3 +985,72 @@ func TestPlacedCoverKeepsMovingWithinOnePixel(t *testing.T) {
 		t.Fatalf("texture stopped before reaching its slot: blue next to each red stripe = %d, %d, %d", a, b, c)
 	}
 }
+
+// Regression test: when a cover starts displaying a Preview fallback image
+// while its target HoldArt bucket is still decoding, switching to a different
+// ArtTemplate URL for the same EntityKey (e.g. a Library cover URL resolving
+// to a Catalog cover URL) must keep the previous fallback visible with zero
+// placeholder flash until the replacement finishes decoding.
+func TestCoverCarriesPreviewFallbackAcrossSameEntityURLChange(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	redPreview := solidBitmap(color.RGBA{240, 20, 20, 255})
+	greenFinal := solidBitmap(color.RGBA{20, 230, 40, 255})
+
+	libURL := "https://art.test/library/{w}x{h}bb.jpg"
+	catURL := "https://art.test/catalog/{w}x{h}bb.jpg"
+	curURL := ui.NewSignal(libURL)
+	sigs := map[string]*ui.Signal[ui.ImageSource]{
+		libURL: ui.NewSignal[ui.ImageSource](nil),
+		catURL: ui.NewSignal[ui.ImageSource](nil),
+	}
+
+	tt := ui.NewTester(func() {
+		ShowCover(func() Cover {
+			u := curURL.Get()
+			var fallback ui.ImageSource
+			if u == libURL {
+				fallback = redPreview
+			}
+			return Cover{
+				Image:       fallback,
+				ArtTemplate: u,
+				ArtPx:       80,
+				EntityKey:   "job:lib-1",
+				HoldArt: func(tmpl string, _ int) (*ui.Signal[ui.ImageSource], func()) {
+					return sigs[tmpl], func() {}
+				},
+				ArtKey: func(tmpl string, px int) (string, int) {
+					return tmpl, px
+				},
+				Placeholder: style.RGB(0, 0, 255),
+				Size:        40,
+				Color:       1,
+			}
+		})
+	}, 40, 40)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.Frame()
+
+	// Frame 1: red preview fallback renders immediately (no blue placeholder).
+	if px := testkit.RenderImage(t, tt).RGBAAt(20, 20); px.R < 220 || px.B > 20 {
+		t.Fatalf("initial frame pixel = %v, want red preview", px)
+	}
+
+	// Backend resolves to a different catalog URL while libURL 128px is still nil
+	// and catURL has no cached Preview yet: must keep red preview (zero blue flash).
+	curURL.Set(catURL)
+	tt.Frame()
+	if px := testkit.RenderImage(t, tt).RGBAAt(20, 20); px.R < 220 || px.B > 20 {
+		t.Fatalf("after same-entity URL switch pixel = %v, want carried red preview (not blue placeholder)", px)
+	}
+
+	// Once catURL finishes decoding, it crossfades smoothly to green without blue dip.
+	sigs[catURL].Set(greenFinal)
+	tt.Advance(coverReveal + 40*time.Millisecond)
+	if px := testkit.RenderImage(t, tt).RGBAAt(20, 20); px.G < 210 || px.B > 60 || px.R > 40 {
+		t.Fatalf("after catURL decode pixel = %v, want green catalog artwork", px)
+	}
+}

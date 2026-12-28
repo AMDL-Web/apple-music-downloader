@@ -7,6 +7,7 @@ import (
 	"image/jpeg"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -747,5 +748,146 @@ func TestSidebarDownloadCardShowsCachedArtworkOnFirstFrame(t *testing.T) {
 	}
 	if secondPx.G < 160 || secondPx.B > 90 {
 		t.Fatalf("batchCard second cover first-frame pixel = %v, want green artwork", secondPx)
+	}
+}
+
+// Regression test: clicking the bottom-right download button on an Apple
+// Library cover tile goes through AddAppleItem (not SubmitHit); the sidebar
+// download progress card must still render the tile's already-cached artwork
+// on its very first frame even when the backend returns an unresolved job and
+// the card's 128px bucket is still blocked.
+func TestSidebarDownloadCardShowsLibraryTileArtworkOnFirstFrame(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	redArt := "https://cdn.test/lib-tile-red/{w}x{h}bb.jpg"
+	albURL := "https://music.apple.com/jp/album/red-lib/1783644603"
+	redJPEG := solidJPEGBytes(t, color.RGBA{235, 30, 30, 255}, 512)
+	now := time.Now()
+	started := now
+
+	blockSmall := make(chan struct{})
+	defer close(blockSmall)
+
+	th := testkit.NewThread(t)
+	artRT := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "128x128") {
+			select {
+			case <-blockSmall:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(bytes.NewReader(redJPEG)),
+			Header:     http.Header{"Content-Type": []string{"image/jpeg"}},
+		}, nil
+	})
+	apiRT := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/events") {
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		}
+		rec := httptest.NewRecorder()
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/downloads":
+			testkit.Reply(rec, http.StatusOK, client.DownloadList{})
+		case "GET /api/v1/downloads/job-lib-red":
+			testkit.Reply(rec, http.StatusOK, client.DownloadDetail{
+				Job: domain.Job{
+					ID: "job-lib-red", Type: "album", Status: domain.JobRunning,
+					ResourceKind: domain.ResourceAlbum, ResourceID: "1783644603",
+					Input: albURL, CreatedAt: now, StartedAt: &started,
+				},
+			})
+		case "POST /api/v1/downloads":
+			testkit.Reply(rec, http.StatusAccepted, domain.BatchSubmitResponse{
+				Accepted: 1,
+				Results: []domain.SubmitResult{{
+					URL:    albURL,
+					Status: domain.SubmitAccepted,
+					Job: &domain.Job{
+						ID: "job-lib-red", Type: "album", Status: domain.JobRunning,
+						ResourceKind: domain.ResourceAlbum, ResourceID: "1783644603",
+						Input: albURL, CreatedAt: now, StartedAt: &started,
+					},
+				}},
+			})
+		default:
+			http.NotFound(rec, r)
+		}
+		res := rec.Result()
+		res.Request = r
+		return res, nil
+	})
+
+	a, _ := newTestApp(remoteSettings())
+	a.Store = store.New(th.Post, nil)
+	a.Art = artwork.NewWith(th.Post, artRT)
+	a.Store.Connect(testkit.Client(t, "http://lib-first-frame.test", apiRT))
+	t.Cleanup(a.Store.Close)
+	a.Store.ApplySnapshot(client.DownloadList{})
+	a.Store.Conn.Phase = client.Live
+	a.Store.Loaded = true
+	a.Store.Server.Accounts = []client.Account{{ID: "jp", Region: "jp", Default: true, Enabled: true, AppleLibrary: true, State: client.AccountActive}}
+	a.Store.Library.AppleKind = "albums"
+	a.Store.Library.AppleAccount = "jp"
+	a.Store.Library.AppleSync = &client.AppleLibraryStatus{
+		Accounts: []client.AppleLibraryAccountStatus{{
+			AccountID: "jp", Region: "jp", Enabled: true,
+			Counts: map[string]int{"albums": 1},
+		}},
+	}
+	a.Store.Library.Apple = client.AppleLibraryPage{
+		Kind: "albums", Total: 1,
+		Items: []domain.AppleLibraryItem{{
+			ID: "l.red1", CatalogID: "1783644603", URL: albURL,
+			Name: "Red Library Album", ArtistName: "Band", ArtworkURL: redArt,
+			TrackCount: 10,
+		}},
+	}
+	a.Screen = ScreenLibrary
+	a.Theme = "dark"
+	a.SyncStore()
+
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.SetScale(1)
+	tt.SetDark(true)
+	// Let the Library tile decode its cover at tile bucket (>128px), while 128px stays blocked.
+	th.Until(func() bool {
+		tt.Frame()
+		return a.Art.Preview(redArt) != nil
+	})
+	if a.Art.Peek(redArt, 80) != nil {
+		t.Fatal("expected 128px bucket to remain uncached before clicking download")
+	}
+
+	// Hover the tile so the bottom-right download button becomes visible, then click it.
+	tileRect, ok := tt.Find("Red Library Album")
+	if !ok {
+		t.Fatalf("library tile not rendered: %q", tt.Texts())
+	}
+	tt.MoveTo(ui.Point{X: tileRect.X + tileRect.W/2, Y: tileRect.Y + tileRect.H/2})
+	tt.Advance(150 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Click(locales.TileDownloadItem("Red Library Album")); err != nil {
+		t.Fatalf("click library tile download button: %v", err)
+	}
+	th.Until(func() bool { return a.Store.Job("job-lib-red") != nil })
+	a.SyncStore()
+	tt.Advance(sidebarSlide)
+	tt.Frame()
+
+	card, ok := tt.Find(locales.SidebarDownloadingNow())
+	if !ok {
+		t.Fatalf("nowCard did not render after clicking library tile download: %q", tt.Texts())
+	}
+	img := testkit.RenderImage(t, tt)
+	cx, cy := int(card.X+8+20), int(card.Y+8+20)
+	px := img.RGBAAt(cx, cy)
+	if px.R < 180 || px.G > 80 || px.B > 80 {
+		t.Fatalf("library tile download nowCard first-frame pixel at (%d,%d) = %v, want red artwork (not placeholder)", cx, cy, px)
 	}
 }
