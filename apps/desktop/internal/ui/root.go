@@ -638,53 +638,205 @@ func (a *App) titleBar(sideWidth func() float32, page func() bool, tc *titleClea
 
 // toast shows the store's latest notice for a few seconds.
 func (a *App) toast() {
+	const noticeTTL = 4 * time.Second
 	c := ui.Current()
 	tick := ui.NewSignal(uint64(0))
-	var cancel func()
-	ui.OnCleanup(func() {
-		if cancel != nil {
-			cancel()
-		}
-	})
-	ui.Effect(func() {
-		_ = a.sig.revNotice.Get()
-		_ = a.sig.dropping.Get()
-		_ = a.sig.dropSinceNano.Get()
-		_ = tick.Get()
+
+	type noticeKey struct {
+		at      time.Time
+		text    string
+		isErr   bool
+		kind    store.NoticeKind
+		errKind store.ErrorKind
+		hasFmt  bool
+	}
+	type announcedKey struct {
+		text     string
+		at       time.Time
+		dropping bool
+	}
+
+	var (
+		cancel        func()
+		activeNotice  noticeKey
+		noticeRem     time.Duration
+		noticeSince   time.Time
+		noticeExpired bool
+		hovered       bool
+		focused       bool
+		paused        bool
+		lastLoc       string
+		lastAnnounced announcedKey
+	)
+
+	cancelTimer := func() {
 		if cancel != nil {
 			cancel()
 			cancel = nil
 		}
-		var nextWait time.Duration
-		if a.dropping != "" && !a.dropSince.IsZero() {
-			if age := c.Now().Sub(a.dropSince); age < statusDelay {
-				nextWait = statusDelay - age
-			}
-		}
-		n := a.Store.Notice
-		if n.Text != "" {
-			if age := c.Now().Sub(n.At); age < 4*time.Second {
-				rem := 4*time.Second - age
-				if nextWait == 0 || rem < nextWait {
-					nextWait = rem
-				}
-			}
-		}
-		if nextWait > 0 {
-			cancel = c.After(nextWait, func() { tick.Set(tick.Peek() + 1) })
-		}
-	})
+	}
+	ui.OnCleanup(cancelTimer)
+
 	currentLocale := func() string {
 		if loc := c.Locale(); loc != "" {
 			return loc
 		}
 		return locales.Current()
 	}
+	currentNotice := func() store.Notice {
+		if a.Store == nil {
+			return store.Notice{}
+		}
+		return a.Store.Notice
+	}
+	noticeKeyOf := func(n store.Notice) noticeKey {
+		if n.Text == "" && n.Format == nil {
+			return noticeKey{}
+		}
+		return noticeKey{
+			at:      n.At,
+			text:    n.Text,
+			isErr:   n.Error,
+			kind:    n.Kind,
+			errKind: n.ErrKind,
+			hasFmt:  n.Format != nil,
+		}
+	}
+	noticeText := func(n store.Notice, loc string) string {
+		if n.Format != nil {
+			return n.Format()
+		}
+		if n.Text == "" {
+			return ""
+		}
+		if (n.Locale != "" && n.Locale != loc) || (a.lastToastLocale != "" && a.lastToastLocale != loc) {
+			return ""
+		}
+		return n.Text
+	}
+	syncNoticeState := func(now time.Time, n store.Notice, loc string) time.Duration {
+		nk := noticeKeyOf(n)
+		if nk == (noticeKey{}) || noticeText(n, loc) == "" {
+			activeNotice = noticeKey{}
+			noticeRem = 0
+			noticeSince = time.Time{}
+			noticeExpired = false
+			return 0
+		}
+		if nk != activeNotice {
+			activeNotice = nk
+			noticeExpired = false
+			rem := noticeTTL - now.Sub(n.At)
+			if rem <= 0 {
+				noticeRem = 0
+				noticeSince = time.Time{}
+				noticeExpired = true
+				return 0
+			}
+			noticeRem = rem
+			if paused {
+				noticeSince = time.Time{}
+			} else {
+				noticeSince = now
+			}
+			return noticeRem
+		}
+		if noticeExpired {
+			return 0
+		}
+		if paused {
+			if !noticeSince.IsZero() {
+				noticeRem = max(noticeRem-now.Sub(noticeSince), 0)
+				noticeSince = time.Time{}
+			}
+			if noticeRem <= 0 {
+				noticeExpired = true
+				return 0
+			}
+			return noticeRem
+		}
+		if noticeSince.IsZero() {
+			noticeSince = now
+		}
+		rem := noticeRem - now.Sub(noticeSince)
+		if rem <= 0 {
+			noticeRem = 0
+			noticeSince = time.Time{}
+			noticeExpired = true
+			return 0
+		}
+		return rem
+	}
+	scheduleNext := func(now time.Time, loc string) {
+		cancelTimer()
+		var nextWait time.Duration
+		if a.dropping != "" && !a.dropSince.IsZero() {
+			if age := now.Sub(a.dropSince); age < statusDelay {
+				nextWait = statusDelay - age
+			}
+		}
+		if rem := syncNoticeState(now, currentNotice(), loc); rem > 0 && !paused {
+			if nextWait == 0 || rem < nextWait {
+				nextWait = rem
+			}
+		}
+		if nextWait > 0 {
+			cancel = c.After(nextWait, func() { tick.Set(tick.Peek() + 1) })
+		}
+	}
+	updatePause := func(newHovered, newFocused, allowTick bool) {
+		hovered, focused = newHovered, newFocused
+		want := hovered || focused
+		if want == paused {
+			return
+		}
+		now := c.Now()
+		loc := lastLoc
+		if loc == "" {
+			loc = locales.Current()
+		}
+		n := currentNotice()
+		if want {
+			_ = syncNoticeState(now, n, loc)
+			paused = true
+			_ = syncNoticeState(now, n, loc)
+		} else {
+			paused = false
+			if syncNoticeState(now, n, loc) <= 0 && allowTick {
+				tick.Set(tick.Peek() + 1)
+			}
+		}
+		scheduleNext(now, loc)
+	}
+	resolveToast := func(now time.Time, loc string) (text string, kind store.NoticeKind, errKind store.ErrorKind, at time.Time, dropping bool, ok bool) {
+		droppingReady := a.waited(a.dropping != "", a.dropSince)
+		n := currentNotice()
+		txt := noticeText(n, loc)
+		active := txt != "" && syncNoticeState(now, n, loc) > 0
+		kind = n.Kind
+		if n.Error {
+			kind = store.NoticeError
+		}
+		showErr := active && kind == store.NoticeError
+		showDropping := droppingReady && !showErr
+		if showDropping {
+			return locales.ToastLookingUpLink(), kind, store.ErrKindUnknown, a.dropSince, true, true
+		}
+		if !active {
+			return "", kind, store.ErrKindUnknown, time.Time{}, false, false
+		}
+		if kind == store.NoticeError {
+			errKind = n.ErrKind
+		}
+		return txt, kind, errKind, n.At, false, true
+	}
+
 	// Permanently clear any pre-formatted (non-Format) toast when the UI
 	// language changes so switching A -> B -> A within 4s never resurrects it,
 	// while Format-backed toasts continue re-translating live.
 	ui.Effect(func() {
 		loc := currentLocale()
+		lastLoc = loc
 		_ = a.sig.revNotice.Get()
 		if a.Store == nil {
 			a.lastToastLocale = loc
@@ -698,31 +850,37 @@ func (a *App) toast() {
 		}
 		a.lastToastLocale = loc
 	})
-	noticeText := func(n store.Notice) string {
-		if n.Format != nil {
-			return n.Format()
-		}
-		if n.Text == "" {
-			return ""
-		}
+	ui.Effect(func() {
 		loc := currentLocale()
-		if (n.Locale != "" && n.Locale != loc) || (a.lastToastLocale != "" && a.lastToastLocale != loc) {
-			return ""
-		}
-		return n.Text
-	}
-	ui.Show(func() bool {
-		_ = c.Locale()
+		lastLoc = loc
 		_ = a.sig.revNotice.Get()
 		_ = a.sig.dropping.Get()
 		_ = a.sig.dropSinceNano.Get()
 		_ = tick.Get()
-		if a.waited(a.dropping != "", a.dropSince) {
-			return true
+		now := c.Now()
+		scheduleNext(now, loc)
+		if txt, _, _, at, dropping, ok := resolveToast(now, loc); ok {
+			ak := announcedKey{text: txt, at: at, dropping: dropping}
+			if ak != lastAnnounced {
+				lastAnnounced = ak
+				c.Announce(txt)
+			}
+		} else {
+			lastAnnounced = announcedKey{}
 		}
-		n := a.Store.Notice
-		return noticeText(n) != "" && c.Now().Sub(n.At) < 4*time.Second
+	})
+	ui.Show(func() bool {
+		loc := currentLocale()
+		_ = a.sig.revNotice.Get()
+		_ = a.sig.dropping.Get()
+		_ = a.sig.dropSinceNano.Get()
+		_ = tick.Get()
+		_, _, _, _, _, ok := resolveToast(c.Now(), loc)
+		return ok
 	}, func() {
+		ui.OnCleanup(func() {
+			updatePause(false, false, false)
+		})
 		ui.Overlay(func() {
 			type toastKey struct {
 				text     string
@@ -732,7 +890,7 @@ func (a *App) toast() {
 				dock     bool
 			}
 			ui.DynamicOn(func() toastKey {
-				_ = c.Locale()
+				loc := currentLocale()
 				_ = a.sig.revNotice.Get()
 				_ = a.sig.dropping.Get()
 				_ = a.sig.dropSinceNano.Get()
@@ -740,29 +898,18 @@ func (a *App) toast() {
 				_ = a.sig.revOmni.Get()
 				_ = a.sig.artistActive.Get()
 				_ = tick.Get()
-				dropping := a.waited(a.dropping != "", a.dropSince)
-				n := a.Store.Notice
-				txt := noticeText(n)
-				activeNotice := txt != "" && c.Now().Sub(n.At) < 4*time.Second
-				kind := n.Kind
-				if n.Error {
-					kind = store.NoticeError
+				txt, kind, errKind, _, showDropping, ok := resolveToast(c.Now(), loc)
+				if !ok {
+					return toastKey{}
 				}
-				showErr := activeNotice && kind == store.NoticeError
-				showDropping := dropping && !showErr
-				text := txt
-				if showDropping {
-					text = locales.ToastLookingUpLink()
-				}
-				errKind := store.ErrKindUnknown
-				if !showDropping && kind == store.NoticeError {
-					errKind = n.ErrKind
-				}
-				return toastKey{text: text, kind: kind, errKind: errKind, dropping: showDropping, dock: a.dockShown()}
+				return toastKey{text: txt, kind: kind, errKind: errKind, dropping: showDropping, dock: a.dockShown()}
 			}, func(tk toastKey) {
 				if tk.text == "" {
 					return
 				}
+				ui.OnCleanup(func() {
+					updatePause(false, false, false)
+				})
 				ic, col := icCheck, adaptiveInk.ToastOK
 				switch tk.kind {
 				case store.NoticeError:
@@ -776,7 +923,9 @@ func (a *App) toast() {
 					ic, col = icLink, adaptiveInk.ToastAccent
 				}
 				winSize := c.Size()
-				ui.Row().Style(
+				ui.Row().Role(ui.RoleStatus).Label(tk.text).OnHover(func(in bool) {
+					updatePause(in, focused, true)
+				}).Style(
 					s.Attach(s.AnchorBottom, s.AnchorBottom),
 					s.Bottom(func() s.Length {
 						inset := a.overlayBottomInset()
@@ -804,7 +953,9 @@ func (a *App) toast() {
 						s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1), s.MinWidth(0),
 					)
 					if tk.errKind == store.ErrKindAccount && !tk.dropping {
-						ui.ButtonBase().Key("toast-signin-action").Label(locales.ActionLogIn()).Style(
+						ui.ButtonBase().Key("toast-signin-action").Label(locales.ActionLogIn()).OnFocus(func(in bool) {
+							updatePause(hovered, in, true)
+						}).Style(
 							s.Padding(3, 9), s.Radius(radiusFull), s.NoShrink(true),
 							s.Background(adaptiveInk.Accent), s.Cursor(s.CursorPointer),
 							s.Hover(s.Background(adaptiveInk.Accent.Alpha(0.88))),

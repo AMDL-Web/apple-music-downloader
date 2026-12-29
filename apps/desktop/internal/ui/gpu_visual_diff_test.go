@@ -1579,6 +1579,8 @@ func gpuDiffRoleName(r ui.AccessRole) string {
 		return "region"
 	case ui.RoleProgress:
 		return "progress"
+	case ui.RoleStatus:
+		return "status"
 	case ui.RoleText:
 		return "text"
 	default:
