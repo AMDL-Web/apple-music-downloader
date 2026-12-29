@@ -347,6 +347,7 @@ type App struct {
 	activityList    *ui.ScrollState
 	activityListKey string
 	lib             libraryForm
+	replay          replayUIState
 
 	artistConfirmOpen bool
 	artistConfirm     artistDownloadConfirm
@@ -713,6 +714,11 @@ func (a *App) dismissScreenDialogs(prev, next Screen) {
 		a.set.DismissSyncGuide()
 		a.set.Edit.CloseConfirm()
 		a.dismissAccountSectionDialogs()
+	case ScreenReplay:
+		a.closeReplayShare()
+		if a.replay.highlightsOpen {
+			a.closeReplayHighlights(false)
+		}
 	}
 }
 
@@ -811,6 +817,9 @@ func (a *App) enterScreenNow(s Screen, focusHome bool) {
 	a.setScreen(s)
 	if s != ScreenLibrary {
 		a.Store.CloseLibrary()
+	}
+	if s == ScreenReplay {
+		a.ensureReplayLoaded()
 	}
 	if s == ScreenHome && focusHome {
 		a.requestFieldFocus()
@@ -961,7 +970,7 @@ func (a *App) focusAdjacentSidebar(keyed bool) bool {
 		el.Focus(opts)
 		return true
 	}
-	for _, sc := range []Screen{ScreenSettings, ScreenRecognize, ScreenLibrary, ScreenQueue, ScreenHome} {
+	for _, sc := range []Screen{ScreenSettings, ScreenRecognize, ScreenReplay, ScreenLibrary, ScreenQueue, ScreenHome} {
 		if el, ok := a.sidebarNavEl[sc]; ok && el.Valid() {
 			el.Focus(opts)
 			return true

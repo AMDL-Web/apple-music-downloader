@@ -60,6 +60,7 @@ const ScreenAlbum = uikit.ScreenAlbum
 const ScreenSetup = uikit.ScreenSetup
 const ScreenLibrary = uikit.ScreenLibrary
 const ScreenRecognize = uikit.ScreenRecognize
+const ScreenReplay = uikit.ScreenReplay
 const trackRowHeight = uikit.TrackRowHeight
 const trackControl = uikit.TrackControl
 const trackPadX = uikit.TrackPadX

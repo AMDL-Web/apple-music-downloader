@@ -380,3 +380,152 @@ func TestShowPrismBackdropPacedAt30FPSAndPausesWhenHiddenOrReduced(t *testing.T)
 		t.Fatalf("ReduceMotion ShowPrismBackdrop kept pacing timer (%v)", td)
 	}
 }
+
+func TestShowPrismBackdropWithReactivePaletteAndShadow(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	ground := s.RGB(10, 11, 16)
+	warm := [5]s.Color{
+		s.RGB(242, 141, 9).Alpha(0.46),
+		s.RGB(190, 72, 24).Alpha(0.42),
+		s.RGB(254, 185, 3).Alpha(0.36),
+		s.RGB(255, 59, 59).Alpha(0.40),
+		s.RGB(255, 155, 36).Alpha(0.38),
+	}
+	cool := [5]s.Color{
+		s.RGB(10, 153, 248).Alpha(0.48),
+		s.RGB(7, 94, 184).Alpha(0.44),
+		s.RGB(48, 175, 239).Alpha(0.38),
+		s.RGB(38, 120, 224).Alpha(0.42),
+		s.RGB(83, 96, 234).Alpha(0.40),
+	}
+	shadowSrc := &BackdropShadowSource{
+		Fn: func(host ui.Rect) BackdropShadow {
+			return BackdropShadow{
+				Rect:    ui.Rect{X: 40, Y: 18, W: 80, H: 44},
+				Radius:  12,
+				OffsetY: 10,
+				Blur:    24,
+				Color:   s.RGBA(0, 0, 0, 0.72),
+			}
+		},
+	}
+
+	cfg := ui.NewSignal(PrismBackdrop{
+		Ground:       ground,
+		Colors:       warm,
+		InitialPhase: 3.1,
+		Shadow:       shadowSrc,
+		Flat:         false,
+	})
+
+	tt := ui.NewTester(func() {
+		ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(ground)).Children(func() {
+			ShowPrismBackdropWith(cfg.Get)
+		})
+	}, 160, 100)
+	t.Cleanup(tt.Close)
+	tt.SetScale(1)
+
+	// 1. Paced at 30fps via AnimationFrameRate (not uncapped OnFrame).
+	tt.Frame()
+	if tt.FrameRequested() || tt.Animating() {
+		t.Fatalf("ShowPrismBackdropWith must pace via AnimationFrameRate(30): frameReq=%v anim=%v", tt.FrameRequested(), tt.Animating())
+	}
+	if _, ok := tt.NextTimer(); !ok {
+		t.Fatal("ShowPrismBackdropWith did not schedule a 30 fps pacing timer")
+	}
+	before := tt.Stats().Frames
+	tt.Advance(time.Second)
+	if frames := tt.Stats().Frames - before; frames < 24 || frames > 36 {
+		t.Fatalf("ShowPrismBackdropWith drew %d frames in 1s, want 24..36 (30 fps)", frames)
+	}
+
+	// 2. Hidden pauses 30fps timer and unhiding resumes it.
+	tt.SetWindowHidden(true)
+	tt.Advance(60 * time.Millisecond)
+	tt.Frame()
+	if tt.FrameRequested() {
+		t.Fatal("hidden ShowPrismBackdropWith requested frame")
+	}
+	if td, ok := tt.NextTimer(); ok {
+		t.Fatalf("hidden ShowPrismBackdropWith kept pacing timer (%v)", td)
+	}
+	tt.SetWindowHidden(false)
+	tt.Frame()
+	if _, ok := tt.NextTimer(); !ok {
+		t.Fatal("resumed ShowPrismBackdropWith did not reschedule pacing timer")
+	}
+
+	// 3. ReduceMotion pauses 30fps timer, yet reactive palette updates still trigger repaint.
+	tt.SetReduceMotion(true)
+	tt.Advance(60 * time.Millisecond)
+	tt.Frame()
+	if tt.FrameRequested() {
+		t.Fatal("ReduceMotion ShowPrismBackdropWith requested frame")
+	}
+	if td, ok := tt.NextTimer(); ok {
+		t.Fatalf("ReduceMotion ShowPrismBackdropWith kept pacing timer (%v)", td)
+	}
+
+	next := cfg.Peek()
+	next.Colors = cool
+	cfg.Set(next)
+	if !tt.FrameRequested() {
+		t.Fatal("reactive palette update under ReduceMotion did not request repaint")
+	}
+	framesBefore := tt.Stats().Frames
+	tt.Frame()
+	if tt.Stats().Frames <= framesBefore {
+		t.Fatal("reactive palette update did not render a new frame")
+	}
+	if td, ok := tt.NextTimer(); ok {
+		t.Fatalf("reactive repaint under ReduceMotion unexpectedly started pacing timer (%v)", td)
+	}
+
+	// 4. Pixel verification (hardware GPU): warm vs cool reactive repaint & single-pass shadow.
+	t.Run("pixels", func(t *testing.T) {
+		cfg.Set(PrismBackdrop{Ground: ground, Colors: warm, InitialPhase: 3.1, Shadow: nil, Flat: false})
+		tt.Frame()
+		warmNoShadow := testkit.RenderImage(t, tt)
+
+		cfg.Set(PrismBackdrop{Ground: ground, Colors: warm, InitialPhase: 3.1, Shadow: shadowSrc, Flat: false})
+		tt.Frame()
+		warmWithShadow := testkit.RenderImage(t, tt)
+
+		// Center of the shadow cast below the card rect (x=80, y=50) must be visibly darker with shadow.
+		pNo := warmNoShadow.RGBAAt(80, 50)
+		pSh := warmWithShadow.RGBAAt(80, 50)
+		lumNo := int(pNo.R) + int(pNo.G) + int(pNo.B)
+		lumSh := int(pSh.R) + int(pSh.G) + int(pSh.B)
+		if lumSh >= lumNo-12 {
+			t.Fatalf("expected single-pass shadow to darken pixel (80,50): noShadow=%v withShadow=%v", pNo, pSh)
+		}
+
+		// Switching reactively to cool palette under ReduceMotion repaints immediately to blue-dominant pixels.
+		cfg.Set(PrismBackdrop{Ground: ground, Colors: cool, InitialPhase: 3.1, Shadow: nil, Flat: false})
+		tt.Frame()
+		coolImg := testkit.RenderImage(t, tt)
+		pw := warmNoShadow.RGBAAt(30, 30)
+		pc := coolImg.RGBAAt(30, 30)
+		if pw.R <= pw.B {
+			t.Fatalf("warm backdrop at (30,30) = %v, want R > B", pw)
+		}
+		if pc.B <= pc.R || int(pc.B) <= int(pw.B)+20 {
+			t.Fatalf("cool reactive repaint at (30,30) = %v (warm=%v), want strong blue shift", pc, pw)
+		}
+	})
+
+	// 5. Flat mode draws without scheduling 30fps animation frames even with ReduceMotion off.
+	tt.SetReduceMotion(false)
+	cfg.Set(PrismBackdrop{Ground: ground, Colors: cool, InitialPhase: 3.1, Shadow: shadowSrc, Flat: true})
+	tt.Advance(60 * time.Millisecond)
+	tt.Frame()
+	if tt.FrameRequested() {
+		t.Fatal("Flat ShowPrismBackdropWith requested frame")
+	}
+	if td, ok := tt.NextTimer(); ok {
+		t.Fatalf("Flat ShowPrismBackdropWith scheduled pacing timer (%v)", td)
+	}
+}

@@ -262,7 +262,7 @@ func (a *App) scrollPane(key string, gutter float32, children func(scrollViewpor
 		opts := scrollEdgeOptions{cards: cards, depth: uitheme.ScrollFadeRow, ground: adaptiveInk.Ground}
 		if key == "settings" {
 			opts.depth = uitheme.ScrollFade
-		} else if key == "recognize" || key == "home-body" || key == "home-artist" {
+		} else if key == "recognize" || key == "replay" || key == "home-body" || key == "home-artist" {
 			opts.ambient = true
 		}
 		if key == "settings" {

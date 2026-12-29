@@ -23,6 +23,7 @@ const (
 	RouteLibrary       RouteKind = "library"
 	RouteLibraryDetail RouteKind = "library_detail"
 	RouteRecognize     RouteKind = "recognize"
+	RouteReplay        RouteKind = "replay"
 	RouteSettings      RouteKind = "settings"
 	RouteAlbum         RouteKind = "album"
 	RoutePlaylist      RouteKind = "playlist"
@@ -119,6 +120,8 @@ func ParseRouteHash(rawHash string) (Route, bool) {
 		return Route{Kind: RouteLibrary}, true
 	case "recognize":
 		return Route{Kind: RouteRecognize}, true
+	case "replay":
+		return parseReplayRoute(segs[1:]), true
 	case "settings":
 		sec := ""
 		if len(segs) >= 2 {
@@ -205,6 +208,32 @@ func normalizeSettingsRouteSection(raw string) string {
 	return ""
 }
 
+func parseReplayRoute(segs []string) Route {
+	if len(segs) == 0 {
+		return Route{Kind: RouteReplay}
+	}
+	periodID := strings.TrimSpace(segs[0])
+	if periodID == "" {
+		return Route{Kind: RouteReplay}
+	}
+	if len(segs) == 1 {
+		return Route{Kind: RouteReplay, ID: periodID}
+	}
+	switch strings.ToLower(strings.TrimSpace(segs[1])) {
+	case "highlights":
+		return Route{Kind: RouteReplay, ID: periodID, Section: "highlights"}
+	case "milestones":
+		return Route{Kind: RouteReplay, ID: periodID, Section: "milestones"}
+	case "view":
+		if len(segs) >= 3 {
+			if view := strings.TrimSpace(segs[2]); view != "" {
+				return Route{Kind: RouteReplay, ID: periodID, Section: "view:" + view}
+			}
+		}
+	}
+	return Route{Kind: RouteReplay, ID: periodID}
+}
+
 // Hash formats r into its canonical URL hash fragment starting with "#/".
 func (r Route) Hash() string {
 	switch r.Kind {
@@ -221,6 +250,24 @@ func (r Route) Hash() string {
 		return "#/library/detail"
 	case RouteRecognize:
 		return "#/recognize"
+	case RouteReplay:
+		id := strings.TrimSpace(r.ID)
+		if id == "" {
+			return "#/replay"
+		}
+		base := "#/replay/" + url.PathEscape(id)
+		sec := strings.TrimSpace(r.Section)
+		switch {
+		case sec == "highlights":
+			return base + "/highlights"
+		case sec == "milestones":
+			return base + "/milestones"
+		case strings.HasPrefix(sec, "view:"):
+			if view := strings.TrimSpace(strings.TrimPrefix(sec, "view:")); view != "" {
+				return base + "/view/" + url.PathEscape(view)
+			}
+		}
+		return base
 	case RouteSettings:
 		if sec := normalizeSettingsRouteSection(r.Section); sec != "" {
 			return "#/settings/" + url.PathEscape(sec)
@@ -284,6 +331,8 @@ func ShouldReplaceRoute(prev, next Route) bool {
 	switch next.Kind {
 	case RouteHome, RouteSettings:
 		return true
+	case RouteReplay:
+		return prev.Section == next.Section
 	case RouteArtist, RouteAlbum, RoutePlaylist, RouteMusicVideo:
 		return prev.ID == next.ID
 	default:
@@ -321,6 +370,15 @@ func (a *App) CurrentRoute() (Route, bool) {
 		return Route{Kind: RouteLibrary}, true
 	case ScreenRecognize:
 		return Route{Kind: RouteRecognize}, true
+	case ScreenReplay:
+		_ = a.sig.revReplayUI.Get()
+		_ = a.sig.revReplay.Get()
+		id := a.activeReplayPeriodID()
+		sec := a.replay.section
+		if a.replay.highlightsOpen {
+			sec = "highlights"
+		}
+		return Route{Kind: RouteReplay, ID: id, Section: sec}, true
 	case ScreenSettings:
 		sec := a.set.PageSig.Get()
 		if a.isPhone() {
@@ -431,6 +489,8 @@ func (a *App) VideoReturnRoute() Route {
 		return Route{Kind: RouteQueue}
 	case ScreenRecognize:
 		return Route{Kind: RouteRecognize}
+	case ScreenReplay:
+		return Route{Kind: RouteReplay, ID: a.activeReplayPeriodID()}
 	}
 	return Route{Kind: RouteHome}
 }
@@ -485,6 +545,53 @@ func (a *App) ApplyHistoryRoute(r Route, fromBrowser bool, stateKey string, vide
 			}
 		}
 		a.goScreen(target, false)
+		return RouteApplied
+
+	case RouteReplay:
+		if a.Screen != ScreenReplay {
+			handled := false
+			if fromBrowser && a.backTo() == ScreenReplay {
+				if a.Screen == ScreenAlbum {
+					a.fly.instant = true
+					a.Back()
+					handled = true
+				} else if a.Screen == ScreenHome && s != nil && s.Search.Artist.ID != "" {
+					a.artistFly.instant = true
+					a.closeArtist(false)
+					handled = true
+				}
+			}
+			if !handled {
+				a.goScreen(ScreenReplay, false)
+			}
+		}
+		periodID := strings.TrimSpace(r.ID)
+		if periodID != "" {
+			a.selectReplayPeriod(periodID, false)
+		} else {
+			a.ensureReplayLoaded()
+			periodID = a.activeReplayPeriodID()
+		}
+		switch {
+		case r.Section == "highlights":
+			a.openReplayHighlights(periodID, false)
+		case r.Section == "milestones":
+			if a.replay.highlightsOpen {
+				a.closeReplayHighlights(false)
+			}
+			a.openReplayMilestones(periodID)
+		case strings.HasPrefix(r.Section, "view:"):
+			if a.replay.highlightsOpen {
+				a.closeReplayHighlights(false)
+			}
+			a.openReplayView(periodID, strings.TrimPrefix(r.Section, "view:"))
+		default:
+			if a.replay.highlightsOpen {
+				a.closeReplayHighlights(false)
+			}
+			a.replay.section = ""
+			a.bumpReplayUI()
+		}
 		return RouteApplied
 
 	case RouteSettings:

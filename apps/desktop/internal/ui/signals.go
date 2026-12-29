@@ -131,6 +131,7 @@ type appSignals struct {
 	revDRM             *ui.Signal[uint64]
 	revCloud           *ui.Signal[uint64]
 	revRecognize       *ui.Signal[uint64]
+	revReplay          *ui.Signal[uint64]
 	cloudOpen          *ui.Signal[bool]
 
 	// Non-store domain revisions: Setup, Updater, and scoped per-feature UI
@@ -146,6 +147,7 @@ type appSignals struct {
 	revTune               *ui.Signal[uint64]
 	revSearchUI           *ui.Signal[uint64]
 	revLibraryUI          *ui.Signal[uint64]
+	revReplayUI           *ui.Signal[uint64]
 	revThemeDraft         *ui.Signal[uint64]
 	revWallpaper          *ui.Signal[uint64]
 	revWallpaperPresented *ui.Signal[uint64]
@@ -233,6 +235,7 @@ type appSignals struct {
 	tuneOpen           *ui.Signal[bool]
 	updateNotesOpen    *ui.Signal[bool]
 	wrapperConnectOpen *ui.Signal[bool]
+	replayShareOpen    *ui.Signal[bool]
 
 	fieldTxt         *ui.Signal[string]
 	fieldComposing   *ui.Signal[string]
@@ -285,6 +288,7 @@ func (a *App) ensureSignals() {
 	a.sig.revDRM = ui.NewSignal(uint64(1))
 	a.sig.revCloud = ui.NewSignal(uint64(1))
 	a.sig.revRecognize = ui.NewSignal(uint64(1))
+	a.sig.revReplay = ui.NewSignal(uint64(1))
 	a.sig.cloudOpen = ui.NewSignal(false)
 	a.sig.revSetup = ui.NewSignal(uint64(1))
 	a.sig.revUpdater = ui.NewSignal(uint64(1))
@@ -298,6 +302,7 @@ func (a *App) ensureSignals() {
 	a.sig.revNowHandoff = ui.NewSignal(uint64(1))
 	a.sig.revSearchUI = ui.NewSignal(uint64(1))
 	a.sig.revLibraryUI = ui.NewSignal(uint64(1))
+	a.sig.revReplayUI = ui.NewSignal(uint64(1))
 	a.sig.revThemeDraft = ui.NewSignal(uint64(1))
 	a.sig.revWallpaper = ui.NewSignal(uint64(1))
 	a.sig.revWallpaperPresented = ui.NewSignal(uint64(1))
@@ -356,6 +361,7 @@ func (a *App) ensureSignals() {
 	a.sig.tuneOpen = ui.NewSignal(a.tune.open)
 	a.sig.updateNotesOpen = ui.NewSignal(a.updateNotesOpen)
 	a.sig.wrapperConnectOpen = ui.NewSignal(a.wrapperConnect != nil && a.wrapperConnect.Open)
+	a.sig.replayShareOpen = ui.NewSignal(a.replay.shareOpen)
 
 	txt := a.fieldTxt
 	if a.Store != nil && txt == "" {
@@ -584,6 +590,7 @@ func (a *App) Sync() {
 		bumpSignal(a.sig.revTune)
 		bumpSignal(a.sig.revSearchUI)
 		bumpSignal(a.sig.revLibraryUI)
+		bumpSignal(a.sig.revReplayUI)
 		bumpSignal(a.sig.revWrapperConnect)
 	})
 }
@@ -719,6 +726,7 @@ func (a *App) syncAppFields() {
 	}
 	a.sig.updateNotesOpen.Set(a.updateNotesOpen)
 	a.sig.wrapperConnectOpen.Set(a.wrapperConnect != nil && a.wrapperConnect.Open)
+	a.sig.replayShareOpen.Set(a.replay.shareOpen)
 	a.sig.appRuntime.Set(a.snapshotAppRuntime())
 	a.sig.copiedURL.Set(a.copiedURL)
 	a.sig.dropping.Set(a.dropping)
@@ -831,6 +839,9 @@ func (a *App) flushStoreDelta(delta store.DirtyDelta) {
 		if mask&store.DirtyRecognize != 0 {
 			bumpSignal(a.sig.revRecognize)
 		}
+		if mask&store.DirtyReplay != 0 {
+			bumpSignal(a.sig.revReplay)
+		}
 		if mask&store.DirtyServer != 0 && a.Store != nil && !a.Demo && a.BrowserDemo == nil {
 			a.Store.PrimeCloudActivity()
 		}
@@ -933,6 +944,13 @@ func (a *App) bumpScrolled() {
 func (a *App) bumpETA() {
 	a.ensureSignals()
 	a.sig.etaTick.Set(a.sig.etaTick.Peek() + 1)
+}
+
+// bumpReplayUI wakes Replay view and route readers after local UI state changes.
+func (a *App) bumpReplayUI() {
+	a.ensureSignals()
+	a.sig.replayShareOpen.Set(a.replay.shareOpen)
+	bumpSignal(a.sig.revReplayUI)
 }
 
 // SetOpaque updates a.Opaque and notifies the view.
