@@ -46,7 +46,7 @@ func commitsMatch(a, b string) bool {
 	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
 }
 
-func resolveCurrentIdentity(current string, info buildinfo.Info, idx *channelsIndex) buildIdentity {
+func resolveCurrentIdentity(current string, info buildinfo.Info) buildIdentity {
 	if sha, seq, ok := ParseMainVersionRev(current); ok {
 		return buildIdentity{
 			Version:  current,
@@ -67,63 +67,27 @@ func resolveCurrentIdentity(current string, info buildinfo.Info, idx *channelsIn
 			id.Known = true
 		}
 	}
-	if !id.Known && idx != nil && len(idx.Revisions) > 0 {
-		key := strings.TrimPrefix(strings.TrimSpace(current), "v")
-		if rec, ok := idx.Revisions[key]; ok {
-			if id.Commit == "" {
-				id.Commit = normalizeHexCommit(rec.Commit)
-			}
-			id.Revision = rec.Revision
-			id.Linear = rec.Linear
-			id.Known = true
-		} else if id.Commit != "" {
-			for _, rec := range idx.Revisions {
-				if commitsMatch(rec.Commit, id.Commit) {
-					id.Revision = rec.Revision
-					id.Linear = rec.Linear
-					id.Known = true
-					break
-				}
-			}
-		}
-	}
 	return id
 }
 
-func resolveTargetIdentity(version string, entry *channelFeedEntry, manifestCommit string, manifestRev int, idx *channelsIndex) buildIdentity {
-	id := buildIdentity{Version: version}
-	if entry != nil && DisplayVersion(entry.Version) == DisplayVersion(version) {
-		id.Commit = normalizeHexCommit(entry.Commit)
-		id.Revision = entry.Revision
-		id.Linear = entry.Linear
-		if entry.Revision > 0 || !entry.Linear {
-			id.Known = true
-		}
+func resolveTargetIdentity(version, manifestCommit string, manifestRev int) buildIdentity {
+	id := buildIdentity{
+		Version: version,
+		Commit:  normalizeHexCommit(manifestCommit),
 	}
-	if id.Commit == "" {
-		id.Commit = normalizeHexCommit(manifestCommit)
-	}
-	if !id.Known && manifestRev > 0 {
+	if manifestRev > 0 {
 		id.Revision = manifestRev
 		id.Linear = true
 		id.Known = true
 	}
 	if !id.Known {
 		if sha, seq, ok := ParseMainVersionRev(version); ok {
-			id.Commit = sha
+			if id.Commit == "" {
+				id.Commit = sha
+			}
 			id.Revision = seq
 			id.Linear = true
 			id.Known = true
-		} else if idx != nil && len(idx.Revisions) > 0 {
-			key := strings.TrimPrefix(strings.TrimSpace(version), "v")
-			if rec, ok := idx.Revisions[key]; ok {
-				if id.Commit == "" {
-					id.Commit = normalizeHexCommit(rec.Commit)
-				}
-				id.Revision = rec.Revision
-				id.Linear = rec.Linear
-				id.Known = true
-			}
 		}
 	}
 	return id

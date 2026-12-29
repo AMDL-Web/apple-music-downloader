@@ -15,8 +15,6 @@ const UPSTREAM_INDEX_TTL = 60;
 const DESKTOP_MANIFEST_CACHE_TTL = 60;
 const BUILD_ID_RE = /^[a-f0-9]{16,64}$/;
 const VALID_CHANNELS = new Set(["stable", "rc", "main"]);
-const DESKTOP_CHANNELS_PATH = "/updates/desktop/channels.json";
-const DESKTOP_CHANNELS_KEY = "desktop/channels.json";
 const DESKTOP_MANIFEST_RE = /^\/updates\/desktop\/main\/update-(darwin-arm64|linux-amd64)\.json$/;
 const DESKTOP_ARCHIVE_RE = /^\/updates\/desktop\/builds\/([a-f0-9]{40})\/(amdl-desktop-(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-(?:rc\.(?:0|[1-9]\d*)\.)?main\.(?:0|[1-9]\d*)\.g([a-f0-9]{8})-(darwin-arm64|linux-amd64)\.tar\.gz)$/;
 const DESKTOP_INDEX_KEY = "desktop/main/index.json";
@@ -174,34 +172,21 @@ async function putEdgeCache(cache, ctx, key, response) {
   else await op;
 }
 
-function etagMatches(ifNoneMatch, etag) {
-  if (!ifNoneMatch || !etag) return false;
-  const normalize = tag => tag.trim().replace(/^W\//, "");
-  const target = normalize(etag);
-  for (const part of ifNoneMatch.split(",")) {
-    const candidate = part.trim();
-    if (candidate === "*" || normalize(candidate) === target) return true;
-  }
-  return false;
-}
-
 async function serveDesktopUpdate(request, url, bucket, cache, ctx, { desktopManifestCacheTTL, telemetryEnv, startedAt }) {
   if (request.method !== "GET" && request.method !== "HEAD") return unavailable(405);
   const head = request.method === "HEAD";
-  const channels = url.pathname === DESKTOP_CHANNELS_PATH;
-  const manifest = channels ? null : DESKTOP_MANIFEST_RE.exec(url.pathname);
-  const archive = channels || manifest ? null : DESKTOP_ARCHIVE_RE.exec(url.pathname);
-  if (!channels && !manifest && (!archive || archive[3] !== archive[1].slice(0, 8))) return unavailable();
+  const manifest = DESKTOP_MANIFEST_RE.exec(url.pathname);
+  const archive = DESKTOP_ARCHIVE_RE.exec(url.pathname);
+  if (!manifest && (!archive || archive[3] !== archive[1].slice(0, 8))) return unavailable();
 
-  const target = channels ? "all" : manifest ? manifest[1] : archive[4];
+  const target = manifest ? manifest[1] : archive[4];
   const key = url.pathname.slice("/updates/".length);
   const cacheKey = `${url.origin}/_${key}`;
   let response = await cache?.match(cacheKey);
   const cacheStatus = response ? "HIT" : "MISS";
-  const eventType = channels ? "desktop_channels" : manifest ? "desktop_manifest" : "desktop_archive";
   function record(status, bytes = 0) {
     recordHttpTelemetry(telemetryEnv, request, {
-      eventType,
+      eventType: manifest ? "desktop_manifest" : "desktop_archive",
       detail: target, cacheStatus, buildId: archive?.[1],
       status, durationMs: Date.now() - startedAt, bytes: head ? 0 : bytes,
     });
@@ -215,23 +200,7 @@ async function serveDesktopUpdate(request, url, bucket, cache, ctx, { desktopMan
     if (!bucket) return fail(503);
     const headers = new Headers({ "X-Content-Type-Options": "nosniff" });
     let body;
-    if (channels) {
-      const obj = await bucket.get(DESKTOP_CHANNELS_KEY);
-      if (!obj) return fail(404);
-      let parsed;
-      try {
-        parsed = obj.json ? await obj.json() : await new Response(obj.body).json();
-      } catch {
-        return fail(502);
-      }
-      if (parsed?.schema !== 1 || !parsed.targets || typeof parsed.targets !== "object") return fail(502);
-      body = JSON.stringify(parsed);
-      const etag = obj.httpEtag?.replace(/^W\//, "").replace(/^"|"$/g, "") || fnv1aHex(body);
-      headers.set("ETag", `"${etag}-channels"`);
-      headers.set("Content-Type", "application/json; charset=utf-8");
-      headers.set("Content-Length", String(new TextEncoder().encode(body).byteLength));
-      headers.set("Cache-Control", `public, max-age=${desktopManifestCacheTTL}`);
-    } else if (manifest) {
+    if (manifest) {
       // Both targets live in a single object, so clients never observe a half-uploaded pair.
       const obj = await bucket.get(DESKTOP_INDEX_KEY);
       if (!obj) return fail(404);
@@ -262,23 +231,14 @@ async function serveDesktopUpdate(request, url, bucket, cache, ctx, { desktopMan
     // Edge caches can drop Content-Length. Keep the original length for HEAD.
     if (headers.has("Content-Length")) headers.set("X-Demo-Bytes", headers.get("Content-Length"));
     response = new Response(body, { headers });
-    if (cache && (channels || manifest || !head)) await putEdgeCache(cache, ctx, cacheKey, response.clone());
+    if (cache && (manifest || !head)) await putEdgeCache(cache, ctx, cacheKey, response.clone());
   }
 
   const headers = new Headers(response.headers);
   if (headers.has("X-Demo-Bytes")) headers.set("Content-Length", headers.get("X-Demo-Bytes"));
   headers.delete("X-Demo-Bytes");
   headers.set("X-Demo-Cache", cacheStatus);
-  if (channels || manifest) {
-    headers.set("Cache-Control", "public, max-age=0, must-revalidate");
-    const etag = headers.get("ETag");
-    if (etagMatches(request.headers.get("If-None-Match"), etag)) {
-      headers.delete("Content-Length");
-      headers.delete("Content-Type");
-      record(304, 0);
-      return new Response(null, { status: 304, headers });
-    }
-  }
+  if (manifest) headers.set("Cache-Control", "public, max-age=0, must-revalidate");
   record(200, Number(headers.get("Content-Length")) || 0);
   return new Response(head ? null : response.body, { headers });
 }

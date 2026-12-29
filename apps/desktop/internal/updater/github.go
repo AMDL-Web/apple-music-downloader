@@ -505,8 +505,10 @@ func checkGitHubReleaseFromWeb(ctx context.Context, hc *http.Client, downloadBas
 			if relURL == "" {
 				relURL = ReleaseURL(repo, ver)
 			}
+			notes := enrichFromWebManifest(ctx, &webClient, manifestURL, ver)
 			return &Release{
 				Version:    ver,
+				Notes:      notes,
 				Date:       entry.Updated,
 				ReleaseURL: relURL,
 			}, nil
@@ -522,14 +524,60 @@ func checkGitHubReleaseFromWeb(ctx context.Context, hc *http.Client, downloadBas
 	if !IsDevVersion(current) && CompareVersions(ver, current) <= 0 {
 		return nil, nil
 	}
-	exists, err := assetExists(ctx, &noRedirectClient, tagAssetURL(downloadBase, repo, latestTag, manifestName))
+	manifestURL := tagAssetURL(downloadBase, repo, latestTag, manifestName)
+	exists, err := assetExists(ctx, &noRedirectClient, manifestURL)
 	if err != nil || !exists {
 		return nil, err
 	}
+	notes := enrichFromWebManifest(ctx, &webClient, manifestURL, ver)
 	return &Release{
 		Version:    ver,
+		Notes:      notes,
 		ReleaseURL: ReleaseURL(repo, ver),
 	}, nil
+}
+
+// enrichFromWebManifest best-effort reads revision, commit, and structured
+// notes from a GitHub Release's static update-<target>.json asset (served from
+// github.com CDN without touching api.github.com).
+func enrichFromWebManifest(ctx context.Context, hc *http.Client, manifestURL, expectedVersion string) string {
+	if hc == nil || strings.TrimSpace(manifestURL) == "" {
+		return ""
+	}
+	u, err := url.Parse(manifestURL)
+	if err != nil || requireHTTPSOrLoopback(u) != nil {
+		return ""
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, manifestURL, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", mygoUserAgent())
+	resp, err := hc.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	var payload struct {
+		Version  string `json:"version"`
+		Commit   string `json:"commit"`
+		Revision int    `json:"revision"`
+		Notes    string `json:"notes"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxManifestSize)).Decode(&payload); err != nil {
+		return ""
+	}
+	ver := strings.TrimPrefix(strings.TrimSpace(payload.Version), "v")
+	if ver == "" {
+		ver = expectedVersion
+	}
+	recordFeedMeta(ctx, ver, payload.Commit, payload.Revision)
+	return payload.Notes
 }
 
 // githubUpdateSource implements mygo.UpdateSource so signed prerelease checks

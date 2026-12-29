@@ -142,7 +142,6 @@ const (
 
 type systemDepsConfig struct {
 	transport      http.RoundTripper
-	channelsURL    string
 	mainFeedBase   string
 	githubAPI      string
 	githubBase     string
@@ -158,8 +157,8 @@ type systemDepsConfig struct {
 	relaunch       func()
 }
 
-// SystemDeps returns Deps backed by amdl.dev's unified channels index,
-// mygo.Updater, GitHub Releases web endpoints, and the signed Main update feed.
+// SystemDeps returns Deps backed by mygo.Updater, GitHub Releases static web
+// feeds (without routine api.github.com calls), and the signed Main feed.
 func SystemDeps() Deps {
 	return newSystemDeps(systemDepsConfig{})
 }
@@ -168,9 +167,6 @@ func newSystemDeps(cfg systemDepsConfig) Deps {
 	tr := cfg.transport
 	if tr == nil {
 		tr = newUpdateTransport()
-	}
-	if cfg.channelsURL == "" {
-		cfg.channelsURL = DefaultChannelsIndexURL
 	}
 	if cfg.mainFeedBase == "" {
 		cfg.mainFeedBase = DefaultMainFeedBase
@@ -223,7 +219,6 @@ func newSystemDeps(cfg systemDepsConfig) Deps {
 	hc := &http.Client{Transport: tr, Timeout: checkTimeout}
 	ghSrc := newGitHubUpdateSource(cfg.githubAPI, cfg.githubBase, cfg.repo, cfg.goos, cfg.goarch, tr)
 	mainSrc := newMainUpdateSource(cfg.mainFeedBase, cfg.goos, cfg.goarch, tr)
-	channelsClient := newChannelsIndexClient(hc, cfg.channelsURL, cfg.now)
 	compareCache := newGitHubCompareCache(cfg.now)
 
 	setChannel := func(ch Channel) {
@@ -247,16 +242,7 @@ func newSystemDeps(cfg systemDepsConfig) Deps {
 			ctx = withFeedVersionSlot(ctx, &feedVersionSlot{})
 		}
 
-		var (
-			idx   *channelsIndex
-			entry *channelFeedEntry
-		)
-		if fetched, err := channelsClient.Get(ctx, !switching); err == nil && fetched != nil {
-			idx = fetched
-			entry = selectChannelEntry(idx, cfg.goos, cfg.goarch, ch, switching && ch == ChannelRC)
-		}
-
-		curID := resolveCurrentIdentity(current, cfg.buildInfo(), idx)
+		curID := resolveCurrentIdentity(current, cfg.buildInfo())
 		sameVersion := false
 		eligible := func(version string) (bool, error) {
 			if DisplayVersion(version) == DisplayVersion(current) {
@@ -264,7 +250,7 @@ func newSystemDeps(cfg systemDepsConfig) Deps {
 				return false, nil
 			}
 			_, mCommit, mRev := readFeedMeta(ctx)
-			tgtID := resolveTargetIdentity(version, entry, mCommit, mRev, idx)
+			tgtID := resolveTargetIdentity(version, mCommit, mRev)
 			if decided, err := compareBuildIdentities(curID, tgtID); decided {
 				return err == nil, err
 			}
@@ -274,48 +260,9 @@ func newSystemDeps(cfg systemDepsConfig) Deps {
 			return true, nil
 		}
 
-		// Fast path: when channels.json already tells us this channel is on
-		// the exact running build or strictly behind it, decide locally with
-		// zero manifest downloads and zero GitHub API calls.
-		if entry != nil && entry.Version != "" {
-			recordFeedMeta(ctx, entry.Version, entry.Commit, entry.Revision)
-			if DisplayVersion(entry.Version) == DisplayVersion(current) {
-				return nil, nil
-			}
-			tgtID := resolveTargetIdentity(entry.Version, entry, "", 0, idx)
-			if decided, err := compareBuildIdentities(curID, tgtID); decided && err != nil {
-				return nil, err
-			}
-		}
-
 		if !cfg.enabled() {
-			if entry != nil && entry.Version != "" {
-				if ok, err := eligible(entry.Version); !ok {
-					return nil, err
-				}
-				dt, _ := time.Parse(time.RFC3339, strings.TrimSpace(entry.Date))
-				rel := &Release{
-					Version: strings.TrimPrefix(strings.TrimSpace(entry.Version), "v"),
-					Date:    dt,
-				}
-				if isTrustedChannelURL(entry.DownloadURL, cfg.mainFeedBase, cfg.githubBase, cfg.repo) {
-					rel.DownloadURL = entry.DownloadURL
-				}
-				if commit, ok := ParseMainVersion(rel.Version); ok {
-					rel.CommitURL = CommitURL(cfg.repo, commit)
-				} else if isTrustedChannelURL(entry.ReleaseURL, cfg.mainFeedBase, cfg.githubBase, cfg.repo) {
-					rel.ReleaseURL = entry.ReleaseURL
-				} else {
-					rel.ReleaseURL = ReleaseURL(cfg.repo, rel.Version)
-				}
-				if isTrustedChannelURL(entry.ManifestURL, cfg.mainFeedBase, cfg.githubBase, cfg.repo) {
-					rel.Notes = fetchManifestNotes(ctx, hc, entry.ManifestURL)
-				}
-				return rel, nil
-			}
-
-			// Fallback when channels.json is unavailable: read Main feed or
-			// github.com web endpoints first (avoiding api.github.com).
+			// Ask for the candidate before applying any SemVer filter.
+			// Prefer github.com static web feeds over api.github.com.
 			var rel *Release
 			var err error
 			if ch == ChannelMain {
@@ -347,24 +294,13 @@ func newSystemDeps(cfg systemDepsConfig) Deps {
 			return rel, nil
 		}
 
-		var src mygo.UpdateSource
-		if entry != nil && isTrustedChannelURL(entry.ManifestURL, cfg.mainFeedBase, cfg.githubBase, cfg.repo) {
-			opener := ghSrc.Open
-			if ch == ChannelMain {
-				opener = mainSrc.Open
-			}
-			src = &directManifestSource{
-				manifestURL: entry.ManifestURL,
-				open:        opener,
-			}
-		} else if ch == ChannelMain {
+		var src mygo.UpdateSource = ghSrc
+		if ch == ChannelMain {
 			src = mainSrc
 		} else if switching && ch == ChannelRC {
 			rc := *ghSrc
 			rc.preferRC = true
 			src = &rc
-		} else {
-			src = ghSrc
 		}
 
 		up, err := cfg.checkSource(ctx, src, ch != ChannelStable, eligible)

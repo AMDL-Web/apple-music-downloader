@@ -25,19 +25,10 @@ import { r2, purgeCache } from "./r2.mjs";
 import { loadInstanceConfig } from "./config.mjs";
 
 export const DESKTOP_INDEX_KEY = "desktop/main/index.json";
-export const DESKTOP_CHANNELS_KEY = "desktop/channels.json";
 export const DESKTOP_ORIGIN = "https://amdl.dev";
 export const DESKTOP_TARGETS = Object.freeze([
   Object.freeze({ target: "darwin-arm64", stageDir: "main-desktop-macOS-arm64" }),
   Object.freeze({ target: "linux-amd64", stageDir: "main-desktop-Linux-amd64" }),
-]);
-export const ALL_DESKTOP_TARGETS = Object.freeze([
-  "darwin-arm64",
-  "darwin-amd64",
-  "windows-amd64",
-  "windows-arm64",
-  "linux-amd64",
-  "linux-arm64",
 ]);
 
 const DEFAULT_REPO = "AMDL-Web/apple-music-downloader";
@@ -46,7 +37,6 @@ const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_MANIFEST_BYTES = 1 << 20; // 1 MiB (mygo internal/update.MaxManifestSize)
 const MAX_ARCHIVE_BYTES = 1 << 30; // 1 GiB (mygo internal/update.MaxArchiveSize)
 const MAX_NOTE_COMMITS = 20;
-const MAX_CHANNELS_REVISIONS = 50;
 
 const SHA40_RE = /^[a-f0-9]{40}$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -58,7 +48,6 @@ const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 
 const USAGE = `Usage: node workers/web/publish-desktop.mjs [--profile <name> | --config <file>]
   (default)        Publish desktop main channel from env (VERSION, GITHUB_SHA, ...)
-  channels         Publish unified desktop Stable/RC/Main channels index to R2
   cleanup          List expired builds (only the serialized publisher may prune them)`;
 
 function requireValid(ok, message) {
@@ -495,138 +484,12 @@ function readGitFirstParentRevision(spawn, cwd, sha) {
   return 0;
 }
 
-function readMainFirstParentRevisions(spawn, cwd, headRef = "HEAD") {
-  const map = new Map();
-  const res = execGit(spawn, cwd, ["rev-list", "--first-parent", headRef]);
-  if (res.status !== 0) return map;
-  const lines = (res.stdout || "").split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-  const total = lines.length;
-  for (let i = 0; i < total; i++) {
-    const sha = lines[i].toLowerCase();
-    if (SHA40_RE.test(sha)) {
-      map.set(sha, total - i);
-    }
-  }
-  return map;
-}
-
-function readTagCommitMap(spawn, cwd) {
-  const map = new Map();
-  const res = execGit(spawn, cwd, ["show-ref", "--tags", "-d"]);
-  if (res.status !== 0) return map;
-  for (const line of (res.stdout || "").split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const space = trimmed.indexOf(" ");
-    if (space === -1) continue;
-    const sha = trimmed.slice(0, space).trim().toLowerCase();
-    const ref = trimmed.slice(space + 1).trim();
-    if (!SHA40_RE.test(sha) || !ref.startsWith("refs/tags/")) continue;
-    const name = ref.slice("refs/tags/".length);
-    if (name.endsWith("^{}")) {
-      map.set(name.slice(0, -3), sha);
-    } else if (!map.has(name)) {
-      map.set(name, sha);
-    }
-  }
-  return map;
-}
-
-function isReleasePrerelease(tag) {
-  const clean = String(tag || "").trim().replace(/^v/, "").split("+", 1)[0];
-  const dash = clean.indexOf("-");
-  return dash !== -1 && clean.slice(dash + 1).length > 0;
-}
-
-function newerRelease(a, b) {
-  const ta = Date.parse(a.published_at || "");
-  const tb = Date.parse(b.published_at || "");
-  const aValid = Number.isFinite(ta);
-  const bValid = Number.isFinite(tb);
-  if (aValid && bValid && ta !== tb) return ta > tb;
-  if (aValid !== bValid) return aValid;
-  return compareSemver(a.tag_name, b.tag_name) > 0;
-}
-
-function hasDesktopAssetForTarget(assets, target) {
-  if (!Array.isArray(assets) || assets.length === 0) return false;
-  const [goos, goarch] = target.split("-");
-  const manifest = `update-${target}.json`;
-  for (const a of assets) {
-    const name = String(a?.name || "");
-    if (name === manifest) return true;
-    if (goos === "darwin" && name.startsWith("amdl-desktop-") && name.endsWith(`-${goarch}.dmg`)) {
-      return true;
-    }
-    if (goos === "windows" && (
-      (name.startsWith("amdl-desktop-setup-") && name.endsWith(`-${goarch}.exe`)) ||
-      (name.startsWith("amdl-desktop-") && name.endsWith(`-windows-${goarch}.tar.gz`))
-    )) {
-      return true;
-    }
-    if (goos === "linux" && (
-      (name.startsWith("amdl-desktop_") && name.endsWith(`_${goarch}.deb`)) ||
-      (name.startsWith("amdl-desktop-") && name.endsWith(`-linux-${goarch}.tar.gz`))
-    )) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function findAssetDownloadURL(assets, name) {
-  if (!Array.isArray(assets)) return "";
-  for (const a of assets) {
-    if (a?.name === name && typeof a?.browser_download_url === "string" && a.browser_download_url.trim()) {
-      return a.browser_download_url.trim();
-    }
-  }
-  return "";
-}
-
-function selectDownloadAssetURL(assets, target) {
-  if (!Array.isArray(assets)) return "";
-  const [goos, goarch] = target.split("-");
-  let primary = "";
-  let fallback = "";
-  for (const a of assets) {
-    const raw = typeof a?.browser_download_url === "string" ? a.browser_download_url.trim() : "";
-    const name = String(a?.name || "");
-    if (!raw || !raw.startsWith("https://")) continue;
-    if (goos === "linux") {
-      if (name.startsWith("amdl-desktop_") && name.endsWith(`_${goarch}.deb`)) {
-        primary = raw;
-      } else if (name.startsWith("amdl-desktop-") && name.endsWith(`-linux-${goarch}.tar.gz`) && !fallback) {
-        fallback = raw;
-      }
-    } else if (goos === "darwin") {
-      if (name.startsWith("amdl-desktop-") && name.endsWith(`-${goarch}.dmg`)) {
-        primary = raw;
-      }
-    } else if (goos === "windows") {
-      if (name.startsWith("amdl-desktop-setup-") && name.endsWith(`-${goarch}.exe`)) {
-        primary = raw;
-      } else if (name.startsWith("amdl-desktop-") && name.endsWith(`-windows-${goarch}.tar.gz`) && !fallback) {
-        fallback = raw;
-      }
-    }
-  }
-  return primary || fallback;
-}
-
 function parseMainSequence(version) {
   const v = version.startsWith("v") ? version : `v${version}`;
   const match = MAIN_VERSION_RE.exec(v);
   if (!match) return 0;
   const seq = Number.parseInt(match[5], 10);
   return Number.isSafeInteger(seq) && seq > 0 ? seq : 0;
-}
-
-export function desktopChannelsPurgeURLs() {
-  return [
-    `${DESKTOP_ORIGIN}/updates/desktop/channels.json`,
-    `${DESKTOP_ORIGIN}/_desktop/channels.json`,
-  ];
 }
 
 function generateCommitNotes({ spawn, cwd, sha, prevSha, repo }) {
@@ -1016,234 +879,6 @@ export async function publishDesktop({
   };
 }
 
-function fetchGitHubReleasesList({ repo, spawn }) {
-  const out = [];
-  for (let page = 1; page <= 5; page++) {
-    const res = spawn(
-      "gh",
-      ["api", `repos/${repo}/releases?per_page=20&page=${page}`],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 << 20 },
-    );
-    if (res.error) throw res.error;
-    requireValid(
-      res.status === 0,
-      `gh api repos/${repo}/releases page ${page} failed: ${res.stderr || res.signal || res.status}`,
-    );
-    let list;
-    try {
-      list = JSON.parse(res.stdout || "[]");
-    } catch (err) {
-      throw new Error(`Invalid GitHub releases JSON on page ${page}: ${err.message}`);
-    }
-    requireValid(Array.isArray(list), `Expected releases array on page ${page}`);
-    out.push(...list);
-    if (list.length < 20) break;
-  }
-  return out;
-}
-
-function isValidReleaseTag(raw) {
-  if (typeof raw !== "string") return false;
-  const tag = raw.trim();
-  if (!tag.startsWith("v") || tag.endsWith("-dirty")) return false;
-  const noV = tag.slice(1);
-  if (!SEMVER_NO_V_RE.test(noV)) return false;
-  const dash = noV.indexOf("-");
-  if (dash !== -1) {
-    const pre = noV.slice(dash + 1);
-    if (/^\d+-g[0-9a-f]+$/i.test(pre)) return false;
-  }
-  return true;
-}
-
-export function buildDesktopChannelsIndex({
-  spawn = spawnSync,
-  cwd = process.cwd(),
-  repo = DEFAULT_REPO,
-  mainIndex = null,
-  releases = [],
-  now = new Date(),
-  headRef = "HEAD",
-} = {}) {
-  requireValid(REPO_RE.test(repo), `Invalid repository: ${String(repo)}`);
-  const mainFirstParent = readMainFirstParentRevisions(spawn, cwd, headRef);
-  const tagCommits = readTagCommitMap(spawn, cwd);
-
-  const validReleases = releases
-    .filter(r => r && !r.draft && isValidReleaseTag(r.tag_name))
-    .slice()
-    .sort((a, b) => (newerRelease(a, b) ? -1 : newerRelease(b, a) ? 1 : 0));
-
-  const resolveReleaseIdentity = tag => {
-    let sha = tagCommits.get(tag) || "";
-    if (!sha) {
-      const rev = execGit(spawn, cwd, ["rev-parse", `${tag}^{commit}`]);
-      if (rev.status === 0) {
-        const parsed = (rev.stdout || "").trim().toLowerCase();
-        if (SHA40_RE.test(parsed)) sha = parsed;
-      }
-    }
-    const mainRev = sha ? (mainFirstParent.get(sha) || 0) : 0;
-    return {
-      commit: sha,
-      revision: mainRev,
-      linear: mainRev > 0,
-    };
-  };
-
-  const revisions = {};
-  for (const r of validReleases) {
-    if (Object.keys(revisions).length >= MAX_CHANNELS_REVISIONS) break;
-    const tag = r.tag_name.trim();
-    const versionNoV = tag.replace(/^v/, "");
-    if (Object.hasOwn(revisions, versionNoV)) continue;
-    const id = resolveReleaseIdentity(tag);
-    if (!id.commit) continue;
-    revisions[versionNoV] = {
-      commit: id.commit,
-      ...(id.linear ? { revision: id.revision, linear: true } : { linear: false }),
-    };
-  }
-
-  const buildReleaseEntry = (r, target) => {
-    const tag = r.tag_name.trim();
-    const versionNoV = tag.replace(/^v/, "");
-    const id = resolveReleaseIdentity(tag);
-    const manifestURL = findAssetDownloadURL(r.assets, `update-${target}.json`);
-    const downloadURL = selectDownloadAssetURL(r.assets, target);
-    const releaseURL = typeof r.html_url === "string" && r.html_url.startsWith(`https://github.com/${repo}/`)
-      ? r.html_url
-      : `https://github.com/${repo}/releases/tag/${encodeURIComponent(tag)}`;
-    const entry = {
-      version: versionNoV,
-      tag,
-      linear: id.linear,
-      releaseURL,
-    };
-    if (id.commit) entry.commit = id.commit;
-    if (id.revision > 0) entry.revision = id.revision;
-    if (isTimestamp(r.published_at)) entry.date = r.published_at;
-    if (manifestURL) entry.manifestURL = manifestURL;
-    if (downloadURL) entry.downloadURL = downloadURL;
-    return entry;
-  };
-
-  const targets = {};
-  for (const target of ALL_DESKTOP_TARGETS) {
-    const targetEntry = {};
-    const stableRel = validReleases.find(r =>
-      !r.prerelease && !isReleasePrerelease(r.tag_name) && hasDesktopAssetForTarget(r.assets, target),
-    );
-    if (stableRel) {
-      targetEntry.stable = buildReleaseEntry(stableRel, target);
-    }
-    const rcRel = validReleases.find(r =>
-      (r.prerelease || isReleasePrerelease(r.tag_name)) && hasDesktopAssetForTarget(r.assets, target),
-    );
-    if (rcRel) {
-      targetEntry.rc = buildReleaseEntry(rcRel, target);
-    }
-    const cur = mainIndex?.current;
-    const mainManifest = cur?.manifests?.[target];
-    if (cur && isPlainObject(mainManifest) && typeof mainManifest.version === "string" && typeof mainManifest.url === "string") {
-      const sha = typeof cur.sha === "string" ? cur.sha.toLowerCase() : "";
-      let rev = mainFirstParent.get(sha) || 0;
-      let linear = rev > 0;
-      if (!rev && Number.isSafeInteger(cur.revision) && cur.revision > 0) {
-        rev = cur.revision;
-        linear = true;
-      }
-      if (!rev) {
-        const parsedSeq = parseMainSequence(mainManifest.version);
-        if (parsedSeq > 0) {
-          rev = parsedSeq;
-          linear = true;
-        }
-      }
-      const mainEntry = {
-        version: mainManifest.version,
-        tag: cur.tag || `v${mainManifest.version}`,
-        linear,
-        manifestURL: `${DESKTOP_ORIGIN}/updates/desktop/main/update-${target}.json`,
-        downloadURL: mainManifest.url,
-      };
-      if (SHA40_RE.test(sha)) mainEntry.commit = sha;
-      if (rev > 0) mainEntry.revision = rev;
-      const dt = mainManifest.date || cur.commitDate || cur.publishedAt;
-      if (isTimestamp(dt)) mainEntry.date = dt;
-      if (MAIN_VERSION_RE.test(`v${mainManifest.version}`) && SHA40_RE.test(sha)) {
-        mainEntry.commitURL = `https://github.com/${repo}/commit/${sha.slice(0, 8)}`;
-      } else {
-        mainEntry.releaseURL = `https://github.com/${repo}/releases/tag/${encodeURIComponent(`v${mainManifest.version}`)}`;
-      }
-      targetEntry.main = mainEntry;
-    }
-    if (Object.keys(targetEntry).length > 0) {
-      targets[target] = targetEntry;
-    }
-  }
-
-  return {
-    schema: 1,
-    generatedAt: now.toISOString(),
-    repo,
-    targets,
-    revisions,
-  };
-}
-
-function writeDesktopChannelsIndex(spawn, bucket, channelsIndex) {
-  const encoded = JSON.stringify(channelsIndex);
-  requireValid(Buffer.byteLength(encoded, "utf8") <= MAX_MANIFEST_BYTES, "desktop channels index exceeds size limit");
-  const temp = mkdtempSync(join(tmpdir(), "amdl-desktop-ch-"));
-  try {
-    const file = join(temp, "channels.json");
-    writeFileSync(file, encoded);
-    r2(spawn, bucket, "put", DESKTOP_CHANNELS_KEY, file);
-  } finally {
-    rmSync(temp, { recursive: true, force: true });
-  }
-}
-
-export async function publishDesktopChannels({
-  env = process.env,
-  cwd = process.cwd(),
-  instance: instanceOverride,
-  profile = "demo",
-  configPath = "",
-  spawn = spawnSync,
-  releases = null,
-  now = new Date(),
-  headRef = "HEAD",
-} = {}) {
-  const repoRaw = typeof env.GITHUB_REPOSITORY === "string" && env.GITHUB_REPOSITORY.trim()
-    ? env.GITHUB_REPOSITORY.trim()
-    : DEFAULT_REPO;
-  requireValid(REPO_RE.test(repoRaw), `Invalid GITHUB_REPOSITORY: ${String(repoRaw)}`);
-  const instance = instanceOverride || loadInstanceConfig({ profile, configPath });
-  requireValid(Boolean(instance.bucket), "Instance config requires bucket for desktop R2 publishing");
-
-  const mainIndex = readDesktopIndex(spawn, instance.bucket);
-  const releaseList = Array.isArray(releases) ? releases : fetchGitHubReleasesList({ repo: repoRaw, spawn });
-  const channelsIndex = buildDesktopChannelsIndex({
-    spawn,
-    cwd,
-    repo: repoRaw,
-    mainIndex,
-    releases: releaseList,
-    now,
-    headRef,
-  });
-
-  writeDesktopChannelsIndex(spawn, instance.bucket, channelsIndex);
-  purgeCache(spawn, desktopChannelsPurgeURLs(), instance.zone);
-  return {
-    action: "published-channels",
-    targets: Object.keys(channelsIndex.targets),
-    revisions: Object.keys(channelsIndex.revisions).length,
-  };
-}
-
 async function previewDesktopCleanup({
   instance: instanceOverride,
   profile = "demo",
@@ -1280,9 +915,6 @@ export async function runDesktopCLI(rawArgs = [], options = {}) {
   }
   if (positionals.length === 0) {
     return publishDesktop({ ...options, profile, configPath });
-  }
-  if (positionals[0] === "channels" && positionals.length === 1) {
-    return publishDesktopChannels({ ...options, profile, configPath });
   }
   if (positionals[0] === "cleanup" && positionals.length === 1) {
     return previewDesktopCleanup({ ...options, profile, configPath });
