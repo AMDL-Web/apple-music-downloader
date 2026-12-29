@@ -7,16 +7,14 @@
 
 import { html, useState, useEffect, useRef } from '../ui/preact.js';
 import { cancelDownload, retryDownload, deleteDownload, resetRecord, pauseRecord, deleteRecord } from '../api.js';
-import { jobTitle } from '../lib/format.js';
-import { recordTitle, retryScope } from '../lib/records.js';
-import { runLimited } from '../lib/bulk.js';
+import { count, jobTitle } from '../lib/format.js';
+import { recordTitle, retryScope, replacementNote } from '../lib/records.js';
+import { BULK_LIMIT, runLimited } from '../lib/bulk.js';
 import { selectionState } from '../lib/selection.js';
 import { rowsProgressText, rowsSummary } from '../lib/queue-rows.js';
 import { actionReason } from '../lib/jobactions.js';
 import { Button } from '../ui/components.js';
 import { ConfirmDialog } from '../ui/dialogs.js';
-
-export const BULK_LIMIT = 4;
 
 /** One row's request for `action`. */
 function call(action, row) {
@@ -26,7 +24,7 @@ function call(action, row) {
   }
   const { kind, record: r, live } = row;
   if (action === 'retry') return resetRecord(kind, r.id, retryScope(kind, r));
-  if (action === 'again') return resetRecord(kind, r.id, { what: 'audio' });
+  if (action === 'again') return resetRecord(kind, r.id, { what: 'audio', replace_slots: row.replaceSlots ?? [] });
   if (action === 'pause') return live ? cancelDownload(live.id) : pauseRecord(kind, r.id);
   return deleteRecord(kind, r.id);
 }
@@ -124,7 +122,12 @@ const plural = (n, one, many) => (n === 1 ? one : many);
 export function BulkConfirm({ action, rows, skipped, run, onConfirm, onCancel }) {
   const n = rows.length;
   const left = skipped > 0 ? ` ${skipped} other selected ${plural(skipped, 'row is', 'rows are')} left alone.` : '';
-  const body = action === 'remove' ? `Records leave amdl and runs their history. The files stay.${left}` : `Replaces their downloaded files once each new copy is complete.${left}`;
+  const files = action === 'again' ? rows.reduce((total, row) => total + row.replaceSlots.length, 0) : 0;
+  const body = action === 'remove'
+    ? `Records leave amdl and runs their history. The files stay.${left}`
+    : skipped
+      ? `Replaces ${count(files)} ${plural(files, 'file', 'files')}. Skips ${count(skipped)} ${plural(skipped, 'row', 'rows')}.`
+      : replacementNote(files);
   const label = action === 'remove' ? `Remove ${n}` : `Download ${n} again`;
   return html`<${ConfirmDialog}
     title=${`${label}?`}

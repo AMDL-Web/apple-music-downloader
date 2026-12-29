@@ -10,6 +10,7 @@ const { QualityControls, CustomSheet } = await import('../static/js/views/downlo
 const { QualitySheet, PROBES } = await import('../static/js/views/download-quality.js');
 const { AppleLibrary } = await import('../static/js/views/library-apple.js');
 const { RecordDrawer } = await import('../static/js/views/record-drawer.js');
+const { RecordMenu } = await import('../static/js/views/queue-record-menu.js');
 const { AccountPanel } = await import('../static/js/views/settings-account.js');
 const { HookSheet } = await import('../static/js/views/settings-hook-sheet.js');
 const { RulesPanel } = await import('../static/js/views/settings-rules.js');
@@ -706,6 +707,151 @@ for (const { scenario, pickB, removeA, expected } of [
     assert.deepEqual(checks, pickB ? [a.id, b.id] : [a.id]);
   });
 }
+
+test('RecordDrawer confirms files across qualities and keeps that selection through a refresh', async (t) => {
+  const ref = { kind: 'albums', id: '42' };
+  let added = false;
+  const resets = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const path = new URL(url).pathname;
+    if (path.endsWith('/library/albums/42')) return jsonRes({
+      id: ref.id, name: 'Album', tracks_done: added ? 2 : 1, tracks_wanted: 2,
+      tracks: [
+        { song_id: '101', name: 'First', wanted: true, files: [{ slot: 'main', audio_state: 'done' }, { slot: 'aac', audio_state: 'done' }] },
+        { song_id: '102', name: 'Second', wanted: true, files: [{ slot: 'main', audio_state: added ? 'done' : 'missing' }] },
+      ],
+    });
+    if (path.endsWith('/reset')) {
+      resets.push(JSON.parse(init.body));
+      return jsonRes({ error: { code: 'overwrite_changed', message: 'Review the selection again' } }, 409);
+    }
+    return jsonRes({ accounts: [], downloads: [] });
+  });
+  const drawer = () => html`<${RecordDrawer} record=${ref} onClose=${() => {}} />`;
+  const m = mount(drawer());
+  t.after(m.unmount);
+  (await waitFor(() => m.host.querySelector('.record-reset'))).click();
+  (await waitFor(() => m.host.querySelector('[data-item="audio"]'))).click();
+  await waitFor(() => m.host.querySelector('.dialog-confirm-btn'));
+  assert.match(m.host.querySelector('.dialog-body').textContent, /\b2\b/);
+  added = true;
+  m.draw(drawer(), { epoch: 1 });
+  await waitFor(() => m.host.querySelectorAll('.rtrack[data-state="done"]').length === 2);
+  m.host.querySelector('.dialog-confirm-btn').click();
+  await waitFor(() => m.toasts.length);
+  assert.deepEqual(resets, [{ what: 'audio', replace_slots: ['101:main', '101:aac'] }]);
+  assert.equal(m.toasts.at(-1).role, 'danger');
+});
+
+test('Activity previews each saved file once and discards a stale confirmation on conflict', async (t) => {
+  const row = { id: 'playlist:pl.1', kind: 'playlists', record: { id: 'pl.1', tracks_done: 1, state: 'complete' } };
+  const track = { song_id: '103', files: [
+    { slot: 'main', audio_state: 'done' },
+    { slot: 'aac', audio_state: 'failed', path: 'old.m4a', completed_at: '2026-04-01T00:00:00Z' },
+    { slot: 'ec3', audio_state: 'missing', path: 'gone.m4a', completed_at: '2026-04-01T00:00:00Z' },
+  ] };
+  const posts = [];
+  let reads = 0;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (init.method === 'GET') {
+      reads++;
+      return jsonRes({ id: row.record.id, tracks: [track, track] });
+    }
+    posts.push(JSON.parse(init.body));
+    return jsonRes({ error: { code: 'overwrite_changed', message: 'Review the selection again' } }, 409);
+  });
+  const m = mount(html`<${RecordMenu} row=${row} onLeaving=${() => {}} />`);
+  t.after(m.unmount);
+  m.host.querySelector('.job-menu-btn').click();
+  (await waitFor(() => m.host.querySelector('[data-item="again"]'))).click();
+  const confirm = await waitFor(() => m.host.querySelector('.dialog-confirm-btn'));
+  assert.equal(reads, 1);
+  assert.match(m.host.querySelector('.dialog-body').textContent, /\b2\b/);
+  track.files.push({ slot: 'alac', audio_state: 'done' });
+  confirm.click();
+  await waitFor(() => m.toasts.length);
+  assert.deepEqual(posts, [{ what: 'audio', replace_slots: ['103:main', '103:aac'] }]);
+  assert.equal(reads, 1);
+  assert.equal(m.toasts[0].role, 'danger');
+  assert.equal(m.host.querySelector('.dialog-confirm-btn'), null);
+});
+
+test('a late Activity preview cannot replace the next selection or retry an unsupported reset', async (t) => {
+  const slow = Promise.withResolvers();
+  let signal;
+  const writes = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (init.method === 'POST') {
+      writes.push([new URL(url).pathname, JSON.parse(init.body)]);
+      return jsonRes({ error: { code: 'invalid_request', message: 'unknown field "replace_slots"' } }, 400);
+    }
+    if (url.endsWith('/10')) {
+      signal = init.signal;
+      return slow.promise;
+    }
+    if (url.endsWith('/11')) return jsonRes({ error: { code: 'store_error', message: 'Read failed' } }, 500);
+    return jsonRes({ id: '12', tracks: [{ song_id: '101', files: [{ slot: 'main', audio_state: 'missing' }] }] });
+  });
+  const menu = (id) => html`<${RecordMenu} row=${{ id, kind: 'albums', record: { id, state: 'complete', tracks_done: 1 } }} onLeaving=${() => {}} />`;
+  const m = mount(menu('10'));
+  t.after(m.unmount);
+  const start = async () => {
+    m.host.querySelector('.job-menu-btn').click();
+    (await waitFor(() => m.host.querySelector('[data-item="again"]'))).click();
+  };
+  await start();
+  await waitFor(() => signal);
+  m.draw(menu('11'));
+  await start();
+  await waitFor(() => m.toasts.length);
+  assert.equal(signal.aborted, true);
+  slow.resolve(jsonRes({ id: '10', tracks: [{ song_id: '100', files: [{ slot: 'main', audio_state: 'done' }] }] }));
+  await flush();
+  assert.equal(m.toasts.length, 1);
+  assert.equal(m.toasts[0].role, 'danger');
+  assert.equal(m.host.querySelector('.dialog-confirm-btn'), null);
+  assert.deepEqual(writes, []);
+  m.draw(menu('12'));
+  await start();
+  (await waitFor(() => m.host.querySelector('.dialog-confirm-btn'))).click();
+  await waitFor(() => m.toasts.length === 2);
+  assert.equal(m.toasts[1].role, 'danger');
+  assert.deepEqual(writes, [['/api/v1/library/albums/12/reset', { what: 'audio', replace_slots: [] }]]);
+});
+
+test('switching Activity rows during a slow read only opens the latest confirmation', async (t) => {
+  const reads = [Promise.withResolvers(), Promise.withResolvers()];
+  const writes = [];
+  let started = 0;
+  t.mock.method(globalThis, 'fetch', (url, init) => {
+    if (init.method === 'GET') return reads[started++].promise;
+    writes.push(new URL(url).pathname);
+    return Promise.resolve(jsonRes({ slots: 1 }));
+  });
+  const menus = ['First', 'Second'].map((name, i) => {
+    const id = String(i + 1);
+    const row = { id, kind: 'albums', record: { id, name, state: 'complete', tracks_done: 1 } };
+    return html`<${RecordMenu} key=${id} row=${row} onLeaving=${() => {}} />`;
+  });
+  const m = mount(menus);
+  t.after(m.unmount);
+  for (const [i, menu] of m.host.querySelectorAll('.job-menu-btn').entries()) {
+    menu.click();
+    (await waitFor(() => m.host.querySelector('[data-item="again"]'))).click();
+    await waitFor(() => started === i + 1);
+  }
+  reads[0].resolve(jsonRes({ id: '1', tracks: [] }));
+  await flush();
+  const stale = m.host.querySelector('.dialog-confirm-btn');
+  reads[1].resolve(jsonRes({ id: '2', tracks: [] }));
+  const confirm = await waitFor(() => m.host.querySelector('.dialog-confirm-btn'));
+  assert.equal(Boolean(stale), false);
+  assert.equal(m.host.querySelectorAll('.dialog-confirm-btn').length, 1);
+  assert.deepEqual(m.toasts, []);
+  confirm.click();
+  await waitFor(() => writes.length);
+  assert.deepEqual(writes, ['/api/v1/library/albums/2/reset']);
+});
 
 test('CloudTransferDialog warns instead of green-lighting when pure catalog transfer lacks a source account', async (t) => {
   let sourceAccountId = '';

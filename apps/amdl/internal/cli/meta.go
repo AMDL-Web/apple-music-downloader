@@ -27,7 +27,7 @@ func exitCodes(c capability.Capability) []int {
 		codes = append(codes, exitNotFound)
 	case c.Command == "library check":
 		codes = append(codes, exitNotFound, exitConflict, exitJobFailed, exitWaitTimeout)
-	case strings.HasPrefix(c.Command, "jobs ") && c.Command != "jobs list":
+	case c.Command == "library reset", strings.HasPrefix(c.Command, "jobs ") && c.Command != "jobs list":
 		codes = append(codes, exitNotFound, exitConflict)
 	case strings.HasPrefix(c.Command, "wrapper "):
 		codes = append(codes, exitAuth, exitConflict, exitNotFound)

@@ -20,6 +20,7 @@ import { ClearMenu, ClearConfirm } from './queue-clear.js';
 import { useApp, Icon, Segmented, ErrorNote, SkeletonJobRows, Button } from '../ui/components.js';
 import { useDebounced, useWatchShown, useLate } from '../ui/hooks.js';
 import { useBulkRun, SelectionBar, BulkConfirm } from './queue-select.js';
+import { useResetPreview } from './reset-preview.js';
 import { JobRow, applyFeedToList } from './queue-row.js';
 import { useUpNext, useQueueDrag } from './queue-order.js';
 import { useChipRow } from './queue-chips.js';
@@ -102,6 +103,7 @@ export function QueuePage({ route }) {
   const [clearAsk, setClearAsk] = useState(null);
   const [clearing, setClearing] = useState(false);
   const bulk = useBulkRun(app);
+  const { preview, cancel } = useResetPreview(app, selected);
 
   const clearStats = clearCounts({ summary: facts.summary, counts: c, stations: facts.stations, feed: app.counts });
   const openClear = (kind) => {
@@ -228,7 +230,16 @@ export function QueuePage({ route }) {
     setConfirm(null);
     rescueUntil.current = Date.now() + 3000;
   };
-  const onAction = (action) => (action === 'again' || action === 'remove' ? setConfirm({ action, rows: null }) : runAction(action, plan[action]));
+  const onAction = (action) => {
+    cancel();
+    if (action === 'remove') return setConfirm({ action, rows: null });
+    if (action !== 'again') return runAction(action, plan[action]);
+    const targets = plan.again;
+    preview(targets.map((row) => ({ kind: row.kind, id: row.record.id })), (slots) => {
+      const rows = targets.map((row, i) => ({ ...row, replaceSlots: slots[i] }));
+      setConfirm({ action, rows, skipped: chosen.length - rows.length });
+    });
+  };
 
   // Failed: Retry all resets every failed, given-up and missing track of the
   // records and retries the failed station runs shown (not a link Apple has nothing at).
@@ -392,9 +403,9 @@ export function QueuePage({ route }) {
           skipped=${confirm.rows ? confirm.skipped : chosen.length - plan[confirm.action].length}
           run=${bulk.run}
           onConfirm=${() => {
-            // The targets freeze here: rows the run removes leave the live plan.
-            const targets = plan[confirm.action];
-            setConfirm({ action: confirm.action, rows: targets, skipped: chosen.length - targets.length });
+            // A reset already has its preview. Never rebuild it from a newer feed.
+            const targets = confirm.rows || plan[confirm.action];
+            if (!confirm.rows) setConfirm({ action: confirm.action, rows: targets, skipped: chosen.length - targets.length });
             runAction(confirm.action, targets);
           }}
           onCancel=${() => setConfirm(null)}

@@ -150,7 +150,7 @@ var All = []Capability{
 		Examples:    []string{"amdl library download albums 1463409338 --now", "amdl library download albums 1463409338 --codec ec3"}},
 	{Command: "library reset", Tool: "reset_resource", Group: "library", Ops: []string{"resetLibraryRecord"}, Safety: Destructive, Args: []string{"kind", "id"},
 		Summary:     "Download a record's files (audio), lyrics or covers again; a done file is replaced once the new copy is complete",
-		ToolSummary: "Reset one record: what is all, audio, lyrics or covers; audio takes slot, songs, codecs (with slot main) and states (missing downloads the missing files again); answers {slots, job}",
+		ToolSummary: "Reset one record (what is all, audio, lyrics or covers). For audio, select slot, songs, codecs (with slot main) and states (missing downloads missing files again). For audio or all, replace_slots lists confirmed <song_id>:<slot> overwrites. [] allows none. On overwrite_changed, review the selection again. Returns {slots, job}",
 		Examples:    []string{"amdl library reset albums 1463409338 --what audio --states missing", "amdl library reset albums 1463409338 --what lyrics"}},
 	{Command: "library repair-alac", Tool: "repair_resource_alac", Group: "library", Ops: []string{"repairLibraryRecordALAC"}, Safety: Write, Args: []string{"kind", "id"},
 		Summary:     "Repair damaged ALAC tracks of a record via the configured remote v2 lossless repair service",

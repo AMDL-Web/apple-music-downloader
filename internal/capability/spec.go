@@ -332,12 +332,17 @@ func (o Operation) Build(values map[string]any) (Request, error) {
 		}
 	}
 	for _, f := range o.BodyFields() {
-		v, ok := values[f.Name]
-		if !ok || isZero(v) {
-			if f.Required {
-				return req, fmt.Errorf("%s is required", f.Name)
-			}
+		v := values[f.Name]
+		if f.Required && isZero(v) {
+			return req, fmt.Errorf("%s is required", f.Name)
+		}
+		if v == nil {
 			continue
+		}
+		// Empty fields can clear webhook settings or authorize no replacements.
+		// CLI and MCP both use a nil string slice for an explicit empty list.
+		if list, ok := v.([]string); ok && list == nil {
+			v = []string{}
 		}
 		used[f.Name] = true
 		if req.Body == nil {

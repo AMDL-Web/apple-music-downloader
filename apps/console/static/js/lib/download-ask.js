@@ -68,12 +68,12 @@ export function answerOverrides({ codec = '', priority = [] }) {
  * The record call an answer to Download again makes: another quality as a
  * slot ({call: 'download', body: {codec, songs?}}) when `slot` names a
  * codec, else the main slots again ({call: 'reset', body: {what: 'audio',
- * slot: 'main', songs?}}). `songs` limits it to one song of an album.
+ * slot: 'main', songs?, replace_slots}}). `songs` limits it to one song of an album.
  */
-export function againCall({ slot = '', songs } = {}) {
+export function againCall({ slot = '', songs, replaceSlots = [] } = {}) {
   const only = Array.isArray(songs) && songs.length ? { songs } : {};
   if (slot) return { call: 'download', body: { codec: slot, ...only } };
-  return { call: 'reset', body: { what: 'audio', slot: 'main', ...only } };
+  return { call: 'reset', body: { what: 'audio', slot: 'main', ...only, replace_slots: replaceSlots } };
 }
 
 /** The one line Download again's confirmation says. */

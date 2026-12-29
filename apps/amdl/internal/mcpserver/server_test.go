@@ -762,6 +762,31 @@ func TestLibraryCheckToolKeepsTheRequestedID(t *testing.T) {
 	}
 }
 
+func TestResetResourcePreservesOverwriteConfirmation(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int32
+	s := connect(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var body map[string]json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if string(body["replace_slots"]) != "[]" {
+			t.Errorf("expected an explicit empty selection, got %s", body["replace_slots"])
+		}
+		w.WriteHeader(http.StatusConflict)
+		fmt.Fprint(w, `{"error":{"code":"overwrite_changed","message":"review again"}}`)
+	}))
+	args := map[string]any{"kind": "albums", "id": "7", "what": "audio", "replace_slots": nil}
+	if out, bad := s.call(t, "reset_resource", args); !bad || errorOf(t, out)["code"] != "invalid_request" || calls.Load() != 0 {
+		t.Errorf("null selection = %v, calls = %d, want rejection before sending", out, calls.Load())
+	}
+	args["replace_slots"] = []string{}
+	if out, bad := s.call(t, "reset_resource", args); !bad || errorOf(t, out)["code"] != "overwrite_changed" || calls.Load() != 1 {
+		t.Errorf("empty selection = %v, calls = %d, want conflict without retry", out, calls.Load())
+	}
+}
+
 func TestAccountToolsTakeARegionAndReachTheirRoutes(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex

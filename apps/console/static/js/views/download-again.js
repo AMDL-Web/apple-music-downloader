@@ -11,8 +11,8 @@ import { againCall } from '../lib/download-ask.js';
  * and toasts what happened under `name`. Resolves to the result a submit
  * gives ({status: 'accepted', resource, job}), or null.
  */
-export async function runAgain({ app, resource, songs, answer, name, noteSubmitted }) {
-  const { call, body } = againCall({ slot: answer.slot, songs });
+export async function runAgain({ app, resource, songs, replaceSlots, answer, name, noteSubmitted }) {
+  const { call, body } = againCall({ slot: answer.slot, songs, replaceSlots });
   let res;
   try {
     res = call === 'download' ? await downloadRecord(resource.kind, resource.id, body) : await resetRecord(resource.kind, resource.id, body);

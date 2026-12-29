@@ -325,7 +325,7 @@ export const getRecord = (kind, id, opts) => {
 };
 /** Queues the record's run now; body {codec?, songs?, now?}: a codec adds that quality as another slot. */
 export const downloadRecord = (kind, id, body = {}) => request('POST', `/api/v1/library/${rec(kind)}/${encodeURIComponent(id)}/download`, undefined, { body });
-/** Downloads again: body {what: all|audio|lyrics|covers, slot?, songs?, codecs?, states?}; 409 run_active. */
+/** Downloads again: body {what: all|audio|lyrics|covers, slot?, songs?, codecs?, states?, replace_slots?}. A changed confirmation returns 409 overwrite_changed. */
 export const resetRecord = (kind, id, body) => request('POST', `/api/v1/library/${rec(kind)}/${encodeURIComponent(id)}/reset`, undefined, { body });
 /** Repairs damaged ALAC tracks in this record via the configured remote lossless v2 endpoint. */
 export const repairRecordALAC = (kind, id, body = {}) =>
