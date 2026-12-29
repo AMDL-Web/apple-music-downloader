@@ -1242,7 +1242,7 @@ func (a *App) logsCard(sv *store.Server, span int) ui.Element {
 		per   [24]int
 	}
 	lm := ui.NewMemo(func() logsSnap {
-		_ = a.sig.revServer.Get()
+		_ = a.sig.revStatus.Get()
 		e := sv.Errors
 		switch {
 		case e == nil && (sv.ErrorsErr != "" || (sv.Health == nil && sv.HealthErr != "")):
