@@ -78,7 +78,7 @@ export const rules = {
     any: [
       /^apps\/console\//,
       /^internal\/api\/openapi\.yaml$/,
-      /^internal\/(buildinfo|client|config|demo|domain|drm|fontpack|hookpreset|mvstream|outputrule|pathformat|playerrpc|progress|sysproc|themes)\//,
+      /^internal\/(appleurl|buildinfo|client|config|demo|domain|drm|fontpack|hookpreset|mvstream|outputrule|pathformat|playerrpc|progress|sysproc|themes)\//,
       /^go\.(mod|sum)$/,
       /^\.github\/workflows\/(ci|main)\.yml$/,
       /^\.github\/scripts\/changed-paths\./,

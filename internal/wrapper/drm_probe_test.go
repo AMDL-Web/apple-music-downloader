@@ -18,6 +18,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 	"github.com/SyngUp/amcore-hiro-go/fairplay"
+	amwrapper "github.com/SyngUp/amcore-hiro-go/wrapper"
 )
 
 func TestProbeAccountHonorsSelectorAndHealth(t *testing.T) {
@@ -364,5 +365,22 @@ func TestGuardedDRMTransportMarker(t *testing.T) {
 	c := &Client{httpClient: &http.Client{Transport: stubGuardedTransport{}}}
 	if !c.enforcesPublicRemoteURLs() {
 		t.Fatal("enforcesPublicRemoteURLs() = false for SSRFGuarded transport, want true")
+	}
+	// AllowsLoopbackRemoteURLs accepts localhost/127.0.0.1/::1 and rejects
+	// IPv4-mapped IPv6 and non-127.0.0.1 loopback addresses consistently.
+	for _, tc := range []struct {
+		addr string
+		want bool
+	}{
+		{"http://localhost:18080", true},
+		{"http://127.0.0.1:18080", true},
+		{"http://[::1]:18080", true},
+		{"http://[::ffff:127.0.0.1]:18080", false},
+		{"http://127.0.0.2:18080", false},
+	} {
+		cl := &Client{remote: &amwrapper.Client{}, remoteCfg: config.WrapperConfig{Enabled: true, Address: tc.addr}}
+		if got := cl.AllowsLoopbackRemoteURLs(); got != tc.want {
+			t.Errorf("AllowsLoopbackRemoteURLs(%q) = %t, want %t", tc.addr, got, tc.want)
+		}
 	}
 }

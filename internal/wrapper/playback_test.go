@@ -313,3 +313,78 @@ func TestPreparePlaybackRetriesAfterUnreadyRemoteStatus(t *testing.T) {
 		t.Fatalf("recovered jp selection = %+v, want remote jp", sel)
 	}
 }
+
+func TestPlaybackBindingWebPlaybackMusicVideoRejectsUnsafeURLs(t *testing.T) {
+	t.Parallel()
+	var payload atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/status":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "SUCCESS",
+				"data": map[string]any{
+					"ready":        true,
+					"regions":      []string{"jp"},
+					"capabilities": map[string]any{"key": true, "webPlayback": true, "license": true},
+				},
+			})
+		case "/webplayback":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0, "msg": "SUCCESS",
+				"data": payload.Load(),
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c, err := Open(t.TempDir(), OpenOptions{
+		KeyCacheDir: t.TempDir(),
+		Wrapper:     config.WrapperConfig{Enabled: true, Address: srv.URL},
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer c.Close()
+
+	c.PreparePlayback(t.Context(), "", "jp")
+	sel := c.SelectVideoPlayback("", "jp")
+	b, err := c.BindSelection(sel)
+	if err != nil || b == nil {
+		t.Fatalf("BindSelection(%+v) = (%v, %v)", sel, b, err)
+	}
+
+	for i, bad := range []map[string]any{
+		{"adamId": "1", "m3u8": "https://evil.example/master.m3u8"},
+		{"adamId": "2", "m3u8": "http://169.254.169.254/latest/meta-data/"},
+		{"adamId": "3", "m3u8": "http://[::ffff:127.0.0.1]/secret.m3u8"},
+		{"adamId": "4", "m3u8": "file:///etc/passwd"},
+		{
+			"adamId":       "5",
+			"m3u8":         "https://mvod.itunes.apple.com/master.m3u8",
+			"keyServerUrl": "https://evil.example/license",
+		},
+		{
+			"adamId":     "6",
+			"m3u8":       "https://mvod.itunes.apple.com/master.m3u8",
+			"keyCertUrl": "https://evil.example/cert.der",
+		},
+	} {
+		payload.Store(bad)
+		if _, err := b.WebPlaybackMusicVideo(t.Context(), "9100"+string(rune('0'+i))); !errors.Is(err, ErrUnsafeRemoteURL) {
+			t.Errorf("case %d (%v): err = %v, want ErrUnsafeRemoteURL", i, bad, err)
+		}
+	}
+
+	payload.Store(map[string]any{
+		"adamId":       "91999",
+		"m3u8":         "https://mvod.itunes.apple.com/master.m3u8",
+		"keyServerUrl": "https://play.itunes.apple.com/WebObjects/MZPlay.woa/wa/acquireWebPlaybackLicense",
+		"keyCertUrl":   "https://aod.itunes.apple.com/fairplay.cer",
+	})
+	vid, err := b.WebPlaybackMusicVideo(t.Context(), "91999")
+	if err != nil || vid.HLSPlaylistURL != "https://mvod.itunes.apple.com/master.m3u8" {
+		t.Fatalf("valid Apple MV on PlaybackBinding failed: (%+v, %v)", vid, err)
+	}
+}

@@ -27,7 +27,11 @@ func TestProductPlaybackBoundaries(t *testing.T) {
 			t.Fatalf("go list: %v\n%s", err, out)
 		}
 		deps := strings.Fields(string(out))
-		if slices.Contains(deps, "github.com/SyngUp/amcore-hiro-go/player") != target.player {
+		const playerPkg = "github.com/SyngUp/amcore-hiro-go/player"
+		hasPlayer := slices.ContainsFunc(deps, func(dep string) bool {
+			return dep == playerPkg || strings.HasPrefix(dep, playerPkg+"/")
+		})
+		if hasPlayer != target.player {
 			t.Errorf("%s (browser=%t): want embedded player=%t", target.pkg, target.browser, target.player)
 		}
 		for _, pkg := range deps {
@@ -41,7 +45,7 @@ func TestProductPlaybackBoundaries(t *testing.T) {
 
 // TestPackageImportBoundaries enforces the layer rules across internal/:
 //   - internal/ never imports a product under apps/.
-//   - Leaf packages (fairplay, hookpreset, format, ids, buildinfo, sysproc, ext4)
+//   - Leaf packages (appleurl, hookpreset, format, ids, buildinfo, sysproc, ext4)
 //     do not import other internal packages.
 //   - domain, events and client keep narrow internal dependency sets.
 //   - db, jobs, media and demo stay isolated from higher layers they must not
@@ -76,6 +80,7 @@ func TestPackageImportBoundaries(t *testing.T) {
 
 	// 2. Allowlist rules: packages whose internal/* imports are strictly bounded.
 	allowedInternal := map[string][]string{
+		"amdl/internal/appleurl":   nil,
 		"amdl/internal/hookpreset": nil,
 		"amdl/internal/outputrule": {"amdl/internal/buildinfo", "amdl/internal/pathformat"},
 		"amdl/internal/format":     nil,
@@ -85,7 +90,7 @@ func TestPackageImportBoundaries(t *testing.T) {
 		"amdl/internal/ext4":       nil,
 		"amdl/internal/fontpack":   nil,
 		"amdl/internal/themes":     nil,
-		"amdl/internal/drm":        {"amdl/internal/sysproc"},
+		"amdl/internal/drm":        {"amdl/internal/appleurl", "amdl/internal/sysproc"},
 		"amdl/internal/playerrpc":  nil,
 		"amdl/internal/mvstream":   {"amdl/internal/playerrpc"},
 		"amdl/internal/domain":     {"amdl/internal/config"},
