@@ -129,6 +129,7 @@ type Host interface {
 	Sync()
 	SyncGuideDialog()
 	SyncMasterUnloaded() *ui.Signal[bool]
+	SyncStore()
 	ThemeByID(id string) *themes.Theme
 	ThemeEd() *ThemeEditorState
 	Tokens() *uitheme.Tokens
