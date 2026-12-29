@@ -9,10 +9,12 @@ import { html, useState } from '../ui/preact.js';
 import { cancelDownload, retryDownload, deleteDownload, createDownload, resetRecord, deleteRecord } from '../api.js';
 import { recordHash } from '../lib/route.js';
 import { jobTitle, isUnresolved, inputLabel } from '../lib/format.js';
+import { replacementNote } from '../lib/records.js';
 import { rowMenu, actionError, bulkSummary, retryNote } from '../lib/jobactions.js';
 import { useApp, copyText } from '../ui/components.js';
 import { ConfirmDialog } from '../ui/dialogs.js';
 import { MenuButton } from '../ui/menu.js';
+import { useResetPreview } from './reset-preview.js';
 
 const CALLS = { retry: retryDownload, cancel: cancelDownload, pause: cancelDownload, delete: deleteDownload };
 
@@ -55,16 +57,20 @@ export async function runOne(app, action, job) {
 export function JobMenu({ job, href, onLeaving, place, onMove }) {
   const app = useApp();
   const [asking, setAsking] = useState(false);
-  const [again, setAgain] = useState(false);
+  const [again, setAgain] = useState(null);
+  const { preview, cancel } = useResetPreview(app, job.id);
   const [busy, setBusy] = useState(false);
   const name = jobName(job);
   const choose = (id) => {
+    cancel();
     if (id === 'details') app.navigate(href);
     else if (id === 'record') app.navigate(recordHash(job.resource.kind, job.resource.id));
     else if (id === 'copy') copyText(app, job.input);
     else if (id === 'delete') setAsking(true);
-    else if (id === 'again') setAgain(true);
-    else if (id === 'top' || id === 'bottom') onMove(id);
+    else if (id === 'again') {
+      if (job.resource) preview([job.resource], ([slots]) => setAgain({ resource: job.resource, slots }));
+      else setAgain({});
+    } else if (id === 'top' || id === 'bottom') onMove(id);
     else {
       onLeaving(job.id);
       runOne(app, id, job);
@@ -82,14 +88,14 @@ export function JobMenu({ job, href, onLeaving, place, onMove }) {
   const downloadAgain = async () => {
     setBusy(true);
     try {
-      if (job.resource) await resetRecord(job.resource.kind, job.resource.id, { what: 'audio' });
+      if (again.resource) await resetRecord(again.resource.kind, again.resource.id, { what: 'audio', replace_slots: again.slots });
       else await createDownload({ urls: [job.input], overrides: { ...(job.overrides || {}) } });
       app.toast({ message: `Downloading “${jobTitle(job)}” again`, role: 'success' });
     } catch (error) {
       app.toast({ message: actionError('again', error), role: 'danger' });
     }
     setBusy(false);
-    setAgain(false);
+    setAgain(null);
   };
   const short = name.length > TITLE_MAX ? `${name.slice(0, TITLE_MAX - 1)}…` : name;
   return [
@@ -122,8 +128,8 @@ export function JobMenu({ job, href, onLeaving, place, onMove }) {
           busyLabel="Queueing…"
           busy=${busy}
           onConfirm=${downloadAgain}
-          onCancel=${() => setAgain(false)}
-        >${job.resource ? 'Replaces its downloaded files.' : 'Queues its link again.'}</${ConfirmDialog}>`
+          onCancel=${() => setAgain(null)}
+        >${again.resource ? replacementNote(again.slots.length) : 'Queues its link again.'}</${ConfirmDialog}>`
       : null,
   ];
 }

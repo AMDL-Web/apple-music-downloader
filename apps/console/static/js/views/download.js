@@ -38,6 +38,7 @@ import { AskDialog } from './download-ask.js';
 import { downloadAsks, hasAsks, answerOverrides } from '../lib/download-ask.js';
 import { markedFiles } from '../lib/marks.js';
 import { runAgain } from './download-again.js';
+import { useResetPreview } from './reset-preview.js';
 
 // The quality choice lasts for the tab too, so the next album can follow
 // with the same one: a PRESETS id or 'custom' with its values.
@@ -179,6 +180,7 @@ export function DownloadPage({ route }) {
   const [, setProbed] = useState(0);
   const [confirm, setConfirm] = useState(null);
   const [asking, setAsking] = useState(null);
+  const { preview, cancel } = useResetPreview(app, text);
 
   /**
    * Runs a download, after the questions it asks (lib/download-ask.js):
@@ -188,12 +190,23 @@ export function DownloadPage({ route }) {
    * sends a plain download with the page's overrides and the answer's.
    */
   const askFirst = ({ type, title, name, traits, again = 0, mark = null, songs, run, onAgain }) => {
+    cancel();
     const priority = defaults ? defaults.quality_priority : [];
-    const asks = downloadAsks({ type, traits, priority, follow: choice.preset === 'follow', again });
-    const go = (answer) =>
-      again && mark && mark.resource
-        ? runAgain({ app, resource: mark.resource, songs, answer, name, noteSubmitted }).then((result) => result && onAgain && onAgain(result))
-        : run({ ...overrides, ...answerOverrides({ ...answer, priority }) });
+    if (again && mark?.resource) {
+      const resource = mark.resource;
+      preview([{ ...resource, slot: 'main', songs }], ([replaceSlots]) => {
+        if (!replaceSlots.length) {
+          app.toast({ message: 'Downloaded files changed. Refresh and try again.', role: 'warning' });
+          return;
+        }
+        const asks = downloadAsks({ type, traits, priority, again: replaceSlots.length });
+        const go = (answer) => runAgain({ app, resource, songs, replaceSlots, answer, name, noteSubmitted }).then((result) => result && onAgain && onAgain(result));
+        setAsking({ title, asks, go });
+      });
+      return;
+    }
+    const asks = downloadAsks({ type, traits, priority, follow: choice.preset === 'follow' });
+    const go = (answer) => run({ ...overrides, ...answerOverrides({ ...answer, priority }) });
     if (!hasAsks(asks)) go({});
     else setAsking({ title, asks, go });
   };

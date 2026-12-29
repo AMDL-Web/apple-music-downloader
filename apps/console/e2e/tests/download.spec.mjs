@@ -1,5 +1,67 @@
 import { test, expect, open } from './fixtures.mjs';
 
+test('a song confirmation only covers its main file, and adding a quality never resets it', async ({ page }) => {
+  const resource = { kind: 'album', id: '701', state: 'complete', tracks_done: 2, tracks_wanted: 2, song_state: 'done' };
+  const hit = { id: '101', name: 'First', type: 'song', artist_name: 'North', url: 'https://music.apple.com/us/album/a/701?i=101', resource };
+  const tracks = ['101', '102'].map((song_id) => ({ song_id, files: [{ slot: 'main', audio_state: 'done' }, { slot: 'alac', audio_state: 'done' }] }));
+  const writes = [];
+  await page.route('**/api/v1/search?*', (r) => r.fulfill({ json: { term: 'North', songs: { items: [hit] } } }));
+  await page.route('**/api/v1/lookup', (r) => r.fulfill({ json: { ...hit, title: hit.name } }));
+  await page.route('**/api/v1/library/albums/701', (r) => r.fulfill({ json: { id: resource.id, tracks } }));
+  await page.route('**/api/v1/library/albums/701/*', (r) => {
+    writes.push([new URL(r.request().url()).pathname.split('/').pop(), r.request().postDataJSON()]);
+    return r.fulfill({ json: { slots: 0, job: null } });
+  });
+  await open(page, '#/new?q=North&group=songs');
+  const again = page.getByRole('button', { name: 'Download First again' });
+  const dialog = page.getByRole('alertdialog');
+  await again.click();
+  await dialog.getByRole('button', { name: 'Download again' }).click();
+  await expect.poll(() => writes.length).toBe(1);
+  await again.click();
+  await dialog.getByRole('combobox').selectOption('aac');
+  await dialog.getByRole('button', { name: 'Add quality' }).click();
+  await expect.poll(() => writes.length).toBe(2);
+  await page.getByRole('textbox', { name: 'Search or paste links' }).fill(hit.url);
+  await page.getByRole('region', { name: 'Detected links' }).getByRole('button', { name: 'Download again' }).click();
+  await dialog.getByRole('button', { name: 'Download again' }).click();
+  await expect.poll(() => writes.length).toBe(3);
+  expect(writes).toEqual([
+    ['reset', { what: 'audio', slot: 'main', songs: ['101'], replace_slots: ['101:main'] }],
+    ['download', { codec: 'aac', songs: ['101'] }],
+    ['reset', { what: 'audio', slot: 'main', songs: ['101'], replace_slots: ['101:main'] }],
+  ]);
+});
+
+test('bulk Download again binds each record to its own files at confirmation', async ({ page }) => {
+  const items = ['701', '702'].map((id) => ({
+    id, name: 'Album ' + id, state: 'complete', tracks_done: 1, tracks_wanted: 1, activity_at: '2026-03-14T14:59:57Z',
+  }));
+  const writes = {};
+  let changed = false;
+  await page.route('**/api/v1/library/albums?*', (r) => r.fulfill({ json: { items, total: items.length } }));
+  for (const { id } of items) {
+    await page.route('**/api/v1/library/albums/' + id, (r) => {
+      const tracks = (changed ? [id, '999'] : [id]).map((song_id) => ({ song_id, files: [{ slot: 'main', audio_state: 'done' }] }));
+      return r.fulfill({ json: { id, tracks } });
+    });
+    await page.route('**/api/v1/library/albums/' + id + '/reset', (r) => {
+      writes[id] = r.request().postDataJSON();
+      return r.fulfill({ status: 409, json: { error: { code: 'overwrite_changed', message: 'Review the files again' } } });
+    });
+  }
+  await open(page, '#/queue?tab=done');
+  await page.getByRole('button', { name: 'Select', exact: true }).click();
+  for (const item of items) await page.getByRole('checkbox', { name: 'Select ' + item.name }).check();
+  await page.getByRole('button', { name: 'Download again 2' }).click();
+  const confirm = page.getByRole('alertdialog').getByRole('button', { name: 'Download 2 again' });
+  await expect(confirm).toBeVisible();
+  changed = true;
+  await confirm.click();
+  await expect.poll(() => Object.keys(writes).length).toBe(2);
+  for (const item of items) expect(writes[item.id]).toEqual({ what: 'audio', replace_slots: [item.id + ':main'] });
+});
+
 test('search the catalog and start an album download', async ({ page }) => {
   await open(page, '#/');
   await page.getByRole('link', { name: 'New download' }).click();

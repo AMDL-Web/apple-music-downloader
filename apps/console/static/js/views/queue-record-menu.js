@@ -7,7 +7,8 @@
 
 import { html, useState } from '../ui/preact.js';
 import { pauseRecord, resumeRecord, resetRecord, deleteRecord, cancelDownload } from '../api.js';
-import { recordTitle, resetNote, retryScope } from '../lib/records.js';
+import { recordTitle, resetNote, retryScope, replacementNote } from '../lib/records.js';
+import { useResetPreview } from './reset-preview.js';
 import { recordMenu, recordLink } from '../lib/queue-rows.js';
 import { actionError } from '../lib/jobactions.js';
 import { useApp, copyText } from '../ui/components.js';
@@ -23,7 +24,8 @@ const TITLE_MAX = 48;
  */
 export function RecordMenu({ row, href, onLeaving, place, onMove }) {
   const app = useApp();
-  const [ask, setAsk] = useState('');
+  const [ask, setAsk] = useState(null);
+  const { preview, cancel } = useResetPreview(app, row.id);
   const [busy, setBusy] = useState(false);
   const { kind, record: r, live } = row;
   const name = recordTitle(r);
@@ -35,17 +37,17 @@ export function RecordMenu({ row, href, onLeaving, place, onMove }) {
       const out = await fn();
       if (done) app.toast({ message: typeof done === 'function' ? done(out) : done, role: 'success' });
       if (app.recordsChanged) app.recordsChanged();
-      return true;
     } catch (e) {
       fail(e);
-      return false;
     }
   };
   const choose = (id) => {
+    cancel();
     if (id === 'details') app.navigate(href);
     else if (id === 'top' || id === 'bottom') onMove(id);
     else if (id === 'copy') copyText(app, link);
-    else if (id === 'again' || id === 'remove') setAsk(id);
+    else if (id === 'remove') setAsk({ id });
+    else if (id === 'again') preview([{ kind, id: r.id }], ([slots]) => setAsk({ id, slots }));
     else if (id === 'pause') {
       onLeaving(row.id);
       // A run under way is cancelled, which pauses its record, as Activity always did.
@@ -61,14 +63,11 @@ export function RecordMenu({ row, href, onLeaving, place, onMove }) {
   const confirm = async () => {
     setBusy(true);
     onLeaving(row.id);
-    const ok =
-      ask === 'remove'
-        ? await act(() => deleteRecord(kind, r.id), `Removed “${short}” from amdl`)
-        : await act(() => resetRecord(kind, r.id, { what: 'audio' }), (out) => resetNote(out, r, `Downloading “${short}” again`));
+    if (ask.id === 'remove') await act(() => deleteRecord(kind, r.id), `Removed “${short}” from amdl`);
+    else await act(() => resetRecord(kind, r.id, { what: 'audio', replace_slots: ask.slots }), (out) => resetNote(out, r, `Downloading “${short}” again`));
     setBusy(false);
-    if (ok || ask === 'remove') setAsk('');
+    setAsk(null);
   };
-  const done = r.tracks_done || 0;
   return [
     html`<${MenuButton}
       key="menu"
@@ -79,7 +78,7 @@ export function RecordMenu({ row, href, onLeaving, place, onMove }) {
       items=${recordMenu(r, live, place, link)}
       onChoose=${choose}
     />`,
-    ask === 'remove'
+    ask?.id === 'remove'
       ? html`<${ConfirmDialog}
           key="remove"
           title=${`Remove “${short}” from amdl?`}
@@ -88,10 +87,10 @@ export function RecordMenu({ row, href, onLeaving, place, onMove }) {
           danger
           busy=${busy}
           onConfirm=${confirm}
-          onCancel=${() => setAsk('')}
+          onCancel=${() => setAsk(null)}
         >The files stay.</${ConfirmDialog}>`
       : null,
-    ask === 'again'
+    ask?.id === 'again'
       ? html`<${ConfirmDialog}
           key="again"
           title=${`Download “${short}” again?`}
@@ -99,8 +98,8 @@ export function RecordMenu({ row, href, onLeaving, place, onMove }) {
           busyLabel="Queueing…"
           busy=${busy}
           onConfirm=${confirm}
-          onCancel=${() => setAsk('')}
-        >${`Replaces the ${done} downloaded ${done === 1 ? 'file' : 'files'} once each new copy is complete.`}</${ConfirmDialog}>`
+          onCancel=${() => setAsk(null)}
+        >${replacementNote(ask.slots.length)}</${ConfirmDialog}>`
       : null,
   ];
 }

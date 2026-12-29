@@ -2,6 +2,8 @@
 // how many are in flight, and collect every outcome instead of stopping at
 // the first failure.
 
+export const BULK_LIMIT = 4;
+
 /**
  * Calls `fn(item, index)` for every item with at most `n` calls in flight and
  * resolves, once all have settled, to one outcome per item in input order:

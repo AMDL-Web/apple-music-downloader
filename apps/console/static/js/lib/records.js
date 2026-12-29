@@ -13,6 +13,33 @@ export function retryScope(kind, record) {
   return { what: 'audio', states: ['failed', 'given_up', 'missing'] };
 }
 
+/**
+ * The exact files covered by an audio reset confirmation. A playlist can
+ * list a song more than once. As in format.SlotHasExistingFile, a failed
+ * retry may still have an earlier copy, while a missing file is gone.
+ */
+export function replacementSlots(record, { songs, slot } = {}) {
+  const only = songs && new Set(songs);
+  const keys = new Set();
+  for (const track of record.tracks || []) {
+    if (only && !only.has(track.song_id)) continue;
+    for (const f of track.files || []) {
+      const name = f.slot || 'main';
+      if (slot && name !== slot) continue;
+      if (f.audio_state === 'missing') continue;
+      if (f.audio_state === 'done' || (f.path?.trim() && (!f.audio_state || f.completed_at))) {
+        keys.add(`${track.song_id}:${name}`);
+      }
+    }
+  }
+  return [...keys];
+}
+
+export function replacementNote(n) {
+  if (!n) return 'Downloads every track again.';
+  return n === 1 ? 'Replaces the file when the new copy is ready.' : `Replaces ${count(n)} files as each download finishes.`;
+}
+
 /** A record's title: its name, or its id while it was never read. */
 export const recordTitle = (r) => (r && r.name ? r.name : r ? `Not read yet · ${r.id}` : '');
 
