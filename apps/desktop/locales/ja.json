@@ -1230,6 +1230,7 @@
   "updaterErrNoManifest": "このリリースの自動アップデートマニフェストが見つかりません（HTTP 404）。リリースページで確認してください。",
   "updaterErrMainNoManifest": "このプラットフォーム向けの Main 更新マニフェストがありません（HTTP 404）。後で再試行してください。",
   "updaterErrRateLimit": "GitHub のレート制限に達しました（HTTP 429）。後で再試行するかリリースページを開いてください。",
+  "updaterErrServerRateLimit": "アップデートサーバーのレート制限に達しました（HTTP 429）。しばらくしてから再試行してください。",
   "updaterErrRefused": "GitHub によりリクエストが拒否されました（HTTP 403）。後で再試行するかリリースページを開いてください。",
   "updaterErrServerUnavailable": "アップデートサーバーが一時的に利用できません。しばらくしてから再試行してください。",
   "updaterErrStalled": "データ受信が停止したためダウンロードが中断されました。再試行してください。",

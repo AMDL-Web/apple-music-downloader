@@ -972,24 +972,37 @@ func (b *stalledBody) Close() error {
 }
 
 func getGitHubJSON(ctx context.Context, hc *http.Client, u string, dst any) error {
+	_, err := getGitHubJSONWithReset(ctx, hc, u, dst, time.Now)
+	return err
+}
+
+func getGitHubJSONWithReset(ctx context.Context, hc *http.Client, u string, dst any, now func() time.Time) (time.Time, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", releaseUserAgent())
 	resp, err := hc.Do(req)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return nil
+		return time.Time{}, nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return githubAPIError(resp)
+		apiErr := githubAPIError(resp)
+		var resetAt time.Time
+		if errors.Is(apiErr, errGitHubRateLimit) {
+			if now == nil {
+				now = time.Now
+			}
+			resetAt = parseGitHubRateLimitReset(resp, now())
+		}
+		return resetAt, apiErr
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, maxAPIResponseSize)).Decode(dst)
+	return time.Time{}, json.NewDecoder(io.LimitReader(resp.Body, maxAPIResponseSize)).Decode(dst)
 }
 
 func githubAPIError(resp *http.Response) error {

@@ -1230,6 +1230,7 @@
   "updaterErrNoManifest": "当前版本未找到自动更新清单（HTTP 404），请打开发布页手动检查。",
   "updaterErrMainNoManifest": "当前平台暂无 Main 更新清单（HTTP 404），请稍后重试。",
   "updaterErrRateLimit": "已触发 GitHub 请求频率限制（HTTP 429），请稍后重试或打开发布页。",
+  "updaterErrServerRateLimit": "已触发更新服务器请求频率限制（HTTP 429），请稍后重试。",
   "updaterErrRefused": "GitHub 拒绝了更新请求（HTTP 403），请稍后重试或打开发布页。",
   "updaterErrServerUnavailable": "更新服务器暂时不可用，请稍后重试。",
   "updaterErrStalled": "连接停止传输数据导致下载停滞，请重试。",
