@@ -1,0 +1,113 @@
+name: Ubuntu test dependencies
+description: >-
+  Install the ffmpeg test oracle or CJK fonts from Ubuntu. Cache only .deb
+  archives so apt still checks packages against the signed Ubuntu index.
+  Start in the background while Go and Node set up, then wait before testing.
+
+inputs:
+  phase:
+    description: start, wait, or install (start and wait in one step)
+    required: true
+  package:
+    description: ffmpeg or fonts-noto-cjk
+    default: ffmpeg
+  save:
+    description: >-
+      Whether to save downloaded .deb packages to the weekly cache. Auto saves
+      only on non-PR runs. True always saves. False restores only.
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve Ubuntu cache key
+      id: os
+      shell: bash
+      env:
+        PACKAGE: ${{ inputs.package }}
+        PHASE: ${{ inputs.phase }}
+        SAVE_INPUT: ${{ inputs.save }}
+        EVENT_NAME: ${{ github.event_name }}
+      run: |
+        set -eu
+        case "$PACKAGE" in ffmpeg|fonts-noto-cjk) ;; *) exit 2 ;; esac
+        case "$PHASE" in start|wait|install) ;; *) exit 2 ;; esac
+        codename=$(. /etc/os-release && printf '%s' "${VERSION_CODENAME:-ubuntu}")
+        should_save=false
+        if [ "$SAVE_INPUT" = true ] || { [ "$SAVE_INPUT" = auto ] && [ "$EVENT_NAME" != pull_request ] && [ "$EVENT_NAME" != pull_request_target ]; }; then
+          should_save=true
+        fi
+        {
+          echo "prefix=apt-$PACKAGE-v1-$RUNNER_OS-$RUNNER_ARCH-$codename-"
+          echo "week=$(date -u +%G-W%V)"
+          echo "should_save=$should_save"
+          echo "deb_dir=$RUNNER_TEMP/$PACKAGE-debs"
+        } >> "$GITHUB_OUTPUT"
+        if [ "$PHASE" != wait ]; then
+          rm -f "$RUNNER_TEMP/$PACKAGE.rc" "$RUNNER_TEMP/$PACKAGE.need-save"
+          if [ "$PACKAGE" = fonts-noto-cjk ] && command -v fc-list >/dev/null && [ -n "$(fc-list :lang=ja)" ]; then
+            echo 0 > "$RUNNER_TEMP/$PACKAGE.rc"
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+        fi
+
+    - name: Restore cached .deb archives
+      id: restore
+      if: inputs.phase != 'wait' && steps.os.outputs.ready != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: ${{ steps.os.outputs.deb_dir }}
+        key: ${{ steps.os.outputs.prefix }}${{ steps.os.outputs.week }}
+        restore-keys: ${{ steps.os.outputs.prefix }}
+
+    - name: Install test dependency in the background
+      if: inputs.phase != 'wait' && steps.os.outputs.ready != 'true'
+      shell: bash
+      env:
+        PACKAGE: ${{ inputs.package }}
+        CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+      run: |
+        if [ "$CACHE_HIT" != true ]; then
+          touch "$RUNNER_TEMP/$PACKAGE.need-save"
+        fi
+        nohup setsid bash "$GITHUB_ACTION_PATH/install.sh" "$PACKAGE" </dev/null >"$RUNNER_TEMP/$PACKAGE.log" 2>&1 &
+
+    - name: Wait for test dependency
+      id: wait
+      if: inputs.phase != 'start'
+      shell: bash
+      env:
+        PACKAGE: ${{ inputs.package }}
+        DEB_DIR: ${{ steps.os.outputs.deb_dir }}
+      run: |
+        # Allow three bounded fetches, their kill grace and a local install.
+        for _ in $(seq 720); do
+          [ -f "$RUNNER_TEMP/$PACKAGE.rc" ] && break
+          sleep 1
+        done
+        rc=$(cat "$RUNNER_TEMP/$PACKAGE.rc" 2>/dev/null || echo timeout)
+        if [ "$rc" != 0 ]; then
+          echo "::error::$PACKAGE installation failed ($rc)"
+          tail -40 "$RUNNER_TEMP/$PACKAGE.log" || true
+          exit 1
+        fi
+        if [ "$PACKAGE" = ffmpeg ]; then
+          ffmpeg -version | head -1
+          ffprobe -version | head -1
+        elif [ -z "$(fc-list :lang=ja)" ]; then
+          echo "::error::fontconfig cannot find a Japanese font after installing $PACKAGE"
+          exit 1
+        fi
+        if [ "${{ steps.os.outputs.should_save }}" = true ] && [ -f "$RUNNER_TEMP/$PACKAGE.need-save" ]; then
+          # Only complete archives belong in the cache.
+          sudo rm -rf "$DEB_DIR/partial" "$DEB_DIR/lock"
+          echo "need_save=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Save .deb cache
+      if: steps.os.outputs.should_save == 'true' && steps.wait.outputs.need_save == 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      continue-on-error: true
+      with:
+        path: ${{ steps.os.outputs.deb_dir }}
+        key: ${{ steps.os.outputs.prefix }}${{ steps.os.outputs.week }}
