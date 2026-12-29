@@ -85,6 +85,9 @@ func assertZeroDiagnostics(t *testing.T, tt *ui.Tester, label string) {
 	if sw := tt.StoreWrites(); len(sw) > 0 {
 		t.Errorf("[%s] StoreWrites (%d): %v", label, len(sw), sw)
 	}
+	if dm := tt.DisposedMemos(); len(dm) > 0 {
+		t.Errorf("[%s] DisposedMemos (%d): %v", label, len(dm), dm)
+	}
 }
 
 func settleTester(tt *ui.Tester) {

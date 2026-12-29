@@ -115,6 +115,7 @@ export const HEAVY_UI_RENDER_PKGS = new Set([
 ]);
 
 export const DESKTOP_UI_PKG = importPathToRelSpec(DESKTOP_UI_IMPORT);
+export const UI_ACCESS_TEST_PATTERN = '^Test(A11y|Toast|ReactiveBudget|MyGoMigration|AstraR5)';
 
 const UI_BEHAVIOR_TESTS = Object.freeze([
   'TestPost28RedownloadPreviewAndExecutionParity',
@@ -456,6 +457,7 @@ export function planVerification(rawFiles, graph, opts = {}) {
       vetWasm: false,
       mygoVet: false,
       i18nCheck: false,
+      accessCheck: false,
       gpuVisual: false,
       lintPkgs: [],
       lintWorkflows,
@@ -553,6 +555,7 @@ export function planVerification(rawFiles, graph, opts = {}) {
     vetWasm: touchesDesktop,
     mygoVet: touchesDesktop,
     i18nCheck: touchesDesktop,
+    accessCheck: runHeavyUI && testRunSet.has(DESKTOP_UI_PKG),
     gpuVisual: runHeavyUI,
     lintPkgs: affectedSpecs,
     lintWorkflows,
@@ -784,6 +787,17 @@ async function executePlan(plan, {
       return r.code || 1;
     }
     console.log(`  ok go test UI behavior (${plan.uiBehaviorTests.length} tests, ${(r.ms / 1000).toFixed(2)}s)`);
+  }
+  if (plan.accessCheck) {
+    const r = await runCmd('go test (access-check)', GO_BIN, [
+      'test', ...GO_BUILD_FLAGS, '-count=1', '-run', UI_ACCESS_TEST_PATTERN, DESKTOP_UI_PKG,
+    ], { env: { MYGO_CHECK_ACCESS: '1', AMDL_SKIP_GPU_TESTS: '1' }, capture: true });
+    if (r.code !== 0) {
+      writeErr(`FAIL go test (access-check, ${(r.ms / 1000).toFixed(2)}s):\n`);
+      if (r.output?.trim()) writeErr(`${r.output.trim()}\n`);
+      return r.code;
+    }
+    console.log(`  ok go test access-check (${(r.ms / 1000).toFixed(2)}s)`);
   }
   if (plan.testCompileOnlyPkgs.length > 0) {
     const r = await runCmd('go test (compile-only)', GO_BIN, ['test', ...GO_BUILD_FLAGS, '-run', '^$', ...plan.testCompileOnlyPkgs], { capture: true });

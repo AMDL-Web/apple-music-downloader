@@ -28,7 +28,7 @@ DEV_DIR := data/dev
 DEV_LISTEN := 127.0.0.1:18080
 DOCKER_IMAGE ?= amdl-backend:dev
 
-.PHONY: help build build-amdl run dev fmt fmt-check vet vet-native vet-cross ci-checks i18n-check tui-web wasm-console desktop-web-app test test-ci test-short cover race lint lint-workflows lint-shell lint-release-notes release-notes-draft vuln node-test verify verify-gpu verify-gpu-publish verify-changed check console-e2e upgradecheck docker dist dist-check desktop desktop-web site
+.PHONY: help build build-amdl run dev fmt fmt-check vet vet-native vet-cross ci-checks i18n-check check-access tui-web wasm-console desktop-web-app test test-ci test-short cover race lint lint-workflows lint-shell lint-release-notes release-notes-draft vuln node-test verify verify-gpu verify-gpu-publish verify-changed check console-e2e upgradecheck docker dist dist-check desktop desktop-web site
 
 help: ## List the targets
 	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{ printf "  %-13s %s\n", $$1, $$2 }'
@@ -212,9 +212,18 @@ node-test: ## Run the Node tests for release tooling, the guard hook, console JS
 i18n-check: ## Check desktop i18n catalogs and generated bindings for drift
 	cd apps/desktop && $(GO) tool mygo i18n check -generated
 
+# Targeted MYGO_CHECK_ACCESS=1 verification on a11y/toast/reactive/migration UI
+# suites plus all UI subpackages (avoids full-suite overhead and an upstream
+# MyGo 1-ULP float32 accessReuse rounding mismatch on deep Settings scrolls).
+UI_ACCESS_TEST_PATTERN ?= ^Test(A11y|Toast|ReactiveBudget|MyGoMigration|AstraR5)
+check-access: ## Verify MyGo incremental accessibility tree parity (MYGO_CHECK_ACCESS=1)
+	@subpkgs="$$($(GO) list ./apps/desktop/internal/ui/... | grep -vx 'amdl/apps/desktop/internal/ui')" && test -n "$$subpkgs" || { echo "check-access: no UI subpackages" >&2; exit 1; }; \
+	AMDL_SKIP_GPU_TESTS=1 MYGO_CHECK_ACCESS=1 $(GO) test $(GO_BUILD_FLAGS) -count=1 -run '$(UI_ACCESS_TEST_PATTERN)' ./apps/desktop/internal/ui && \
+	AMDL_SKIP_GPU_TESTS=1 MYGO_CHECK_ACCESS=1 $(GO) test $(GO_BUILD_FLAGS) -count=1 $$subpkgs
+
 # The developer subset omits packaging, the browser build and the vulnerability scan.
 COMMON_CHECKS = vet i18n-check lint
-verify: fmt-check $(COMMON_CHECKS) test node-test lint-workflows lint-shell lint-release-notes ## Run local checks, including GPU tests when available
+verify: fmt-check $(COMMON_CHECKS) test check-access node-test lint-workflows lint-shell lint-release-notes ## Run local checks, including GPU tests when available
 	@GO="$(GO)" GO_BUILD_FLAGS="$(GO_BUILD_FLAGS)" node .github/scripts/verify-changed.mjs --gpu-auto $(if $(VERIFY_BASE),--base "$(VERIFY_BASE)",)
 
 .PHONY: verify-gpu verify-gpu-publish gpu-diff ui-geometry-audit
