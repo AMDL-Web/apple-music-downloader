@@ -5,17 +5,15 @@ package buildinfo
 
 import (
 	"runtime/debug"
-	"strconv"
 	"strings"
 	"time"
 )
 
-// Version, Commit, BuildDate and Revision are stamped at build time with
+// Version, Commit and BuildDate are stamped at build time with
 //
 //	-ldflags "-X amdl/internal/buildinfo.Version=v2.0.0
 //	          -X amdl/internal/buildinfo.Commit=a6a6b46
-//	          -X amdl/internal/buildinfo.BuildDate=2026-10-28T12:00:00Z
-//	          -X amdl/internal/buildinfo.Revision=762"
+//	          -X amdl/internal/buildinfo.BuildDate=2026-10-28T12:00:00Z"
 //
 // as the Makefile and the Dockerfile do. Read them through Get, which fills an
 // unset Commit or BuildDate from the VCS stamp of the go command.
@@ -23,7 +21,6 @@ var (
 	Version   = "dev"
 	Commit    = ""
 	BuildDate = ""
-	Revision  = ""
 )
 
 // StartedAt is when this process started, in UTC.
@@ -43,9 +40,6 @@ type Info struct {
 	// BuildDate is an RFC 3339 UTC timestamp, empty when unknown. Without
 	// -ldflags it is the commit time from the VCS stamp, not the build time.
 	BuildDate string
-	// Revision is the monotonic first-parent commit count on main when
-	// stamped at release/build time, or 0 when unavailable.
-	Revision int
 }
 
 // Get returns the stamped build info, falling back to the vcs.revision and
@@ -60,23 +54,16 @@ func Get() Info {
 	if info, ok := debug.ReadBuildInfo(); ok {
 		settings = info.Settings
 	}
-	return resolveWithRevision(Version, Commit, BuildDate, Revision, settings)
+	return resolve(Version, Commit, BuildDate, settings)
 }
 
 // resolve combines the -ldflags values with the VCS build settings; an
 // explicitly stamped value always wins.
 func resolve(version, commit, buildDate string, settings []debug.BuildSetting) Info {
-	return resolveWithRevision(version, commit, buildDate, "", settings)
-}
-
-func resolveWithRevision(version, commit, buildDate, revisionStr string, settings []debug.BuildSetting) Info {
 	info := Info{
 		Version:   strings.TrimSpace(version),
 		Commit:    strings.TrimSpace(commit),
 		BuildDate: strings.TrimSpace(buildDate),
-	}
-	if n, err := strconv.Atoi(strings.TrimSpace(revisionStr)); err == nil && n > 0 {
-		info.Revision = n
 	}
 	if info.Version == "" {
 		info.Version = "dev"

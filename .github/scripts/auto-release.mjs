@@ -9,6 +9,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { lintReleaseNotesContent } from './lint-release-notes.mjs';
+import { compareSemver } from './inject-manifest-notes.mjs';
+import { RELEASE_TAG_RE } from './desktop-release-matrix.mjs';
 
 export const VERSION_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 export const SUBJECT_RE = /^release:\s+(v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\s+\(#(\d+)\))?$/;
@@ -171,6 +173,30 @@ function findMatchingMergedPR(pulls, sha, expectedNumber = null) {
   return merged[0] || null;
 }
 
+export function assertMonotonicReleaseVersion(version, existingTags = []) {
+  const v = String(version || '').trim();
+  if (!RELEASE_TAG_RE.test(v)) {
+    throw new Error(
+      `Invalid release version "${v}": expected vX.Y.Z or vX.Y.Z-rc.N (no leading zeros or arbitrary prerelease labels).`
+    );
+  }
+  const semverTags = existingTags
+    .map((t) => String(t || '').trim())
+    .filter((t) => VERSION_RE.test(t));
+  let highest = '';
+  for (const tag of semverTags) {
+    if (!highest || compareSemver(tag, highest) > 0) {
+      highest = tag;
+    }
+  }
+  if (highest && compareSemver(v, highest) <= 0) {
+    throw new Error(
+      `Refusing to release ${v}: version must be strictly greater than the highest existing release tag ${highest}.`
+    );
+  }
+  return { version: v, highestExisting: highest };
+}
+
 export function resolveAutoRelease({
   sha,
   headCommitMessage,
@@ -181,6 +207,7 @@ export function resolveAutoRelease({
   fetchPull = null,
   fetchPullsForCommit = null,
   tagExists = () => false,
+  listTags = null,
   readNotes = defaultReadNotes,
 }) {
   if (forced) {
@@ -258,6 +285,7 @@ export function resolveAutoRelease({
   if (tagExists(version)) {
     throw new Error(`Tag ${version} already exists; refusing duplicate auto-release.`);
   }
+  assertMonotonicReleaseVersion(version, listTags ? listTags() : []);
 
   checkReleaseNotesPolicy({ version, notesDir, readNotes });
 
@@ -302,6 +330,25 @@ function gitTagExists(version) {
   }
 }
 
+function listRemoteReleaseTags() {
+  const stdout = execFileSync('git', ['ls-remote', '--tags', '--refs', 'origin', 'refs/tags/v*'], {
+    encoding: 'utf8',
+    timeout: 20000,
+    maxBuffer: 4 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const tags = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const tab = line.indexOf('\t');
+    if (tab === -1) continue;
+    const ref = line.slice(tab + 1).trim();
+    if (ref.startsWith('refs/tags/')) {
+      tags.push(ref.slice('refs/tags/'.length));
+    }
+  }
+  return tags;
+}
+
 function formatOutputs(res) {
   if (!res.shouldRelease) {
     return 'should_release=false\nforce_full_ci=false\n';
@@ -330,6 +377,23 @@ function isMainModule(metaUrl) {
 }
 
 if (isMainModule(import.meta.url)) {
+  const args = process.argv.slice(2);
+  if (args[0] === '--check-version') {
+    const version = args[1] ?? '';
+    try {
+      const { highestExisting } = assertMonotonicReleaseVersion(version, listRemoteReleaseTags());
+      console.log(
+        highestExisting
+          ? `Verified monotonic release version ${version} (> ${highestExisting}).`
+          : `Verified release version ${version} (no prior tags).`
+      );
+      process.exit(0);
+    } catch (err) {
+      console.error(`::error::${err.message}`);
+      process.exit(1);
+    }
+  }
+
   const repo = process.env.GITHUB_REPOSITORY;
   const sha = process.env.GITHUB_SHA;
   const eventPath = process.env.GITHUB_EVENT_PATH;
@@ -349,6 +413,7 @@ if (isMainModule(import.meta.url)) {
       fetchPull: repo ? (num) => ghApiJson(`repos/${repo}/pulls/${num}`) : null,
       fetchPullsForCommit: repo ? (commitSha) => ghApiJson(`repos/${repo}/commits/${commitSha}/pulls`) : null,
       tagExists: gitTagExists,
+      listTags: listRemoteReleaseTags,
     });
     const out = formatOutputs(res);
     if (process.env.GITHUB_OUTPUT) {

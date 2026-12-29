@@ -185,13 +185,13 @@ type githubAsset struct {
 	BrowserDownloadURL string `json:"browser_download_url"`
 }
 
-// RC builds can be published out of SemVer order. A publication timestamp
-// selects a candidate, while commit ancestry determines eligibility.
+// Releases strictly advance SemVer on main, so SemVer order is authoritative
+// with publication timestamp only as a tiebreaker.
 func newerRelease(date time.Time, tag string, other time.Time, otherTag string) bool {
-	if !date.Equal(other) {
-		return date.After(other)
+	if c := CompareVersions(tag, otherTag); c != 0 {
+		return c > 0
 	}
-	return CompareVersions(tag, otherTag) > 0
+	return date.After(other)
 }
 
 type githubRelease struct {
@@ -505,7 +505,7 @@ func checkGitHubReleaseFromWeb(ctx context.Context, hc *http.Client, downloadBas
 			if relURL == "" {
 				relURL = ReleaseURL(repo, ver)
 			}
-			notes := enrichFromWebManifest(ctx, &webClient, manifestURL, ver)
+			notes := fetchWebManifestNotes(ctx, &webClient, manifestURL)
 			return &Release{
 				Version:    ver,
 				Notes:      notes,
@@ -529,7 +529,7 @@ func checkGitHubReleaseFromWeb(ctx context.Context, hc *http.Client, downloadBas
 	if err != nil || !exists {
 		return nil, err
 	}
-	notes := enrichFromWebManifest(ctx, &webClient, manifestURL, ver)
+	notes := fetchWebManifestNotes(ctx, &webClient, manifestURL)
 	return &Release{
 		Version:    ver,
 		Notes:      notes,
@@ -537,10 +537,10 @@ func checkGitHubReleaseFromWeb(ctx context.Context, hc *http.Client, downloadBas
 	}, nil
 }
 
-// enrichFromWebManifest best-effort reads revision, commit, and structured
-// notes from a GitHub Release's static update-<target>.json asset (served from
-// github.com CDN without touching api.github.com).
-func enrichFromWebManifest(ctx context.Context, hc *http.Client, manifestURL, expectedVersion string) string {
+// fetchWebManifestNotes best-effort reads structured release notes from a
+// GitHub Release's static update-<target>.json asset (served from github.com
+// CDN without touching api.github.com).
+func fetchWebManifestNotes(ctx context.Context, hc *http.Client, manifestURL string) string {
 	if hc == nil || strings.TrimSpace(manifestURL) == "" {
 		return ""
 	}
@@ -564,19 +564,11 @@ func enrichFromWebManifest(ctx context.Context, hc *http.Client, manifestURL, ex
 		return ""
 	}
 	var payload struct {
-		Version  string `json:"version"`
-		Commit   string `json:"commit"`
-		Revision int    `json:"revision"`
-		Notes    string `json:"notes"`
+		Notes string `json:"notes"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxManifestSize)).Decode(&payload); err != nil {
 		return ""
 	}
-	ver := strings.TrimPrefix(strings.TrimSpace(payload.Version), "v")
-	if ver == "" {
-		ver = expectedVersion
-	}
-	recordFeedMeta(ctx, ver, payload.Commit, payload.Revision)
 	return payload.Notes
 }
 
@@ -1020,37 +1012,24 @@ func (b *stalledBody) Close() error {
 }
 
 func getGitHubJSON(ctx context.Context, hc *http.Client, u string, dst any) error {
-	_, err := getGitHubJSONWithReset(ctx, hc, u, dst, time.Now)
-	return err
-}
-
-func getGitHubJSONWithReset(ctx context.Context, hc *http.Client, u string, dst any, now func() time.Time) (time.Time, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return time.Time{}, err
+		return err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", releaseUserAgent())
 	resp, err := hc.Do(req)
 	if err != nil {
-		return time.Time{}, err
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
-		return time.Time{}, nil
+		return nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		apiErr := githubAPIError(resp)
-		var resetAt time.Time
-		if errors.Is(apiErr, errGitHubRateLimit) {
-			if now == nil {
-				now = time.Now
-			}
-			resetAt = parseGitHubRateLimitReset(resp, now())
-		}
-		return resetAt, apiErr
+		return githubAPIError(resp)
 	}
-	return time.Time{}, json.NewDecoder(io.LimitReader(resp.Body, maxAPIResponseSize)).Decode(dst)
+	return json.NewDecoder(io.LimitReader(resp.Body, maxAPIResponseSize)).Decode(dst)
 }
 
 func githubAPIError(resp *http.Response) error {

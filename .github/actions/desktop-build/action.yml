@@ -27,10 +27,6 @@ inputs:
     description: 'Optional UTC RFC3339 build timestamp stamped into buildinfo'
     required: false
     default: ''
-  revision:
-    description: 'Optional monotonic first-parent main revision count stamped into buildinfo'
-    required: false
-    default: ''
   source-ref:
     description: 'Optional git ref (SHA or tag) to check out before building'
     required: false
@@ -303,7 +299,6 @@ runs:
         VERSION: ${{ inputs.version }}
         COMMIT: ${{ inputs.commit }}
         BUILD_DATE: ${{ inputs.build-date }}
-        REVISION: ${{ inputs.revision }}
         PLATFORMS: ${{ inputs.platforms }}
         MAIN: ${{ inputs.main }}
         GH_TOKEN: ${{ inputs.gh-token }}
@@ -325,7 +320,6 @@ runs:
         args=(VERSION="$VERSION" DESKTOP_PLATFORMS="$PLATFORMS")
         if [ -n "$COMMIT" ]; then args+=(COMMIT="$COMMIT"); fi
         if [ -n "$BUILD_DATE" ]; then args+=(BUILD_DATE="$BUILD_DATE"); fi
-        if [ -n "$REVISION" ]; then args+=(REVISION="$REVISION"); fi
         make desktop "${args[@]}"
 
     - name: Collect the packages

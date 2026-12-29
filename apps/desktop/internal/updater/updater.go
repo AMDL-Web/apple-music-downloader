@@ -219,7 +219,6 @@ func newSystemDeps(cfg systemDepsConfig) Deps {
 	hc := &http.Client{Transport: tr, Timeout: checkTimeout}
 	ghSrc := newGitHubUpdateSource(cfg.githubAPI, cfg.githubBase, cfg.repo, cfg.goos, cfg.goarch, tr)
 	mainSrc := newMainUpdateSource(cfg.mainFeedBase, cfg.goos, cfg.goarch, tr)
-	compareCache := newGitHubCompareCache(cfg.now)
 
 	setChannel := func(ch Channel) {
 		eff := NormalizeChannelForTarget(ch, cfg.goos, cfg.goarch)
@@ -237,24 +236,13 @@ func newSystemDeps(cfg systemDepsConfig) Deps {
 	// A probe must not change the process-wide source. Its result carries
 	// the exact source and manifest used for the subsequent download.
 	check := func(ctx context.Context, current string, ch Channel, switching bool) (*Release, error) {
-		// Ensure manifest peeking always has a metadata slot even on Probe calls.
-		if _, ok := ctx.Value(feedVersionKey{}).(*feedVersionSlot); !ok {
-			ctx = withFeedVersionSlot(ctx, &feedVersionSlot{})
-		}
-
-		curID := resolveCurrentIdentity(current, cfg.buildInfo())
 		sameVersion := false
 		eligible := func(version string) (bool, error) {
 			if DisplayVersion(version) == DisplayVersion(current) {
 				sameVersion = true
 				return false, nil
 			}
-			_, mCommit, mRev := readFeedMeta(ctx)
-			tgtID := resolveTargetIdentity(version, mCommit, mRev)
-			if decided, err := compareBuildIdentities(curID, tgtID); decided {
-				return err == nil, err
-			}
-			if err := compareCache.Compare(ctx, hc, cfg.githubAPI, cfg.repo, current, version); err != nil {
+			if err := compareReleaseOrder(current, version); err != nil {
 				return false, err
 			}
 			return true, nil
@@ -266,20 +254,14 @@ func newSystemDeps(cfg systemDepsConfig) Deps {
 			var rel *Release
 			var err error
 			if ch == ChannelMain {
-				apiForNotes := cfg.githubAPI
-				if compareCache.isRateLimited() {
-					apiForNotes = ""
-				}
-				rel, err = CheckMainManifestForTarget(ctx, hc, cfg.mainFeedBase, apiForNotes, cfg.repo, "dev", cfg.goos, cfg.goarch)
+				rel, err = CheckMainManifestForTarget(ctx, hc, cfg.mainFeedBase, cfg.githubAPI, cfg.repo, "dev", cfg.goos, cfg.goarch)
 			} else {
 				selection := releaseSelection{includeRC: ch == ChannelRC, preferRC: switching && ch == ChannelRC}
 				if cfg.githubBase != "" {
 					rel, err = checkGitHubReleaseFromWeb(ctx, hc, cfg.githubBase, cfg.repo, "dev", selection, cfg.goos, cfg.goarch)
 				}
 				if (rel == nil && err == nil) || (err != nil && shouldFallbackFromAtom(err)) {
-					if !compareCache.isRateLimited() {
-						rel, err = checkGitHubReleaseForTarget(ctx, hc, cfg.githubAPI, cfg.githubBase, cfg.repo, "dev", selection, cfg.goos, cfg.goarch)
-					}
+					rel, err = checkGitHubReleaseForTarget(ctx, hc, cfg.githubAPI, cfg.githubBase, cfg.repo, "dev", selection, cfg.goos, cfg.goarch)
 				}
 			}
 			if err != nil {
@@ -317,7 +299,7 @@ func newSystemDeps(cfg systemDepsConfig) Deps {
 			commitURL = CommitURL(cfg.repo, commit)
 		} else {
 			relURL = ReleaseURL(cfg.repo, ver)
-			if strings.TrimSpace(notes) == "" && !compareCache.isRateLimited() {
+			if strings.TrimSpace(notes) == "" {
 				notesCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 				body, htmlURL, ferr := FetchGitHubReleaseNotes(notesCtx, hc, cfg.githubAPI, cfg.repo, ver)
 				cancel()

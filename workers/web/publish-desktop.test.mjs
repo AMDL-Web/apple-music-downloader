@@ -876,7 +876,4 @@ process.exit(1);
   const idx = JSON.parse(idxRaw);
   assert.equal(idx.current.version, version.slice(1));
   assert.equal(idx.current.sha, sha);
-  assert.equal(idx.current.revision, 1);
-  assert.equal(idx.current.manifests["darwin-arm64"].revision, 1);
-  assert.equal(idx.current.manifests["darwin-arm64"].commit, sha);
 });
