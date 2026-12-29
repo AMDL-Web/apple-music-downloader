@@ -791,7 +791,7 @@ async function executePlan(plan, {
   if (plan.accessCheck) {
     const r = await runCmd('go test (access-check)', GO_BIN, [
       'test', ...GO_BUILD_FLAGS, '-count=1', '-run', UI_ACCESS_TEST_PATTERN, DESKTOP_UI_PKG,
-    ], { env: { MYGO_CHECK_ACCESS: '1', AMDL_SKIP_GPU_TESTS: '1' }, capture: true });
+    ], { env: { MYGO_CHECK_ACCESS: '1', MYGO_CHECK_SCENE: '1', AMDL_SKIP_GPU_TESTS: '1' }, capture: true });
     if (r.code !== 0) {
       writeErr(`FAIL go test (access-check, ${(r.ms / 1000).toFixed(2)}s):\n`);
       if (r.output?.trim()) writeErr(`${r.output.trim()}\n`);

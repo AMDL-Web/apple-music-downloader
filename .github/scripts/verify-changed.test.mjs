@@ -821,7 +821,7 @@ test('scoped and full plans warn when native Windows validation remains outstand
   }
 });
 
-test('desktop UI edits enable MYGO_CHECK_ACCESS=1 verification and runPlan propagates failures', async () => {
+test('desktop UI edits enable MYGO_CHECK_ACCESS=1 + MYGO_CHECK_SCENE=1 verification and runPlan propagates failures', async () => {
   const uiPlan = planVerification(['apps/desktop/internal/ui/home.go'], SAMPLE_GRAPH, { resolveGlob });
   assert.equal(uiPlan.accessCheck, true);
   assert.equal(planVerification(['apps/desktop/internal/updater/github.go'], SAMPLE_GRAPH, { resolveGlob }).accessCheck, false);
@@ -841,7 +841,7 @@ test('desktop UI edits enable MYGO_CHECK_ACCESS=1 verification and runPlan propa
   }), 0);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].label, 'go test (access-check)');
-  assert.deepEqual(calls[0].opts.env, { MYGO_CHECK_ACCESS: '1', AMDL_SKIP_GPU_TESTS: '1' });
+  assert.deepEqual(calls[0].opts.env, { MYGO_CHECK_ACCESS: '1', MYGO_CHECK_SCENE: '1', AMDL_SKIP_GPU_TESTS: '1' });
   assert.deepEqual(calls[0].args.slice(-4), ['-count=1', '-run', verifyChanged.UI_ACCESS_TEST_PATTERN, DESKTOP_UI_PKG]);
 
   let errOut = '';

@@ -212,14 +212,15 @@ node-test: ## Run the Node tests for release tooling, the guard hook, console JS
 i18n-check: ## Check desktop i18n catalogs and generated bindings for drift
 	cd apps/desktop && $(GO) tool mygo i18n check -generated
 
-# Targeted MYGO_CHECK_ACCESS=1 verification on a11y/toast/reactive/migration UI
-# suites plus all UI subpackages (avoids full-suite overhead and an upstream
-# MyGo 1-ULP float32 accessReuse rounding mismatch on deep Settings scrolls).
+# Targeted MYGO_CHECK_ACCESS=1 + MYGO_CHECK_SCENE=1 parity check on a11y,
+# toast, reactive, and migration UI suites plus all UI subpackages (avoids
+# full-suite overhead and an upstream MyGo 1-ULP float32 accessReuse rounding
+# mismatch on deep Settings scrolls).
 UI_ACCESS_TEST_PATTERN ?= ^Test(A11y|Toast|ReactiveBudget|MyGoMigration|AstraR5)
-check-access: ## Verify MyGo incremental accessibility tree parity (MYGO_CHECK_ACCESS=1)
+check-access: ## Verify MyGo incremental access-tree and scene parity (MYGO_CHECK_ACCESS=1 MYGO_CHECK_SCENE=1)
 	@subpkgs="$$($(GO) list ./apps/desktop/internal/ui/... | grep -vx 'amdl/apps/desktop/internal/ui')" && test -n "$$subpkgs" || { echo "check-access: no UI subpackages" >&2; exit 1; }; \
-	AMDL_SKIP_GPU_TESTS=1 MYGO_CHECK_ACCESS=1 $(GO) test $(GO_BUILD_FLAGS) -count=1 -run '$(UI_ACCESS_TEST_PATTERN)' ./apps/desktop/internal/ui && \
-	AMDL_SKIP_GPU_TESTS=1 MYGO_CHECK_ACCESS=1 $(GO) test $(GO_BUILD_FLAGS) -count=1 $$subpkgs
+	AMDL_SKIP_GPU_TESTS=1 MYGO_CHECK_ACCESS=1 MYGO_CHECK_SCENE=1 $(GO) test $(GO_BUILD_FLAGS) -count=1 -run '$(UI_ACCESS_TEST_PATTERN)' ./apps/desktop/internal/ui && \
+	AMDL_SKIP_GPU_TESTS=1 MYGO_CHECK_ACCESS=1 MYGO_CHECK_SCENE=1 $(GO) test $(GO_BUILD_FLAGS) -count=1 $$subpkgs
 
 # The developer subset omits packaging, the browser build and the vulnerability scan.
 COMMON_CHECKS = vet i18n-check lint
