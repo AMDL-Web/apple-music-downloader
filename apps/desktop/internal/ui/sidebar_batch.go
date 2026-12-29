@@ -92,7 +92,6 @@ func (a *App) batchCovers(read func() store.Batch) {
 							cur = j
 						}
 						return widgets.Cover{
-							Image:           a.Art.Preview(cur.ArtworkURL),
 							ArtTemplate:     cur.ArtworkURL,
 							ArtPx:           80,
 							HoldArt:         a.holdArt,

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"amdl/internal/domain"
 )
@@ -217,5 +218,76 @@ func BenchmarkAppleLibraryScanVsOffset(b *testing.B) {
 				}
 			})
 		})
+	}
+}
+
+func TestAppleLibraryPreviewMetadata(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := openStore(t)
+
+	now := time.Now().UTC()
+	if _, err := store.SyncAccounts(ctx, AccountDiscovery{
+		Seen: []SeenAccount{
+			{ID: "acct-cn", Name: "CN", Region: "cn"},
+			{ID: "acct-jp", Name: "JP", Region: "jp"},
+		},
+		Complete: true,
+		Now:      now,
+	}); err != nil {
+		t.Fatalf("SyncAccounts: %v", err)
+	}
+	if _, err := store.UpsertAppleLibraryItems(ctx, "acct-cn", "albums", []domain.AppleLibraryItem{
+		{ID: "l.cn1", CatalogID: "1001", Name: "CN Title", ArtistName: "Band", ArtworkURL: "https://art.test/cn/{w}x{h}.jpg", ReleaseDate: "2024-01-01", Genre: "Pop", TrackCount: 10},
+		{ID: "l.only", Name: "Uploaded Album", ArtistName: "Indie", ArtworkURL: "https://art.test/upload-l"},
+	}, "r1", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertAppleLibraryItems(ctx, "acct-jp", "albums", []domain.AppleLibraryItem{
+		{ID: "l.jp1", CatalogID: "1001", Name: "JP Title", ArtistName: "Band JP", ArtworkURL: "https://art.test/jp/{w}x{h}.jpg", TrackCount: 12},
+	}, "r1", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertAppleLibraryItems(ctx, "acct-jp", "playlists", []domain.AppleLibraryItem{
+		{ID: "p.priv1", Name: "My Private Mix", ArtworkURL: "https://art.test/p-priv"},
+		{ID: "p.cat1", CatalogID: "pl.123", Name: "Catalog Mix", ArtworkURL: "https://art.test/pl-123/{w}x{h}.jpg"},
+	}, "r1", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.UpsertAppleLibraryItems(ctx, "acct-jp", "music-videos", []domain.AppleLibraryItem{
+		{ID: "v.1", CatalogID: "9001", Name: "MV Title", ArtistName: "Band JP", AlbumName: "Single", ArtworkURL: "https://art.test/mv/{w}x{h}.jpg", DurationMS: 210000},
+	}, "r1", true); err != nil {
+		t.Fatal(err)
+	}
+
+	// Prefers the account matching the requested storefront.
+	meta, ok, err := store.AppleLibraryPreviewMetadata(ctx, domain.ResourceAlbum, "1001", "jp")
+	if err != nil || !ok || meta.Title != "JP Title" || meta.ArtworkURL != "https://art.test/jp/{w}x{h}.jpg" || meta.Storefront != "jp" {
+		t.Fatalf("album 1001 (jp) = (%+v, %v, %v)", meta, ok, err)
+	}
+	// Falls back to default account order when storefront is empty.
+	meta, ok, err = store.AppleLibraryPreviewMetadata(ctx, domain.ResourceAlbum, "1001", "")
+	if err != nil || !ok || meta.Title != "CN Title" || meta.ArtworkURL != "https://art.test/cn/{w}x{h}.jpg" {
+		t.Fatalf("album 1001 (default) = (%+v, %v, %v)", meta, ok, err)
+	}
+	// Library-only album (l.*), private playlist (p.*), catalog playlist (pl.*), and MV.
+	meta, ok, err = store.AppleLibraryPreviewMetadata(ctx, domain.ResourceAlbum, "l.only", "jp")
+	if err != nil || !ok || meta.Title != "Uploaded Album" || meta.ArtworkURL != "https://art.test/upload-l" {
+		t.Fatalf("album l.only = (%+v, %v, %v)", meta, ok, err)
+	}
+	meta, ok, err = store.AppleLibraryPreviewMetadata(ctx, domain.ResourcePlaylist, "p.priv1", "jp")
+	if err != nil || !ok || meta.Title != "My Private Mix" || meta.ArtworkURL != "https://art.test/p-priv" {
+		t.Fatalf("playlist p.priv1 = (%+v, %v, %v)", meta, ok, err)
+	}
+	meta, ok, err = store.AppleLibraryPreviewMetadata(ctx, domain.ResourcePlaylist, "pl.123", "cn")
+	if err != nil || !ok || meta.Title != "Catalog Mix" || meta.ArtworkURL != "https://art.test/pl-123/{w}x{h}.jpg" {
+		t.Fatalf("playlist pl.123 = (%+v, %v, %v)", meta, ok, err)
+	}
+	meta, ok, err = store.AppleLibraryPreviewMetadata(ctx, domain.ResourceMusicVideo, "9001", "cn")
+	if err != nil || !ok || meta.Title != "MV Title" || meta.DurationMS != 210000 || meta.ArtworkURL != "https://art.test/mv/{w}x{h}.jpg" {
+		t.Fatalf("mv 9001 = (%+v, %v, %v)", meta, ok, err)
+	}
+	if _, ok, err := store.AppleLibraryPreviewMetadata(ctx, domain.ResourceAlbum, "missing", "jp"); err != nil || ok {
+		t.Fatalf("missing album = (%v, %v), want (false, nil)", ok, err)
 	}
 }

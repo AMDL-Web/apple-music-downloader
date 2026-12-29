@@ -557,3 +557,200 @@ func (s *Store) AppleLibraryItemOwner(ctx context.Context, kind, itemID string) 
 	}
 	return accountID, err == nil, err
 }
+
+// AppleLibraryPreviewMetadata returns authoritative Apple Music display
+// metadata already cached in apple_library_items for kind and id, preferring an
+// account whose region matches storefront. It uses indexed point lookups on
+// (account_id, kind, item_id) or (account_id, kind, catalog_id) without
+// scanning the table when accounts are configured.
+func (s *Store) AppleLibraryPreviewMetadata(ctx context.Context, kind domain.ResourceKind, id, storefront string) (JobPreviewMetadata, bool, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return JobPreviewMetadata{}, false, nil
+	}
+	var (
+		libKind  string
+		byItemID bool
+		fallback bool
+	)
+	switch kind {
+	case domain.ResourceAlbum:
+		libKind = "albums"
+		byItemID = strings.HasPrefix(id, "l.")
+	case domain.ResourcePlaylist:
+		libKind = "playlists"
+		byItemID = strings.HasPrefix(id, "p.")
+	case domain.ResourceMusicVideo:
+		libKind = "music-videos"
+		fallback = true
+	default:
+		return JobPreviewMetadata{}, false, nil
+	}
+
+	tx, err := s.readTx(ctx)
+	if err != nil {
+		return JobPreviewMetadata{}, false, err
+	}
+	defer tx.Rollback()
+
+	storefront = strings.ToLower(strings.TrimSpace(storefront))
+	type accountCand struct {
+		id     string
+		region string
+	}
+	var accounts []accountCand
+	arows, err := tx.QueryContext(ctx, `SELECT id, region FROM accounts
+		ORDER BY CASE WHEN ? <> '' AND LOWER(region) = ? THEN 0 ELSE 1 END, position ASC, id ASC`,
+		storefront, storefront)
+	if err != nil {
+		return JobPreviewMetadata{}, false, err
+	}
+	for arows.Next() {
+		var c accountCand
+		if err := arows.Scan(&c.id, &c.region); err != nil {
+			arows.Close()
+			return JobPreviewMetadata{}, false, err
+		}
+		accounts = append(accounts, c)
+	}
+	if err := arows.Err(); err != nil {
+		arows.Close()
+		return JobPreviewMetadata{}, false, err
+	}
+	if err := arows.Close(); err != nil {
+		return JobPreviewMetadata{}, false, err
+	}
+
+	toPreview := func(name, artist, album, art, releaseDate, genre string, trackCount, durationMS int, region string) (JobPreviewMetadata, bool) {
+		meta := JobPreviewMetadata{
+			Storefront: strings.ToLower(strings.TrimSpace(region)),
+			Title:      strings.TrimSpace(name),
+			ArtworkURL: strings.TrimSpace(art),
+		}
+		if meta.Storefront == "" {
+			meta.Storefront = storefront
+		}
+		switch kind {
+		case domain.ResourceAlbum:
+			meta.ArtistName = strings.TrimSpace(artist)
+			meta.ReleaseDate = strings.TrimSpace(releaseDate)
+			meta.Genre = strings.TrimSpace(genre)
+			meta.ReleaseTrackCount = trackCount
+		case domain.ResourcePlaylist:
+			meta.CuratorName = strings.TrimSpace(artist)
+		case domain.ResourceMusicVideo:
+			meta.ArtistName = strings.TrimSpace(artist)
+			meta.AlbumName = strings.TrimSpace(album)
+			meta.ReleaseDate = strings.TrimSpace(releaseDate)
+			meta.Genre = strings.TrimSpace(genre)
+			meta.DurationMS = durationMS
+		}
+		return meta, meta.Title != "" || meta.ArtworkURL != ""
+	}
+
+	queryAccount := func(accountID, region string) (JobPreviewMetadata, bool, error) {
+		const cols = `name, artist_name, album_name, artwork_url, release_date, genre, track_count, duration_ms`
+		var (
+			name, artist, album, art, releaseDate, genre string
+			trackCount, durationMS                       int
+		)
+		scanRow := func(q string, args ...any) (bool, error) {
+			err := tx.QueryRowContext(ctx, q, args...).Scan(
+				&name, &artist, &album, &art, &releaseDate, &genre, &trackCount, &durationMS,
+			)
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, nil
+			}
+			if err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+		if byItemID {
+			found, err := scanRow(
+				`SELECT `+cols+` FROM apple_library_items WHERE account_id=? AND kind=? AND item_id=? LIMIT 1`,
+				accountID, libKind, id,
+			)
+			if err != nil || !found {
+				return JobPreviewMetadata{}, false, err
+			}
+		} else {
+			found, err := scanRow(
+				`SELECT `+cols+` FROM apple_library_items WHERE account_id=? AND kind=? AND catalog_id=?
+				 ORDER BY CASE WHEN artwork_url <> '' THEN 0 ELSE 1 END, item_id ASC LIMIT 1`,
+				accountID, libKind, id,
+			)
+			if err != nil {
+				return JobPreviewMetadata{}, false, err
+			}
+			if !found && fallback {
+				found, err = scanRow(
+					`SELECT `+cols+` FROM apple_library_items WHERE account_id=? AND kind=? AND item_id=? LIMIT 1`,
+					accountID, libKind, id,
+				)
+				if err != nil || !found {
+					return JobPreviewMetadata{}, false, err
+				}
+			} else if !found {
+				return JobPreviewMetadata{}, false, nil
+			}
+		}
+		meta, ok := toPreview(name, artist, album, art, releaseDate, genre, trackCount, durationMS, region)
+		return meta, ok, nil
+	}
+
+	if len(accounts) > 0 {
+		accounts = append(accounts, accountCand{id: "", region: storefront})
+		var titleOnly JobPreviewMetadata
+		var haveTitleOnly bool
+		for _, cand := range accounts {
+			meta, ok, err := queryAccount(cand.id, cand.region)
+			if err != nil {
+				return JobPreviewMetadata{}, false, err
+			}
+			if !ok {
+				continue
+			}
+			if meta.ArtworkURL != "" {
+				return meta, true, nil
+			}
+			if !haveTitleOnly {
+				titleOnly, haveTitleOnly = meta, true
+			}
+		}
+		return titleOnly, haveTitleOnly, nil
+	}
+
+	// No accounts configured (e.g. standalone DB unit tests): query by item_id or catalog_id directly.
+	const cols = `name, artist_name, album_name, artwork_url, release_date, genre, track_count, duration_ms`
+	var (
+		name, artist, album, art, releaseDate, genre string
+		trackCount, durationMS                       int
+		q                                            string
+		args                                         []any
+	)
+	if byItemID {
+		q = `SELECT ` + cols + ` FROM apple_library_items WHERE kind=? AND item_id=?
+			ORDER BY CASE WHEN artwork_url <> '' THEN 0 ELSE 1 END, account_id ASC LIMIT 1`
+		args = []any{libKind, id}
+	} else if fallback {
+		q = `SELECT ` + cols + ` FROM apple_library_items WHERE kind=? AND (catalog_id=? OR item_id=?)
+			ORDER BY CASE WHEN artwork_url <> '' THEN 0 ELSE 1 END, account_id ASC LIMIT 1`
+		args = []any{libKind, id, id}
+	} else {
+		q = `SELECT ` + cols + ` FROM apple_library_items WHERE kind=? AND catalog_id=?
+			ORDER BY CASE WHEN artwork_url <> '' THEN 0 ELSE 1 END, account_id ASC LIMIT 1`
+		args = []any{libKind, id}
+	}
+	err = tx.QueryRowContext(ctx, q, args...).Scan(
+		&name, &artist, &album, &art, &releaseDate, &genre, &trackCount, &durationMS,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return JobPreviewMetadata{}, false, nil
+	}
+	if err != nil {
+		return JobPreviewMetadata{}, false, err
+	}
+	meta, ok := toPreview(name, artist, album, art, releaseDate, genre, trackCount, durationMS, storefront)
+	return meta, ok, nil
+}

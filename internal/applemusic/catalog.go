@@ -1,6 +1,7 @@
 package applemusic
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -65,16 +66,103 @@ func WithPlaybackHints(hints *playback.HintStore) CatalogOption {
 }
 
 func (c *CatalogClient) notePlayback(storefront string, songs ...Song) {
-	if c.playbackHints == nil {
+	if c == nil {
 		return
 	}
 	for i := range songs {
-		if songs[i].IsMusicVideo() {
+		c.noteSongAlbumPreview(storefront, songs[i])
+		if c.playbackHints == nil || songs[i].IsMusicVideo() {
 			continue
 		}
 		s := amsdk.CatalogSong(songs[i])
 		c.playbackHints.Note(storefront, s.CatalogID, s.Hints)
 	}
+}
+
+func (c *CatalogClient) noteSongAlbumPreview(storefront string, song Song) {
+	if c == nil || c.cache == nil || song.AlbumID == "" || song.IsMusicVideo() {
+		return
+	}
+	artURL, colors := song.DisplayArtwork()
+	title := strings.TrimSpace(song.AlbumName)
+	if title == "" && strings.TrimSpace(artURL) == "" {
+		return
+	}
+	col := Collection{
+		ID:            song.AlbumID,
+		Type:          TypeAlbum,
+		Name:          title,
+		Artist:        cmp.Or(strings.TrimSpace(song.AlbumArtist), strings.TrimSpace(song.ArtistName)),
+		ArtworkURL:    strings.TrimSpace(artURL),
+		ArtworkColors: colors,
+		ReleaseDate:   cmp.Or(strings.TrimSpace(song.AlbumRelease), strings.TrimSpace(song.ReleaseDate)),
+		GenreNames:    cloneStrings(song.GenreNames),
+		TrackCount:    song.TrackCount,
+	}
+	c.cache.Put(c.catalogKey("album-preview", storefront, song.AlbumID), col, collectionCacheBytes(col), albumCacheTTL)
+}
+
+func (c *CatalogClient) noteCollectionPreview(kind, storefront string, col Collection) {
+	if c == nil || c.cache == nil || col.ID == "" {
+		return
+	}
+	if strings.TrimSpace(col.Name) == "" && strings.TrimSpace(col.ArtworkURL) == "" {
+		return
+	}
+	summary := Collection{
+		ID:            col.ID,
+		Type:          col.Type,
+		Name:          col.Name,
+		Artist:        col.Artist,
+		ArtistID:      col.ArtistID,
+		ArtistURL:     col.ArtistURL,
+		ArtworkURL:    col.ArtworkURL,
+		ArtworkColors: col.ArtworkColors,
+		ReleaseDate:   col.ReleaseDate,
+		GenreNames:    cloneStrings(col.GenreNames),
+		ContentRating: col.ContentRating,
+		TrackCount:    max(col.TrackCount, len(col.Tracks)),
+	}
+	c.cache.Put(c.catalogKey(kind, storefront, col.ID), summary, collectionCacheBytes(summary), albumCacheTTL)
+}
+
+// CachedAlbumPreview returns a cloned full or lightweight cached album summary
+// without performing any network I/O.
+func (c *CatalogClient) CachedAlbumPreview(storefront, id string) (Collection, bool) {
+	if c == nil || c.cache == nil || id == "" {
+		return Collection{}, false
+	}
+	if storefront != "" {
+		if col, ok := c.CachedAlbum(storefront, id); ok {
+			return col, true
+		}
+	}
+	if val, ok := c.cache.Get(c.catalogKey("album-preview", storefront, id)); ok {
+		return cloneCollection(val.(Collection)), true
+	}
+	if storefront != "" {
+		if val, ok := c.cache.Get(c.catalogKey("album-preview", "", id)); ok {
+			return cloneCollection(val.(Collection)), true
+		}
+	}
+	return Collection{}, false
+}
+
+// CachedPlaylistPreview returns a cloned cached playlist summary without
+// performing any network I/O.
+func (c *CatalogClient) CachedPlaylistPreview(storefront, id string) (Collection, bool) {
+	if c == nil || c.cache == nil || id == "" {
+		return Collection{}, false
+	}
+	if val, ok := c.cache.Get(c.catalogKey("playlist-preview", storefront, id)); ok {
+		return cloneCollection(val.(Collection)), true
+	}
+	if storefront != "" {
+		if val, ok := c.cache.Get(c.catalogKey("playlist-preview", "", id)); ok {
+			return cloneCollection(val.(Collection)), true
+		}
+	}
+	return Collection{}, false
 }
 
 // NewCatalogClient builds the client. It does no I/O; run RunTokenRefresher for
@@ -409,6 +497,7 @@ func (c *CatalogClient) Playlist(ctx context.Context, storefront, id, mediaUserT
 	if err != nil {
 		return Collection{}, cleanAMPAPIError(err)
 	}
+	c.noteCollectionPreview("playlist-preview", storefront, col)
 	c.notePlayback(storefront, col.Tracks...)
 	return col, nil
 }
@@ -420,6 +509,7 @@ func (c *CatalogClient) PlaylistSummary(ctx context.Context, storefront, id, med
 	if err != nil {
 		return Collection{}, cleanAMPAPIError(err)
 	}
+	c.noteCollectionPreview("playlist-preview", storefront, col)
 	return col, nil
 }
 

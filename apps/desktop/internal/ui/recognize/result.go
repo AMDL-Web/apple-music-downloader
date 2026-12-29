@@ -199,7 +199,7 @@ func (a View) recognizeArtwork(h client.SearchHit, size func() float32, hero boo
 		}
 		open.Style(style.Width(style.Fill), style.Height(style.Fill), style.Radius(uitheme.RadiusCover)).Children(func() {
 			cover := widgets.Cover{
-				Image: a.Art().Preview(h.ArtworkURL), ArtTemplate: h.ArtworkURL, ArtPx: uikit.PageCover * 2, HoldArt: a.HoldArt, ArtKey: a.ArtKey,
+				ArtTemplate: h.ArtworkURL, ArtPx: uikit.PageCover * 2, HoldArt: a.HoldArt, ArtKey: a.ArtKey,
 				Placeholder: uikit.HitPalette(h).Bg, Size: ui.Untrack(size), Radius: uitheme.RadiusCover,
 				Color: 1, Border: uikit.LightCoverBorder(),
 			}
@@ -327,7 +327,7 @@ func (a View) recognizeHistoryRow(i int, entry store.RecognizeHistoryEntry, dism
 			a.SyncStore()
 		}).Children(func() {
 		widgets.Cover{
-			Image: a.Art().Preview(art), ArtTemplate: art, ArtPx: 88, HoldArt: a.HoldArt, ArtKey: a.ArtKey,
+			ArtTemplate: art, ArtPx: 88, HoldArt: a.HoldArt, ArtKey: a.ArtKey,
 			Placeholder: bg, Size: 44, Radius: uitheme.RadiusControl, Color: 1, Border: uikit.LightCoverBorder(),
 		}.Show()
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {

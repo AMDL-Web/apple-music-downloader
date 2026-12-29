@@ -112,14 +112,15 @@ type Cache struct {
 	// disk, when set, keeps fetched covers across launches on native OSes.
 	// persist, when set, backs cross-session persistence on platforms without
 	// direct filesystem caching (such as browser IndexedDB on js/wasm).
-	disk       *diskCache
-	persist    persistentStore
-	staleAfter time.Duration
-	revalSem   chan struct{}
-	entries    map[coverKey]*entry
-	uploads    uploads
-	previews   previews
-	refs       map[*ui.Bitmap]int
+	disk         *diskCache
+	persist      persistentStore
+	staleAfter   time.Duration
+	revalSem     chan struct{}
+	entries      map[coverKey]*entry
+	uploads      uploads
+	previews     previews
+	refs         map[*ui.Bitmap]int
+	borrowedRefs map[*ui.Bitmap]int
 	// releasedSet tracks bitmaps whose CPU pixels were released via
 	// ReleasePixelsWith without preventing GC, so an in-flight upload dedup
 	// join cannot publish a pixel-released bitmap.
@@ -215,6 +216,9 @@ type entry struct {
 	// sig notifies retained Hold subscribers when img changes, created
 	// lazily on Hold so Get-only callers do not touch the reactive graph.
 	sig *ui.Signal[ui.ImageSource]
+	// borrowed tracks another bucket's decoded bitmap temporarily shown via
+	// sig while this bucket loads so sweep does not strip its CPU pixels.
+	borrowed *ui.Bitmap
 	// holders counts mounted views currently retaining this entry via Hold.
 	holders int
 	// bytes is what img takes decoded.
@@ -449,13 +453,20 @@ func (c *Cache) Hold(template string, px int) (*ui.Signal[ui.ImageSource], func(
 	e.used, e.src, e.pixelsReleased = now, template, false
 	if e.sig == nil {
 		img := e.img
-		// The mounted tile is usually sharper than its small eviction
-		// preview. Keep those pixels through the flight into detail.
-		if img == nil && runtime.GOOS == "js" && b > previewSide {
-			img = c.Preview(template)
-		}
+		borrowed := false
 		if img == nil {
-			img = c.previews.get(k)
+			// Synchronously reuse any already-decoded bucket of this artwork
+			// so every cover (toast, queue row, detail, player) renders on
+			// frame 1 with zero placeholder flash while this bucket decodes.
+			if p := c.Preview(template); p != nil {
+				img = p
+				borrowed = true
+			} else {
+				img = c.previews.get(k)
+			}
+		}
+		if borrowed {
+			c.borrowPreview(e, img)
 		}
 		e.sig = ui.NewSignal(img)
 	}
@@ -483,8 +494,9 @@ func (c *Cache) Hold(template string, px int) (*ui.Signal[ui.ImageSource], func(
 		t := c.now()
 		e.used = t
 		if e.holders == 0 {
-			// A pending request may have lent this view a thumbnail.
+			// A pending request may have lent this view a thumbnail or preview.
 			if e.img == nil {
+				c.unborrowPreview(e)
 				e.sig = nil
 			}
 			e.clearRetry()
@@ -1052,6 +1064,7 @@ func (c coverLoad) fetch(ctx context.Context, cancel context.CancelFunc, key cov
 		if pic.thumb != nil && !c.isBitmapReleased(pic.thumb) {
 			c.previews.putSigned(key.template, pic.thumb, isSignedURL(template))
 		}
+		c.unborrowPreview(e)
 		e.setImage(pic.img)
 		c.retainCover(pic.img)
 		now := c.now()
@@ -2064,7 +2077,7 @@ func (c *Cache) sweep(now time.Time) {
 			continue
 		}
 		bm, ok := e.img.(*ui.Bitmap)
-		if !ok || c.refs[bm] > 1 || c.previews.aliases(bm) {
+		if !ok || c.refs[bm] > 1 || c.previews.aliases(bm) || c.borrowedRefs[bm] > 0 {
 			continue
 		}
 		if released >= sweepBatchLimit {
@@ -2212,6 +2225,7 @@ func (c *Cache) ReleaseDecoded() {
 				e.want = e.maxHoldWant()
 			}
 			e.pixelsReleased = false
+			e.borrowed = nil
 			e.setImage(nil)
 			continue
 		}
@@ -2219,6 +2233,7 @@ func (c *Cache) ReleaseDecoded() {
 	}
 	c.bytes = 0
 	clear(c.refs)
+	clear(c.borrowedRefs)
 	clear(c.releasedSet)
 	c.uploads.reset()
 	c.previews = previews{}
@@ -2228,6 +2243,32 @@ func (c *Cache) ReleaseDecoded() {
 	c.rawHead, c.rawTail = "", ""
 	c.rawBytes = 0
 	c.rawMu.Unlock()
+}
+
+func (c *Cache) borrowPreview(e *entry, img ui.ImageSource) {
+	c.unborrowPreview(e)
+	bm, ok := img.(*ui.Bitmap)
+	if !ok || bm == nil {
+		return
+	}
+	if c.borrowedRefs == nil {
+		c.borrowedRefs = map[*ui.Bitmap]int{}
+	}
+	e.borrowed = bm
+	c.borrowedRefs[bm]++
+}
+
+func (c *Cache) unborrowPreview(e *entry) {
+	if e == nil || e.borrowed == nil {
+		return
+	}
+	bm := e.borrowed
+	e.borrowed = nil
+	if n := c.borrowedRefs[bm]; n > 1 {
+		c.borrowedRefs[bm] = n - 1
+	} else {
+		delete(c.borrowedRefs, bm)
+	}
 }
 
 // decodedBytes is what img takes decoded: four bytes a pixel, and a third

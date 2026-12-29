@@ -1309,15 +1309,6 @@ func (s *Store) Submit() {
 		return
 	}
 	o.cancelSubmit()
-	submitHints := make(map[string]jobPreviewHint)
-	for _, l := range links {
-		if l.State != LinkReady {
-			continue
-		}
-		if hint, ok := s.rememberLookupPreview(l.URL, l.Lookup); ok {
-			submitHints[canonicalLinkMatch(strings.TrimSpace(l.URL))] = hint
-		}
-	}
 	submitCtx, submitCancel := context.WithCancel(s.ctx)
 	o.submitCancel = submitCancel
 	o.Submitting, o.SubmitSince = true, s.now()
@@ -1448,7 +1439,6 @@ func (s *Store) Submit() {
 			s.beginNotifyBatch()
 			for _, r := range merged.Results {
 				if r.Job != nil {
-					s.bindSubmittedJobPreview(r, submitHints)
 					s.acceptJobSince(*r.Job, delSeq)
 				}
 			}
@@ -1557,10 +1547,6 @@ func hasRefusedLink(links []*Link, res domain.BatchSubmitResponse) bool {
 // submit starts urls under overrides (nil: the backend's settings) and opts,
 // adds the jobs it created and hands the outcome to then on the UI thread.
 func (s *Store) submit(urls []string, overrides *config.DownloadOverrides, opts client.SubmitOptions, then func(domain.BatchSubmitResponse, error)) {
-	s.submitWithHints(urls, overrides, opts, nil, then)
-}
-
-func (s *Store) submitWithHints(urls []string, overrides *config.DownloadOverrides, opts client.SubmitOptions, hints map[string]jobPreviewHint, then func(domain.BatchSubmitResponse, error)) {
 	c, ctx, epoch, delSeq := s.client, s.ctx, s.dbEpoch, s.deleteSeq
 	if c == nil {
 		return
@@ -1571,7 +1557,6 @@ func (s *Store) submitWithHints(urls []string, overrides *config.DownloadOverrid
 			s.beginNotifyBatch()
 			for _, r := range res.Results {
 				if r.Job != nil {
-					s.bindSubmittedJobPreview(r, hints)
 					s.acceptJobSince(*r.Job, delSeq)
 				}
 			}

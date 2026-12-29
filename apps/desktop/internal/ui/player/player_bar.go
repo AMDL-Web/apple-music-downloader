@@ -17,7 +17,7 @@ func (a View) PlayerExpanded() bool {
 }
 
 func (a View) playerCover(t listening.Track, size float32) {
-	widgets.Cover{ArtTemplate: t.Cover, ArtPx: max(76, int(size*2)), Image: a.Art().Preview(t.Cover), HoldArt: a.HoldArt, ArtKey: a.ArtKey,
+	widgets.Cover{ArtTemplate: t.Cover, ArtPx: max(76, int(size*2)), HoldArt: a.HoldArt, ArtKey: a.ArtKey,
 		Placeholder: uitheme.AdaptiveInk.Track, Size: size, Radius: min(size/8, 14), Color: 1, Border: uikit.LightCoverBorder()}.Show()
 }
 

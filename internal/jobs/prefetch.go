@@ -45,13 +45,61 @@ func (m *Manager) cachedJobMetadata(target JobMetadataTarget) (JobMetadata, bool
 	if target.ID == "" || target.Kind == "" {
 		return JobMetadata{}, false
 	}
-	catalog := m.catalogReads()
-	cc, ok := catalog.(CachedJobMetadataCatalog)
-	if !ok {
-		return JobMetadata{}, false
-	}
 	target.Storefront = strings.ToLower(strings.TrimSpace(target.Storefront))
-	return cc.CachedJobMetadata(target)
+	var (
+		out JobMetadata
+		hit bool
+	)
+	if meta, ok := m.previewCache.get(target, time.Now().UTC()); ok {
+		out, hit = meta, true
+	}
+	if catalog := m.catalogReads(); catalog != nil {
+		if cc, ok := catalog.(CachedJobMetadataCatalog); ok {
+			if meta, ok := cc.CachedJobMetadata(target); ok && previewMetadataUseful(meta) {
+				if !hit {
+					out, hit = meta, true
+				} else {
+					mergeJobMetadata(&out, meta)
+				}
+			}
+		}
+	}
+	return out, hit && previewMetadataUseful(out)
+}
+
+// initialJobMetadata resolves zero-network display metadata for a brand-new job
+// from the three authoritative local sources in order:
+//  1. Existing record metadata (albums / playlists / music_videos)
+//  2. In-process browse & catalog preview cache (search, album/artist/playlist
+//     views, link lookup, recognition, warm catalog cache)
+//  3. Persisted SQLite Apple Music library cache (apple_library_items)
+func (m *Manager) initialJobMetadata(ctx context.Context, recPreview *JobMetadata, target JobMetadataTarget) (JobMetadata, bool) {
+	var (
+		out JobMetadata
+		hit bool
+	)
+	if recPreview != nil && previewMetadataUseful(*recPreview) {
+		out, hit = *recPreview, true
+	}
+	if !hit || out.Title == "" || out.ArtworkURL == "" || (recPreview == nil && out.ArtworkColors.Bg == "") {
+		if meta, ok := m.cachedJobMetadata(target); ok {
+			if !hit {
+				out, hit = meta, true
+			} else {
+				mergeJobMetadata(&out, meta)
+			}
+		}
+	}
+	if (!hit || out.Title == "" || out.ArtworkURL == "") && m.store != nil && target.ID != "" {
+		if meta, ok, err := m.store.AppleLibraryPreviewMetadata(ctx, domain.ResourceKind(target.Kind), target.ID, target.Storefront); err == nil && ok {
+			if !hit {
+				out, hit = meta, true
+			} else {
+				mergeJobMetadata(&out, meta)
+			}
+		}
+	}
+	return out, hit && previewMetadataUseful(out)
 }
 
 const (

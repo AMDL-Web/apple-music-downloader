@@ -25,6 +25,11 @@ type cachedPreviewCatalog interface {
 	CachedStation(storefront, id string) (applemusic.StationInfo, bool)
 }
 
+type cachedCollectionPreviewCatalog interface {
+	CachedAlbumPreview(storefront, id string) (applemusic.Collection, bool)
+	CachedPlaylistPreview(storefront, id string) (applemusic.Collection, bool)
+}
+
 type playlistSummaryCatalog interface {
 	PlaylistSummary(ctx context.Context, storefront, id, mediaUserToken string) (applemusic.Collection, error)
 }
@@ -263,12 +268,34 @@ func (d *Downloader) CachedJobMetadata(target jobs.JobMetadataTarget) (jobs.JobM
 	}
 	switch target.Kind {
 	case string(domain.ResourceAlbum):
+		if cp, ok := d.catalog.(cachedCollectionPreviewCatalog); ok {
+			for _, region := range candidates {
+				if album, hit := cp.CachedAlbumPreview(region, target.ID); hit {
+					return albumPreviewMetadata(album, region), true
+				}
+			}
+			if album, hit := cp.CachedAlbumPreview("", target.ID); hit {
+				return albumPreviewMetadata(album, sf), true
+			}
+			return jobs.JobMetadata{}, false
+		}
 		if applemusic.IsLibraryAlbumID(target.ID) {
 			return jobs.JobMetadata{}, false
 		}
 		for _, region := range candidates {
 			if album, hit := cc.CachedAlbum(region, target.ID); hit {
 				return albumPreviewMetadata(album, region), true
+			}
+		}
+	case string(domain.ResourcePlaylist):
+		if cp, ok := d.catalog.(cachedCollectionPreviewCatalog); ok {
+			for _, region := range candidates {
+				if pl, hit := cp.CachedPlaylistPreview(region, target.ID); hit {
+					return playlistPreviewMetadata(pl, region), true
+				}
+			}
+			if pl, hit := cp.CachedPlaylistPreview("", target.ID); hit {
+				return playlistPreviewMetadata(pl, sf), true
 			}
 		}
 	case string(domain.ResourceMusicVideo):

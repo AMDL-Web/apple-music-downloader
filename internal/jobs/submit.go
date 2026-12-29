@@ -321,7 +321,7 @@ func (m *Manager) submitOneOff(ctx context.Context, url, key string, valid Valid
 		Overrides: overrides, Status: domain.JobQueued, QueueOrder: frontOrder, CreatedAt: now, UpdatedAt: now,
 		Trigger: domain.TriggerManual, Priority: priority,
 	}
-	if meta, ok := m.cachedJobMetadata(JobMetadataTarget{
+	if meta, ok := m.initialJobMetadata(ctx, nil, JobMetadataTarget{
 		Kind:       valid.Type,
 		ID:         valid.ID,
 		Storefront: valid.Storefront,
@@ -427,6 +427,29 @@ func (m *Manager) RetryRun(ctx context.Context, jobID string) (RecordDownloadRes
 			return RecordDownloadResult{}, err
 		}
 		valid, key = v, canonicalKey(v.Type, v.Storefront, v.ID)
+	}
+	if job.Title != "" || job.ArtworkURL != "" {
+		m.RememberPreview(JobMetadataTarget{
+			Kind:       valid.Type,
+			ID:         valid.ID,
+			Storefront: valid.Storefront,
+		}, JobMetadata{
+			Storefront:  job.Storefront,
+			Title:       job.Title,
+			ArtworkURL:  job.ArtworkURL,
+			ArtistName:  job.ArtistName,
+			ArtistURL:   job.ArtistURL,
+			CuratorName: job.CuratorName,
+			ReleaseDate: job.ReleaseDate,
+			Genre:       job.Genre,
+			ArtworkColors: domain.ArtworkColors{
+				Bg:    job.ArtworkBgColor,
+				Text1: job.ArtworkTextColor1,
+				Text2: job.ArtworkTextColor2,
+				Text3: job.ArtworkTextColor3,
+				Text4: job.ArtworkTextColor4,
+			},
+		})
 	}
 	result := m.submitOneWithFront(ctx, job.Input, key, valid, job.Overrides, SubmitOptions{ArtistInclude: domain.ArtistIncludeAll}, now, false, true)
 	switch result.Status {

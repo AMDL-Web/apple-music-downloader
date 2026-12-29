@@ -52,7 +52,6 @@ func (a *App) hero(initial *store.Job, compact bool) {
 				}
 				pal := jobPalette(j, video != nil)
 				return widgets.Cover{
-					Image:           a.Art.Preview(j.ArtworkURL),
 					ArtTemplate:     j.ArtworkURL,
 					ArtPx:           int(width * 2),
 					HoldArt:         a.holdArt,

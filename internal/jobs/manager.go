@@ -121,6 +121,11 @@ type Manager struct {
 	// resources, and resulting job_ids across resolver and picker transitions.
 	pendingTrack *pendingTracker
 
+	// previewCache holds bounded in-memory authoritative Apple Music display
+	// metadata from recent browse/search/lookup/recognize reads so new jobs
+	// carry their cover and title at creation time with zero extra network I/O.
+	previewCache jobPreviewCache
+
 	// lifecycle makes worker shutdown observable. In particular, callers must
 	// not close the store or processor dependencies until Shutdown/Wait says
 	// every worker (including an in-flight ProcessJob) has returned.

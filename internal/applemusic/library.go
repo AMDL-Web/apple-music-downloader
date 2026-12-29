@@ -71,7 +71,7 @@ func (c *CatalogClient) LibrarySongMetadata(ctx context.Context, mediaUserToken,
 	if ls.Genre != "" {
 		genres = []string{ls.Genre}
 	}
-	return Song{
+	song := Song{
 		ID:                        cmp.Or(ls.CatalogID, ls.ID),
 		Name:                      ls.Name,
 		ArtistName:                ls.ArtistName,
@@ -88,7 +88,9 @@ func (c *CatalogClient) LibrarySongMetadata(ctx context.Context, mediaUserToken,
 		DiscNumber:                ls.DiscNumber,
 		DurationInMillis:          int(ls.DurationMS),
 		ExtendedAssetURLsResolved: true,
-	}, nil
+	}
+	c.noteSongAlbumPreview("", song)
+	return song, nil
 }
 
 // LibraryAlbum fetches a library album (l.*) and all of its tracks, mapping
@@ -151,6 +153,7 @@ func (c *CatalogClient) LibraryAlbum(ctx context.Context, mediaUserToken, librar
 			ExtendedAssetURLsResolved: it.Uploaded || it.CatalogID == "",
 		})
 	}
+	c.noteCollectionPreview("album-preview", "", col)
 	return col, nil
 }
 
@@ -203,6 +206,7 @@ func (c *CatalogClient) LibraryPlaylist(ctx context.Context, mediaUserToken, lib
 			ExtendedAssetURLsResolved: it.Uploaded || it.CatalogID == "",
 		})
 	}
+	c.noteCollectionPreview("playlist-preview", "", col)
 	return col, nil
 }
 

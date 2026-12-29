@@ -84,6 +84,7 @@ func (s *Server) getPlaylist(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	s.rememberPlaylistPreview(storefront, id, playlist)
 	resp := newPlaylistResponse(storefront, id, playlist)
 	for i := range resp.Tracks {
 		if i < len(playlist.Tracks) && playlist.Tracks[i].Unavailable {
