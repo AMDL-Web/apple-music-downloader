@@ -10,7 +10,7 @@ import vm from 'node:vm';
 
 import { LANGS, PRIVATE_ADDRESS, build, inline, loadContent } from './build.mjs';
 import { MCP_TOOLS } from './capabilities.mjs';
-import { OG_SIZE, findChrome, pngSize, renderOg } from './og.mjs';
+import { OG_SIZE, findChrome, headlessChromeEnv, pngSize, renderOg } from './og.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = (...p) => fs.readFileSync(path.join(here, '..', '..', ...p), 'utf8');
@@ -139,6 +139,14 @@ describe('Open Graph card', () => {
     head.writeUInt32BE(630, 20);
     assert.deepEqual(pngSize(head), { width: 1200, height: 630 });
     assert.throws(() => pngSize(Buffer.from('not an image at all, honestly')), /not a PNG/);
+  });
+
+  test('headlessChromeEnv isolates XDG_CONFIG_HOME without mutating input env', () => {
+    const base = { PATH: '/usr/bin', XDG_CONFIG_HOME: '/home/user/.config' };
+    const env = headlessChromeEnv('/tmp/isolated-cfg', base);
+    assert.equal(env.XDG_CONFIG_HOME, '/tmp/isolated-cfg');
+    assert.equal(env.PATH, '/usr/bin');
+    assert.equal(base.XDG_CONFIG_HOME, '/home/user/.config');
   });
 
   test('Chrome draws it at its size', { skip: !chrome && 'no Chrome here' }, () => {
@@ -300,10 +308,16 @@ describe('built site', () => {
         .replace('</body>', `<script>${probe}</script></body>`);
       const file = path.join(out, code, 'check.html');
       fs.writeFileSync(file, html);
+      const profileDir = path.join(out, `profile-${code}`);
       const result = execFileSync(
         chrome,
-        chromeDumpArgs(path.join(out, `profile-${code}`), file, '1280,800'),
-        { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] },
+        chromeDumpArgs(profileDir, file, '1280,800'),
+        {
+          encoding: 'utf8',
+          timeout: 30_000,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: headlessChromeEnv(path.join(out, `xdg-${code}`)),
+        },
       );
       assert.equal(result.match(/<body>([\s\S]*?)<\/body>/)?.[1].slice(0, 500), 'layout passed', code);
     }
@@ -388,7 +402,12 @@ describe('built site', () => {
     const result = execFileSync(
       chrome,
       chromeDumpArgs(path.join(out, 'profile-mobile'), file, '1280,1080'),
-      { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] },
+      {
+        encoding: 'utf8',
+        timeout: 30_000,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: headlessChromeEnv(path.join(out, 'xdg-mobile')),
+      },
     );
     assert.equal(result.match(/<body>([\s\S]*?)<\/body>/)?.[1].slice(0, 200), 'resize passed');
   });
