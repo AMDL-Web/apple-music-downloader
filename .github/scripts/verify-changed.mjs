@@ -712,7 +712,7 @@ async function executePlan(plan, {
     vetJobs.push(runCommand('vet:mygo', GO_BIN, ['tool', 'mygo', 'vet', './apps/desktop'], { capture: true }));
   }
   if (plan.i18nCheck) {
-    vetJobs.push(runCommand('i18n-check', GO_BIN, ['tool', 'mygo', 'i18n', 'check'], { cwd: 'apps/desktop', capture: true }));
+    vetJobs.push(runCommand('i18n-check', GO_BIN, ['tool', 'mygo', 'i18n', 'check', '-generated'], { cwd: 'apps/desktop', capture: true }));
   }
   if (vetJobs.length > 0) {
     const results = await Promise.all(vetJobs);

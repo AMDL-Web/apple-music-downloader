@@ -209,8 +209,8 @@ node-test: ## Run the Node tests for release tooling, the guard hook, console JS
 	@if [ -z "$(strip $(NODE_TESTS))" ]; then echo "node-test: no *.test.mjs files found"; exit 1; fi
 	node --test $(NODE_TESTS)
 
-i18n-check: ## Check desktop i18n catalogs for missing keys and placeholder mismatches
-	cd apps/desktop && $(GO) tool mygo i18n check
+i18n-check: ## Check desktop i18n catalogs and generated bindings for drift
+	cd apps/desktop && $(GO) tool mygo i18n check -generated
 
 # The developer subset omits packaging, the browser build and the vulnerability scan.
 COMMON_CHECKS = vet i18n-check lint
