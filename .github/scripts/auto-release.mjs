@@ -9,10 +9,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { lintReleaseNotesContent } from './lint-release-notes.mjs';
-import { compareSemver } from './inject-manifest-notes.mjs';
-import { RELEASE_TAG_RE } from './desktop-release-matrix.mjs';
 
 export const VERSION_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+export const STRICT_RELEASE_TAG_RE = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.(0|[1-9]\d*))?$/;
 export const SUBJECT_RE = /^release:\s+(v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\s+\(#(\d+)\))?$/;
 export const MERGE_PR_RE = /^Merge pull request #(\d+) from /;
 export const DEFAULT_ALLOWED_ACTORS = ['LYJW131'];
@@ -173,9 +172,50 @@ function findMatchingMergedPR(pulls, sha, expectedNumber = null) {
   return merged[0] || null;
 }
 
+function compareSemver(aRaw, bRaw) {
+  const parse = (raw) => {
+    const v = String(raw || '').trim().replace(/^v/, '').split('+', 1)[0];
+    const [core, pre = ''] = v.split('-', 2);
+    const parts = core.split('.');
+    if (parts.length !== 3 || parts.some((p) => !/^\d+$/.test(p))) return null;
+    return {
+      major: Number.parseInt(parts[0], 10),
+      minor: Number.parseInt(parts[1], 10),
+      patch: Number.parseInt(parts[2], 10),
+      pre,
+    };
+  };
+  const a = parse(aRaw);
+  const b = parse(bRaw);
+  if (!a || !b) return String(aRaw).localeCompare(String(bRaw));
+  if (a.major !== b.major) return a.major - b.major;
+  if (a.minor !== b.minor) return a.minor - b.minor;
+  if (a.patch !== b.patch) return a.patch - b.patch;
+  if (!a.pre && !b.pre) return 0;
+  if (!a.pre) return 1;
+  if (!b.pre) return -1;
+  const ap = a.pre.split('.');
+  const bp = b.pre.split('.');
+  const n = Math.max(ap.length, bp.length);
+  for (let i = 0; i < n; i++) {
+    const x = ap[i] ?? '';
+    const y = bp[i] ?? '';
+    if (x === y) continue;
+    if (x === '') return -1;
+    if (y === '') return 1;
+    const xi = /^\d+$/.test(x) ? Number.parseInt(x, 10) : null;
+    const yi = /^\d+$/.test(y) ? Number.parseInt(y, 10) : null;
+    if (xi !== null && yi !== null) return xi - yi;
+    if (xi !== null) return -1;
+    if (yi !== null) return 1;
+    return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
 export function assertMonotonicReleaseVersion(version, existingTags = []) {
   const v = String(version || '').trim();
-  if (!RELEASE_TAG_RE.test(v)) {
+  if (!STRICT_RELEASE_TAG_RE.test(v)) {
     throw new Error(
       `Invalid release version "${v}": expected vX.Y.Z or vX.Y.Z-rc.N (no leading zeros or arbitrary prerelease labels).`
     );
