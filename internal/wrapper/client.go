@@ -2363,8 +2363,6 @@ func mapError(err error) error {
 		return fmt.Errorf("%w: %w", ErrWrapperResponse, err)
 	case errors.Is(err, amwrapper.ErrUnauthorized):
 		return fmt.Errorf("%w: %v", ErrUnauthorized, err)
-	case errors.Is(err, amwrapper.ErrUnsafeRemoteURL):
-		return fmt.Errorf("%w: %v", ErrUnsafeRemoteURL, err)
 	case errors.Is(err, amwrapper.ErrWrapperResponse):
 		return fmt.Errorf("%w: %v", ErrWrapperResponse, err)
 	case isSessionExpiredError(err):

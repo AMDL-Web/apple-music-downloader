@@ -455,3 +455,34 @@ func TestSearchSuggestionsCacheSeparatesRegionsAndLimits(t *testing.T) {
 		t.Fatalf("upstream calls = %d, want 4", calls)
 	}
 }
+
+func TestSearchMapsMusicVideoKind(t *testing.T) {
+	t.Parallel()
+	client := newTestClient(t, zhCN, func(*http.Request) *http.Response {
+		return jsonResponse(http.StatusOK, `{
+			"results":{
+				"songs":{"data":[{"id":"s1","type":"songs"}]},
+				"music-videos":{"data":[{"id":"mv1","type":"music-videos"}]}
+			},
+			"resources":{
+				"songs":{"s1":{"id":"s1","type":"songs","attributes":{"name":"Audio Track","artistName":"Artist"}}},
+				"music-videos":{"mv1":{"id":"mv1","type":"music-videos","attributes":{"name":"Video Clip","artistName":"Artist"}}}
+			}
+		}`)
+	})
+
+	res, err := client.Search(t.Context(), "us", "clip", []SearchType{SearchSongs, SearchMusicVideos}, 5, 0, "")
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if len(res.MusicVideos) != 1 {
+		t.Fatalf("MusicVideos = %+v, want 1 item", res.MusicVideos)
+	}
+	mv := res.MusicVideos[0]
+	if mv.Kind != TypeVideo || !mv.IsMusicVideo() || mv.MediaKind() != TypeVideo {
+		t.Fatalf("search music video kind = %q (IsMusicVideo=%t), want %q", mv.Kind, mv.IsMusicVideo(), TypeVideo)
+	}
+	if len(res.Songs) != 1 || res.Songs[0].IsMusicVideo() {
+		t.Fatalf("search song unexpectedly marked as music video: %+v", res.Songs)
+	}
+}
