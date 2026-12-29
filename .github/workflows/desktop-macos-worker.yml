@@ -37,11 +37,6 @@ on:
         required: false
         type: string
         default: ''
-      revision:
-        description: 'Optional monotonic first-parent main revision count stamped into buildinfo'
-        required: false
-        type: string
-        default: ''
       race_id:
         description: 'Correlation ID from the parent desktop.yml race coordinator'
         required: true
@@ -82,7 +77,6 @@ jobs:
           version: ${{ inputs.version }}
           commit: ${{ inputs.commit }}
           build-date: ${{ inputs.build_date }}
-          revision: ${{ inputs.revision }}
           source-ref: ${{ inputs.checkout_ref != github.sha && inputs.checkout_ref || '' }}
           cache-scope: ${{ inputs.arch == 'all' && 'desktop-macOS-avrea' || format('desktop-macOS-avrea-{0}', inputs.arch) }}
           artifact-name: ${{ inputs.arch == 'all' && 'desktop-macOS' || format('desktop-macOS-{0}', inputs.arch) }}
@@ -120,7 +114,6 @@ jobs:
           version: ${{ inputs.version }}
           commit: ${{ inputs.commit }}
           build-date: ${{ inputs.build_date }}
-          revision: ${{ inputs.revision }}
           source-ref: ${{ inputs.checkout_ref != github.sha && inputs.checkout_ref || '' }}
           cache-scope: ${{ inputs.arch == 'all' && 'desktop-macOS-hosted' || format('desktop-macOS-hosted-{0}', inputs.arch) }}
           artifact-name: ${{ inputs.arch == 'all' && 'desktop-macOS' || format('desktop-macOS-{0}', inputs.arch) }}
@@ -158,7 +151,6 @@ jobs:
           version: ${{ inputs.version }}
           commit: ${{ inputs.commit }}
           build-date: ${{ inputs.build_date }}
-          revision: ${{ inputs.revision }}
           source-ref: ${{ inputs.checkout_ref != github.sha && inputs.checkout_ref || '' }}
           cache-scope: ${{ inputs.arch == 'all' && 'desktop-macOS-selfhosted' || format('desktop-macOS-selfhosted-{0}', inputs.arch) }}
           artifact-name: ${{ inputs.arch == 'all' && 'desktop-macOS' || format('desktop-macOS-{0}', inputs.arch) }}

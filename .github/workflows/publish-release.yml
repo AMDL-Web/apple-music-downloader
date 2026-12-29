@@ -25,10 +25,6 @@ on:
       build_date:
         type: string
         required: true
-      revision:
-        type: string
-        required: false
-        default: ''
       run_gates:
         type: string
         required: true
@@ -97,8 +93,6 @@ jobs:
       - name: Stage and verify all release assets
         env:
           VERSION: ${{ inputs.version }}
-          COMMIT: ${{ inputs.commit }}
-          REVISION: ${{ inputs.revision }}
           SIGNED_UPDATES: ${{ inputs.signed_updates }}
           DESKTOP_ARTIFACT_DIRS: ${{ steps.desktop_plan.outputs.artifact_dirs }}
           DESKTOP_UPDATE_TARGETS: ${{ steps.desktop_plan.outputs.update_targets }}
@@ -182,15 +176,11 @@ jobs:
               echo "::error::expected $EXPECTED_MANIFESTS signed update manifests, got $manifest_count"
               exit 1
             fi
-            inject_args=(
-              --version "$VERSION"
-              --notes-file staged/release-notes/release-notes.md
-              --notes-dir .github/release-notes
+            node .github/scripts/inject-manifest-notes.mjs \
+              --version "$VERSION" \
+              --notes-file staged/release-notes/release-notes.md \
+              --notes-dir .github/release-notes \
               --manifests-dir upload/manifests
-            )
-            if [ -n "${REVISION:-}" ]; then inject_args+=(--revision "$REVISION"); fi
-            if [ -n "${COMMIT:-}" ]; then inject_args+=(--commit "$COMMIT"); fi
-            node .github/scripts/inject-manifest-notes.mjs "${inject_args[@]}"
             for target in "${targets[@]}"; do
               manifest="upload/manifests/update-${target}.json"
               if [ ! -f "$manifest" ]; then

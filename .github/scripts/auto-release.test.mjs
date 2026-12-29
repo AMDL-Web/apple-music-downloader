@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { classifyCommits } from './generate-changelog.js';
 import {
+  assertMonotonicReleaseVersion,
   checkReleaseNotesPolicy,
   parseAllowedActors,
   parseReleaseSubject,
@@ -277,6 +278,45 @@ test('enforces maintainer whitelist, duplicate tag rejection, and forced push ig
       readNotes: notes,
     }).shouldRelease,
     false
+  );
+});
+
+test('assertMonotonicReleaseVersion blocks older, duplicate, and non-RC prerelease versions', () => {
+  const existing = ['v2.8.0', 'v2.8.1-rc.1', 'v2.8.1', 'v2.8.2-rc.1'];
+
+  assert.deepEqual(assertMonotonicReleaseVersion('v2.8.2-rc.2', existing), {
+    version: 'v2.8.2-rc.2',
+    highestExisting: 'v2.8.2-rc.1',
+  });
+  assert.deepEqual(assertMonotonicReleaseVersion('v2.8.2', existing), {
+    version: 'v2.8.2',
+    highestExisting: 'v2.8.2-rc.1',
+  });
+  assert.deepEqual(assertMonotonicReleaseVersion('v2.9.0-rc.1', existing), {
+    version: 'v2.9.0-rc.1',
+    highestExisting: 'v2.8.2-rc.1',
+  });
+
+  // Lower or duplicate versions are rejected (prevents e.g. v2.8.1-rc.2 after v2.8.1 / v2.8.2-rc.1).
+  for (const bad of ['v2.8.1-rc.2', 'v2.8.1', 'v2.8.2-rc.1', 'v2.8.0']) {
+    assert.throws(() => assertMonotonicReleaseVersion(bad, existing), /strictly greater/);
+  }
+
+  // Non-RC prereleases (which can sort below vX.Y.Z-main.<N>) and leading zeros are rejected.
+  for (const bad of ['v2.8.3-alpha.1', 'v2.8.3-beta.1', 'v2.8.2-rc.02', 'v2.8.2-main.805.g12345678']) {
+    assert.throws(() => assertMonotonicReleaseVersion(bad, existing), /Invalid release version/);
+  }
+
+  assert.throws(
+    () =>
+      resolveAutoRelease({
+        sha: SHA,
+        headCommitMessage: 'release: v2.8.1-rc.2',
+        actor: 'LYJW131',
+        listTags: () => existing,
+        readNotes: withNotes({}),
+      }),
+    /strictly greater than the highest existing release tag v2\.8\.2-rc\.1/
   );
 });
 

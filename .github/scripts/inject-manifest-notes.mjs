@@ -108,37 +108,11 @@ function loadReleaseHistory(targetVersion, notesDir) {
   return entries.slice(0, MAX_HISTORY_ENTRIES);
 }
 
-function normalizeRevision(raw) {
-  if (raw === undefined || raw === null || raw === '') return 0;
-  const n = typeof raw === 'number' ? raw : Number.parseInt(String(raw).trim(), 10);
-  if (!Number.isSafeInteger(n) || n <= 0 || String(n) !== String(raw).trim()) {
-    throw new Error(`Invalid manifest revision: ${String(raw)}`);
-  }
-  return n;
-}
-
-function normalizeCommit(raw) {
-  if (raw === undefined || raw === null || raw === '') return '';
-  const c = String(raw).trim().toLowerCase();
-  if (!/^[a-f0-9]{7,40}$/.test(c)) {
-    throw new Error(`Invalid manifest commit: ${String(raw)}`);
-  }
-  return c;
-}
-
-function injectNotesIntoManifestObject(manifest, notes, history = [], meta = {}) {
+function injectNotesIntoManifestObject(manifest, notes, history = []) {
   const base = { ...manifest };
   delete base.changelog;
   if (notes) {
     base.notes = notes;
-  }
-  const rev = normalizeRevision(meta?.revision);
-  if (rev > 0) {
-    base.revision = rev;
-  }
-  const commit = normalizeCommit(meta?.commit);
-  if (commit) {
-    base.commit = commit;
   }
 
   const baseBytes = Buffer.byteLength(JSON.stringify(base, null, 2) + '\n', 'utf8');
@@ -168,34 +142,24 @@ function injectNotesIntoManifestObject(manifest, notes, history = [], meta = {})
   return base;
 }
 
-function injectManifestFiles({
-  version,
-  notesText,
-  manifestPaths,
-  notesDir = '.github/release-notes',
-  revision = '',
-  commit = '',
-}) {
+function injectManifestFiles({ version, notesText, manifestPaths, notesDir = '.github/release-notes' }) {
   const cleaned = cleanNotesForManifest(version, notesText);
   const history = loadReleaseHistory(version, notesDir);
-  const meta = { revision: normalizeRevision(revision), commit: normalizeCommit(commit) };
   const updated = [];
 
   for (const manifestPath of manifestPaths) {
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-    const next = injectNotesIntoManifestObject(manifest, cleaned, history, meta);
+    const next = injectNotesIntoManifestObject(manifest, cleaned, history);
     fs.writeFileSync(manifestPath, JSON.stringify(next, null, 2) + '\n', 'utf8');
     updated.push(manifestPath);
   }
-  return { updated, notes: cleaned, historyCount: history.length, revision: meta.revision, commit: meta.commit };
+  return { updated, notes: cleaned, historyCount: history.length };
 }
 
 function parseArgs(args) {
   let version = '';
   let notesFile = '';
   let notesDir = '.github/release-notes';
-  let revision = '';
-  let commit = '';
   const manifestPaths = [];
 
   for (let i = 0; i < args.length; i++) {
@@ -208,8 +172,6 @@ function parseArgs(args) {
     if (arg === '--version') version = value();
     else if (arg === '--notes-file') notesFile = value();
     else if (arg === '--notes-dir') notesDir = value();
-    else if (arg === '--revision') revision = value();
-    else if (arg === '--commit') commit = value();
     else if (arg === '--manifest') manifestPaths.push(value());
     else if (arg === '--manifests-dir') {
       const dir = value();
@@ -224,7 +186,7 @@ function parseArgs(args) {
   }
   if (!version) throw new Error('--version is required');
   if (!notesFile) throw new Error('--notes-file is required');
-  return { version, notesFile, notesDir, revision, commit, manifestPaths };
+  return { version, notesFile, notesDir, manifestPaths };
 }
 
 function main() {
@@ -239,10 +201,8 @@ function main() {
     notesText,
     manifestPaths: opts.manifestPaths,
     notesDir: opts.notesDir,
-    revision: opts.revision,
-    commit: opts.commit,
   });
-  console.log(`Injected structured release notes into ${res.updated.length} manifest(s) (history=${res.historyCount}, revision=${res.revision || 'none'}).`);
+  console.log(`Injected structured release notes into ${res.updated.length} manifest(s) (history=${res.historyCount}).`);
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);

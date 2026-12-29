@@ -43,11 +43,6 @@ on:
         required: false
         type: string
         default: ''
-      revision:
-        description: 'Optional monotonic first-parent main revision count stamped into buildinfo'
-        required: false
-        type: string
-        default: ''
       full_desktop_matrix:
         description: 'Build the full 6-platform desktop matrix even for prereleases/RCs'
         required: false
@@ -192,7 +187,6 @@ jobs:
           version: ${{ inputs.version }}
           commit: ${{ inputs.commit }}
           build-date: ${{ inputs.build_date }}
-          revision: ${{ inputs.revision }}
           source-ref: ${{ inputs.source_ref }}
           main: ${{ inputs.main == true }}
           cache-scope: ${{ matrix.cache_scope }}
@@ -230,7 +224,6 @@ jobs:
           version: ${{ inputs.version }}
           commit: ${{ inputs.commit }}
           build-date: ${{ inputs.build_date }}
-          revision: ${{ inputs.revision }}
           main: ${{ inputs.main == true }}
           mygo-updater-public-key: ${{ vars.MYGO_UPDATER_PUBLIC_KEY }}
           mygo-updater-private-key: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
@@ -260,7 +253,6 @@ jobs:
       source_ref: ${{ inputs.source_ref }}
       commit: ${{ inputs.commit }}
       build_date: ${{ inputs.build_date }}
-      revision: ${{ inputs.revision }}
       use_worker: ${{ needs.prepare.outputs.use_worker == 'true' }}
       worker_runners: ${{ needs.prepare.outputs.worker_runners }}
       fallback_on_unavailable: ${{ needs.prepare.outputs.fallback_on_unavailable == 'true' }}
