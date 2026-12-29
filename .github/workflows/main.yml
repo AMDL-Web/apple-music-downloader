@@ -17,6 +17,7 @@ on:
           - publish-web-demo
           - purge-web-demo
           - cleanup-web-demo
+          - publish-desktop-channels
           - publish-badges
           - deploy-pages
 
@@ -541,6 +542,14 @@ jobs:
     uses: ./.github/workflows/publish-desktop.yml
     with:
       version: ${{ needs.publish_main.outputs.rebuild_version }}
+    secrets: *feed-secrets
+
+  publish_desktop_channels_manual:
+    name: Publish desktop channels index
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.action == 'publish-desktop-channels' }}
+    uses: ./.github/workflows/publish-desktop.yml
+    with:
+      channels_only: true
     secrets: *feed-secrets
 
   # Build the main-branch standalone dual-WASM bundle in parallel with CI so

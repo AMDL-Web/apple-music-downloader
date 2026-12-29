@@ -301,3 +301,90 @@ test("cloudflare.config.ts attaches amdl.dev/updates/desktop/* only to the offic
   assert.ok(officialBlock, "official trigger block must be guarded by official flag");
   assert.match(officialBlock[0], /amdl\.dev\/updates\/desktop\/\*/);
 });
+
+test("desktop channels route serves GET/HEAD with edge caching and If-None-Match 304", async () => {
+  const payload = {
+    schema: 1,
+    generatedAt: "2026-12-29T12:00:00Z",
+    repo: "AMDL-Web/apple-music-downloader",
+    targets: {
+      "darwin-arm64": {
+        stable: { version: "2.8.1", tag: "v2.8.1", revision: 762, linear: true, manifestURL: "https://github.com/AMDL-Web/apple-music-downloader/releases/download/v2.8.1/update-darwin-arm64.json" },
+        rc: { version: "2.8.1-rc.2", tag: "v2.8.1-rc.2", revision: 790, linear: true, manifestURL: "https://github.com/AMDL-Web/apple-music-downloader/releases/download/v2.8.1-rc.2/update-darwin-arm64.json" },
+        main: { version: "2.8.2-main.763.g4da745a4", tag: "v2.8.2-main.763.g4da745a4", revision: 763, linear: true, manifestURL: "https://amdl.dev/updates/desktop/main/update-darwin-arm64.json" },
+      },
+    },
+    revisions: { "2.8.1": { commit: SHA_MAIN, revision: 762, linear: true } },
+  };
+  const raw = JSON.stringify(payload);
+  let gets = 0;
+  const bucket = {
+    async get(key) {
+      assert.equal(key, "desktop/channels.json");
+      gets++;
+      return {
+        body: new TextEncoder().encode(raw),
+        size: raw.length,
+        httpEtag: '"chan-1"',
+        async json() { return payload; },
+      };
+    },
+  };
+  const cache = makeMemoryCache();
+  const ctx = makeCtx();
+  const demo = loadInstanceConfig({ profile: "demo" });
+  const selfHosted = loadInstanceConfig({ profile: "self-hosted" });
+
+  // Host & mode guard.
+  assert.equal(
+    (await serveBuild(new Request("https://demo.amdl.dev/updates/desktop/channels.json"), bucket, cache, ctx, { instance: demo })).status,
+    404,
+  );
+  assert.equal(
+    (await serveBuild(new Request("https://amdl.dev/updates/desktop/channels.json"), bucket, cache, ctx, { instance: selfHosted })).status,
+    404,
+  );
+  assert.equal(gets, 0);
+
+  // First GET: MISS -> caches with ETag.
+  const res1 = await serveBuild(
+    new Request("https://amdl.dev/updates/desktop/channels.json"),
+    bucket, cache, ctx, { instance: demo },
+  );
+  await ctx.flush();
+  assert.equal(res1.status, 200);
+  assert.equal(res1.headers.get("X-Demo-Cache"), "MISS");
+  assert.equal(res1.headers.get("ETag"), '"chan-1-channels"');
+  assert.equal(res1.headers.get("Cache-Control"), "public, max-age=0, must-revalidate");
+  assert.deepEqual(await res1.json(), payload);
+  assert.equal(gets, 1);
+
+  // Conditional GET with matching If-None-Match -> 304 Not Modified from edge cache.
+  const res304 = await serveBuild(
+    new Request("https://amdl.dev/updates/desktop/channels.json", {
+      headers: { "If-None-Match": 'W/"chan-1-channels"' },
+    }),
+    bucket, cache, ctx, { instance: demo },
+  );
+  assert.equal(res304.status, 304);
+  assert.equal(res304.body, null);
+  assert.equal(res304.headers.get("X-Demo-Cache"), "HIT");
+  assert.equal(res304.headers.get("ETag"), '"chan-1-channels"');
+  assert.equal(gets, 1);
+
+  // HEAD request works from cache.
+  const headRes = await serveBuild(
+    new Request("https://amdl.dev/updates/desktop/channels.json", { method: "HEAD" }),
+    bucket, cache, ctx, { instance: demo },
+  );
+  assert.equal(headRes.status, 200);
+  assert.equal(headRes.body, null);
+  assert.equal(Number(headRes.headers.get("Content-Length")), Buffer.byteLength(raw));
+
+  // Corrupt payload -> 502.
+  const badBucket = { async get() { return { async json() { return { schema: 99 }; } }; } };
+  assert.equal(
+    (await serveBuild(new Request("https://amdl.dev/updates/desktop/channels.json"), badBucket, null, null, { instance: demo })).status,
+    502,
+  );
+});

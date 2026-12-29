@@ -8,9 +8,12 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { loadInstanceConfig } from "./config.mjs";
 import {
+  DESKTOP_CHANNELS_KEY,
   DESKTOP_INDEX_KEY,
+  buildDesktopChannelsIndex,
   compareSemver,
   publishDesktop,
+  publishDesktopChannels,
   runDesktopCLI,
 } from "./publish-desktop.mjs";
 import { serveBuild } from "./router.mjs";
@@ -876,4 +879,150 @@ process.exit(1);
   const idx = JSON.parse(idxRaw);
   assert.equal(idx.current.version, version.slice(1));
   assert.equal(idx.current.sha, sha);
+  assert.equal(idx.current.revision, 1);
+  assert.equal(idx.current.manifests["darwin-arm64"].revision, 1);
+  assert.equal(idx.current.manifests["darwin-arm64"].commit, sha);
+});
+
+test("publishDesktopChannels builds per-target Stable/RC/Main index with linear first-parent revisions and off-spine detection", async t => {
+  const kp = makeEd25519Keypair();
+  const gitRepo = makeGitRepo(t, [
+    "chore: v2.8.0 base",
+    "fix: v2.8.1 release",
+    "feat: v2.8.2-rc.1 preview",
+    "fix: v2.8.1-rc.2 out-of-order rc",
+    "feat: latest main commit",
+  ]);
+  const [sha0, sha1, sha2, sha3, sha4] = gitRepo.shas;
+  const tag = (name, ref) => gitRepo.git(["-c", "tag.gpgSign=false", "-c", "tag.forceSignAnnotated=false", "tag", name, ref]);
+  tag("v2.8.0", sha0);
+  tag("v2.8.1", sha1);
+  tag("v2.8.2-rc.1", sha2);
+  tag("v2.8.1-rc.2", sha3);
+
+  // Create a diverged hotfix tag off v2.8.1 (not on main's first-parent spine).
+  gitRepo.git(["checkout", "-b", "hotfix-2.8.1", sha1]);
+  writeFileSync(join(gitRepo.dir, "hotfix.txt"), "side branch\n");
+  gitRepo.git(["add", "hotfix.txt"]);
+  gitRepo.git(["-c", "commit.gpgsign=false", "commit", "-m", "fix: hotfix off main"]);
+  const hotfixSha = gitRepo.git(["rev-parse", "HEAD"]);
+  tag("v2.8.1-hotfix.1", hotfixSha);
+  gitRepo.git(["checkout", "main"]);
+
+  // Publish a Main snapshot first so desktop/main/index.json exists in R2.
+  const mainVer = `v2.8.2-rc.1.main.5.g${sha4.slice(0, 8)}`;
+  const staged = stageMainBuild(t, { version: mainVer, sha: sha4, keypair: kp });
+  const mock = makeMockEnv();
+  const instance = loadInstanceConfig({ profile: "demo" });
+  const pubRes = await publishDesktop({
+    env: {
+      VERSION: mainVer,
+      GITHUB_SHA: sha4,
+      GITHUB_REPOSITORY: "AMDL-Web/apple-music-downloader",
+      MYGO_UPDATER_PUBLIC_KEY: kp.publicKeyBase64,
+    },
+    cwd: gitRepo.dir,
+    stagedDir: staged.stagedDir,
+    instance,
+    spawn: mock.spawn,
+    now: atDays(10),
+  });
+  assert.equal(pubRes.action, "published");
+
+  const asset = (tag, name) => ({
+    name,
+    browser_download_url: `https://github.com/AMDL-Web/apple-music-downloader/releases/download/${tag}/${name}`,
+  });
+  const releases = [
+    {
+      tag_name: "v2.8.1",
+      prerelease: false,
+      draft: false,
+      published_at: "2026-12-27T05:00:00Z",
+      html_url: "https://github.com/AMDL-Web/apple-music-downloader/releases/tag/v2.8.1",
+      assets: [
+        asset("v2.8.1", "update-darwin-arm64.json"),
+        asset("v2.8.1", "amdl-desktop-2.8.1-arm64.dmg"),
+        asset("v2.8.1", "update-darwin-amd64.json"),
+        asset("v2.8.1", "amdl-desktop-2.8.1-amd64.dmg"),
+        asset("v2.8.1", "update-linux-amd64.json"),
+        asset("v2.8.1", "amdl-desktop_2.8.1_amd64.deb"),
+        asset("v2.8.1", "amdl-desktop-2.8.1-linux-amd64.tar.gz"),
+      ],
+    },
+    {
+      tag_name: "v2.8.2-rc.1",
+      prerelease: true,
+      draft: false,
+      published_at: "2026-12-27T15:00:00Z",
+      assets: [
+        asset("v2.8.2-rc.1", "update-darwin-arm64.json"),
+        asset("v2.8.2-rc.1", "update-darwin-amd64.json"),
+      ],
+    },
+    {
+      tag_name: "v2.8.1-rc.2",
+      prerelease: true,
+      draft: false,
+      published_at: "2026-12-28T04:00:00Z",
+      assets: [
+        asset("v2.8.1-rc.2", "update-darwin-arm64.json"),
+        asset("v2.8.1-rc.2", "update-linux-amd64.json"),
+        asset("v2.8.1-rc.2", "amdl-desktop_2.8.1-rc.2_amd64.deb"),
+      ],
+    },
+    {
+      tag_name: "v2.8.1-hotfix.1",
+      prerelease: true,
+      draft: false,
+      published_at: "2026-12-26T00:00:00Z",
+      assets: [asset("v2.8.1-hotfix.1", "update-windows-arm64.json")],
+    },
+  ];
+
+  const chanRes = await publishDesktopChannels({
+    env: { GITHUB_REPOSITORY: "AMDL-Web/apple-music-downloader" },
+    cwd: gitRepo.dir,
+    instance,
+    spawn: mock.spawn,
+    releases,
+    now: atDays(11),
+  });
+  assert.equal(chanRes.action, "published-channels");
+  assert.ok(mock.purges.includes("https://amdl.dev/updates/desktop/channels.json"));
+  assert.ok(mock.purges.includes("https://amdl.dev/_desktop/channels.json"));
+
+  const channels = JSON.parse(mock.objects.get(DESKTOP_CHANNELS_KEY).toString("utf8"));
+  assert.equal(channels.schema, 1);
+
+  // darwin-arm64: v2.8.1 (rev 2), out-of-order RC v2.8.1-rc.2 (rev 4), Main (rev 5).
+  assert.equal(channels.targets["darwin-arm64"].stable.version, "2.8.1");
+  assert.equal(channels.targets["darwin-arm64"].stable.revision, 2);
+  assert.equal(channels.targets["darwin-arm64"].stable.linear, true);
+  assert.equal(channels.targets["darwin-arm64"].rc.version, "2.8.1-rc.2");
+  assert.equal(channels.targets["darwin-arm64"].rc.revision, 4);
+  assert.equal(channels.targets["darwin-arm64"].rc.linear, true);
+  assert.equal(channels.targets["darwin-arm64"].main.version, mainVer.slice(1));
+  assert.equal(channels.targets["darwin-arm64"].main.revision, 5);
+  assert.equal(channels.targets["darwin-arm64"].main.linear, true);
+
+  // darwin-amd64: v2.8.1-rc.2 omitted darwin-amd64, so darwin-amd64 gets v2.8.2-rc.1 (rev 3) and no main.
+  assert.equal(channels.targets["darwin-amd64"].rc.version, "2.8.2-rc.1");
+  assert.equal(channels.targets["darwin-amd64"].rc.revision, 3);
+  assert.equal(channels.targets["darwin-amd64"].main, undefined);
+
+  // linux-amd64 downloadURL prefers .deb over .tar.gz.
+  assert.match(channels.targets["linux-amd64"].stable.downloadURL, /\.deb$/);
+
+  // Off-main hotfix branch is explicitly marked linear: false with no main revision number.
+  assert.equal(channels.targets["windows-arm64"].rc.version, "2.8.1-hotfix.1");
+  assert.equal(channels.targets["windows-arm64"].rc.linear, false);
+  assert.equal(channels.targets["windows-arm64"].rc.revision, undefined);
+  assert.equal(channels.revisions["2.8.1-hotfix.1"].linear, false);
+  assert.equal(channels.revisions["2.8.1"].revision, 2);
+
+  // Smoke-check direct builder helper too.
+  const direct = buildDesktopChannelsIndex({ spawn: mock.spawn, cwd: gitRepo.dir, releases, mainIndex: null, now: atDays(11) });
+  assert.equal(direct.targets["darwin-arm64"].main, undefined);
+  assert.equal(direct.targets["darwin-arm64"].rc.version, "2.8.1-rc.2");
 });

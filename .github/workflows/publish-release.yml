@@ -533,3 +533,19 @@ jobs:
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+  # Always refresh the unified Stable/RC/Main channels index on amdl.dev for
+  # non-draft releases that did not advance the Main feed (such as expedited RCs).
+  desktop_channels:
+    needs: publish
+    if: >-
+      needs.publish.result == 'success' && inputs.draft != 'true' &&
+      github.event.forced != true && vars.DESKTOP_MAIN_PUBLISH != 'false' &&
+      !(needs.publish.outputs.channel_release == 'true' && inputs.signed_updates &&
+        !(inputs.prerelease == 'true' && inputs.run_gates == 'false'))
+    uses: ./.github/workflows/publish-desktop.yml
+    with:
+      channels_only: true
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
