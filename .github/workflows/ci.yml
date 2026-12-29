@@ -395,8 +395,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Tests, target: tests, race_shard: '' }
-          - { name: 'Race detector (desktop UI)', target: race-ui, race_shard: 'ui' }
+          - { name: Tests, target: tests, race_shard: '', package: ffmpeg }
+          - { name: 'Race detector (desktop UI)', target: race-ui, race_shard: 'ui', package: fonts-noto-cjk }
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -414,32 +414,13 @@ jobs:
           test -n "$(fc-list :lang=ja)"
           go mod download
 
-      - name: Install test-only ffmpeg oracle
-        if: ${{ (needs.wake-gcp.outputs.use_gcp || needs.changes.outputs.use_gcp) != 'true' && matrix.target == 'tests' }}
-        uses: ./.github/actions/ffmpeg
+      # Overlap apt with Go setup. Keep a single apt writer on each runner.
+      - name: Install test-only ${{ matrix.package }} in the background
+        if: ${{ (needs.wake-gcp.outputs.use_gcp || needs.changes.outputs.use_gcp) != 'true' }}
+        uses: ./.github/actions/test-deps
         with:
           phase: start
-
-      # Overlap CJK font install with Go cache restore on race-ui (no ffmpeg dpkg contention).
-      - name: Install CJK font in the background
-        if: ${{ (needs.wake-gcp.outputs.use_gcp || needs.changes.outputs.use_gcp) != 'true' && matrix.target == 'race-ui' }}
-        run: |
-          rm -f "$RUNNER_TEMP/cjk-font.rc" "$RUNNER_TEMP/cjk-font.log" "$RUNNER_TEMP/cjk-font.sh"
-          if [ -n "$(fc-list :lang=ja)" ]; then
-            echo 0 > "$RUNNER_TEMP/cjk-font.rc"
-            exit 0
-          fi
-          cat <<'EOF' > "$RUNNER_TEMP/cjk-font.sh"
-          set -u
-          export DEBIAN_FRONTEND=noninteractive
-          if sudo -E apt-get -o Dpkg::Lock::Timeout=60 update -qq &&
-            sudo -E apt-get -o Dpkg::Lock::Timeout=60 install -yq --no-install-recommends fonts-noto-cjk; then
-            echo 0 > "$RUNNER_TEMP/cjk-font.rc"
-          else
-            echo 1 > "$RUNNER_TEMP/cjk-font.rc"
-          fi
-          EOF
-          nohup setsid bash "$RUNNER_TEMP/cjk-font.sh" </dev/null > "$RUNNER_TEMP/cjk-font.log" 2>&1 &
+          package: ${{ matrix.package }}
 
       - name: Set up Go
         if: ${{ (needs.wake-gcp.outputs.use_gcp || needs.changes.outputs.use_gcp) != 'true' }}
@@ -457,32 +438,22 @@ jobs:
         with:
           node-version: '26'
 
-      # AMDL has zero runtime ffmpeg dependency, but internal/media/*_test.go
-      # synthesizes real codec fixtures and cross-checks pure-Go .m4a outputs
-      # against ffmpeg as an external golden oracle (skipping when absent).
-      - name: Wait for test-only ffmpeg oracle
-        if: ${{ (needs.wake-gcp.outputs.use_gcp || needs.changes.outputs.use_gcp) != 'true' && matrix.target == 'tests' }}
-        uses: ./.github/actions/ffmpeg
+      - name: Wait for test-only ${{ matrix.package }}
+        if: ${{ (needs.wake-gcp.outputs.use_gcp || needs.changes.outputs.use_gcp) != 'true' }}
+        uses: ./.github/actions/test-deps
         with:
           phase: wait
+          package: ${{ matrix.package }}
           save: auto
 
-      - name: Wait for CJK font for desktop UI text-layout tests
-        if: ${{ (needs.wake-gcp.outputs.use_gcp || needs.changes.outputs.use_gcp) != 'true' && matrix.target == 'race-ui' }}
-        run: |
-          for _ in $(seq 180); do
-            [ -f "$RUNNER_TEMP/cjk-font.rc" ] && break
-            sleep 1
-          done
-          if [ "$(cat "$RUNNER_TEMP/cjk-font.rc" 2>/dev/null)" != 0 ]; then
-            echo "::error::fonts-noto-cjk did not install within three minutes, or failed"
-            tail -40 "$RUNNER_TEMP/cjk-font.log" || true
-            exit 1
-          fi
-
+      # Tests also needs CJK, but only after the ffmpeg apt transaction.
+      # race-ui owns the font cache, so this reader never races to save it.
       - name: Install CJK font for desktop UI text-layout tests
         if: ${{ (needs.wake-gcp.outputs.use_gcp || needs.changes.outputs.use_gcp) != 'true' && matrix.target == 'tests' }}
-        run: test -n "$(fc-list :lang=ja)" || sudo DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Lock::Timeout=60 install -yq --no-install-recommends fonts-noto-cjk || (sudo apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Lock::Timeout=60 install -yq --no-install-recommends fonts-noto-cjk)
+        uses: ./.github/actions/test-deps
+        with:
+          phase: install
+          package: fonts-noto-cjk
 
       # Sample the existing UI scenes once in the Tests binary. Only a broken
       # capture fails the test. Inferred alignments are review hints.
@@ -577,7 +548,7 @@ jobs:
           persist-credentials: false
 
       - name: Install test-only ffmpeg oracle
-        uses: ./.github/actions/ffmpeg
+        uses: ./.github/actions/test-deps
         with:
           phase: start
 
@@ -594,7 +565,7 @@ jobs:
           node-version: '26'
 
       - name: Wait for test-only ffmpeg oracle
-        uses: ./.github/actions/ffmpeg
+        uses: ./.github/actions/test-deps
         with:
           phase: wait
           save: ${{ matrix.race_shard == '1/3' && 'auto' || 'false' }}

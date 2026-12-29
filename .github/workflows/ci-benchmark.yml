@@ -33,7 +33,7 @@ jobs:
       MODE: ${{ matrix.mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: ./.github/actions/ffmpeg
+      - uses: ./.github/actions/test-deps
         if: inputs.suite == 'cover'
         with:
           phase: start
@@ -50,7 +50,7 @@ jobs:
         with:
           node-version: '26'
           package-manager-cache: false
-      - uses: ./.github/actions/ffmpeg
+      - uses: ./.github/actions/test-deps
         if: inputs.suite == 'cover'
         with:
           phase: wait
