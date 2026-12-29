@@ -184,6 +184,7 @@ jobs:
       full_desktop_matrix: ${{ steps.meta.outputs.full_desktop_matrix }}
       commit: ${{ steps.meta.outputs.commit }}
       build_date: ${{ steps.meta.outputs.build_date }}
+      revision: ${{ steps.base.outputs.revision }}
       signed_updates: ${{ steps.signing.outputs.enabled }}
       fast_rc: ${{ steps.meta.outputs.prerelease == 'true' && (needs.plan.outputs.run_gates || inputs.run_gates) == 'false' }}
     steps:
@@ -306,6 +307,8 @@ jobs:
             exit 1
           fi
           echo "base_tag=$BASE_TAG" >> "$GITHUB_OUTPUT"
+          REVISION=$(git rev-list --count --first-parent HEAD)
+          echo "revision=$REVISION" >> "$GITHUB_OUTPUT"
 
       - name: Render bilingual release notes
         env:
@@ -445,6 +448,7 @@ jobs:
       version: ${{ needs.prepare.outputs.version }}
       commit: ${{ needs.prepare.outputs.commit }}
       build_date: ${{ needs.prepare.outputs.build_date }}
+      revision: ${{ needs.prepare.outputs.revision }}
       full_desktop_matrix: ${{ needs.prepare.outputs.full_desktop_matrix == 'true' }}
     secrets: &desktop-secrets
       MACOS_RUNNER_PROBE_TOKEN: ${{ secrets.MACOS_RUNNER_PROBE_TOKEN }}
@@ -466,6 +470,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       build_date: ${{ steps.version.outputs.build_date }}
+      revision: ${{ steps.version.outputs.revision }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -492,6 +497,7 @@ jobs:
       version: ${{ needs.snapshot.outputs.version }}
       commit: ${{ github.sha }}
       build_date: ${{ needs.snapshot.outputs.build_date }}
+      revision: ${{ needs.snapshot.outputs.revision }}
     secrets: *desktop-secrets
 
   publish_main:
@@ -526,6 +532,7 @@ jobs:
       version: ${{ needs.publish_main.outputs.rebuild_version }}
       commit: ${{ github.sha }}
       build_date: ${{ needs.snapshot.outputs.build_date }}
+      revision: ${{ needs.snapshot.outputs.revision }}
     secrets: *desktop-secrets
 
   publish_rebuilt_main:
@@ -815,6 +822,7 @@ jobs:
       full_desktop_matrix: ${{ needs.prepare.outputs.full_desktop_matrix }}
       commit: ${{ needs.prepare.outputs.commit }}
       build_date: ${{ needs.prepare.outputs.build_date }}
+      revision: ${{ needs.prepare.outputs.revision }}
       run_gates: ${{ needs.prepare.outputs.run_gates }}
       signed_updates: ${{ needs.prepare.outputs.signed_updates == 'true' }}
 
@@ -837,5 +845,6 @@ jobs:
       full_desktop_matrix: ${{ needs.prepare.outputs.full_desktop_matrix }}
       commit: ${{ needs.prepare.outputs.commit }}
       build_date: ${{ needs.prepare.outputs.build_date }}
+      revision: ${{ needs.prepare.outputs.revision }}
       run_gates: ${{ needs.prepare.outputs.run_gates }}
       signed_updates: ${{ needs.prepare.outputs.signed_updates == 'true' }}

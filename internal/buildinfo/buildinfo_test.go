@@ -71,3 +71,15 @@ func TestResolve(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveWithRevision(t *testing.T) {
+	t.Parallel()
+	if got := resolveWithRevision("v2.8.1", "8866bd7d", "2026-12-27T05:45:02Z", "762", nil); got.Revision != 762 {
+		t.Fatalf("Revision = %d, want 762", got.Revision)
+	}
+	for _, bad := range []string{"", "0", "-5", "abc"} {
+		if got := resolveWithRevision("v2.8.1", "8866bd7d", "", bad, nil); got.Revision != 0 {
+			t.Fatalf("bad Revision %q parsed as %d, want 0", bad, got.Revision)
+		}
+	}
+}

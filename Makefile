@@ -22,7 +22,8 @@ NODE_TESTS = $(wildcard .github/scripts/*.test.mjs .github/scripts/issue-intake/
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null)
 BUILD_DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
-LDFLAGS = -X amdl/internal/buildinfo.Version=$(VERSION) -X amdl/internal/buildinfo.Commit=$(COMMIT) -X amdl/internal/buildinfo.BuildDate=$(BUILD_DATE)
+REVISION ?= $(shell git rev-list --count --first-parent HEAD 2>/dev/null)
+LDFLAGS = -X amdl/internal/buildinfo.Version=$(VERSION) -X amdl/internal/buildinfo.Commit=$(COMMIT) -X amdl/internal/buildinfo.BuildDate=$(BUILD_DATE) -X amdl/internal/buildinfo.Revision=$(REVISION)
 
 DEV_DIR := data/dev
 DEV_LISTEN := 127.0.0.1:18080
