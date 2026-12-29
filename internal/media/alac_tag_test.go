@@ -57,12 +57,22 @@ func TestFormatAlacBrokenTag(t *testing.T) {
 		t.Fatalf("untouched tag = %q, want endTagRepair=off without conceal=on", gotUntouched)
 	}
 
-	// Concealed escape damage adds conceal=on while keeping endTagRepair=on.
+	// Concealed escape damage adds conceal=on while keeping endTagRepair=on,
+	// and parses back cleanly through ammp4.ParseALACBrokenTag with Concealed=true.
 	concealed := dmg.Clone()
 	concealed.Concealed = true
 	gotConcealed := formatAlacBrokenTag(concealed, 16, 44100, checked)
 	if !strings.Contains(gotConcealed, "endTagRepair=on; conceal=on") {
 		t.Fatalf("concealed tag = %q, want endTagRepair=on; conceal=on", gotConcealed)
+	}
+	parsedConcealed, ok := ammp4.ParseALACBrokenTag(gotConcealed)
+	if !ok {
+		t.Fatalf("ammp4.ParseALACBrokenTag(%q) = false, want true", gotConcealed)
+	}
+	if !parsedConcealed.Concealed || parsedConcealed.EndTagRepair != "on" || parsedConcealed.By != "amdl" ||
+		parsedConcealed.BitDepth != 16 || parsedConcealed.SampleRate != 44100 || len(parsedConcealed.BadPkt0s) != 2 ||
+		parsedConcealed.BadPkt0s[0] != 124 || parsedConcealed.BadPkt0s[1] != 658 {
+		t.Fatalf("parsedConcealed = %+v, want Concealed=true EndTagRepair=on BadPkt0s=[124 658]", parsedConcealed)
 	}
 
 	// Truncation indicator ",…" when damaged frame count exceeds the 50-frame cap.

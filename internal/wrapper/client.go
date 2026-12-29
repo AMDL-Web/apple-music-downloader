@@ -1871,33 +1871,14 @@ func (c *Client) ImportAccountFiles(ctx context.Context, files amcore.AccountFil
 	return info, nil
 }
 
-// ResolveWrapperDir resolves a user-chosen Wrapper or Native Lite folder to
-// the directory containing ANDROID_ID (supporting direct session/data folders
-// as well as parent wrapper roots containing data/ or rootfs/data/).
-func ResolveWrapperDir(dir string) string {
-	trimmed := strings.TrimSpace(dir)
-	if trimmed == "" {
-		return ""
-	}
-	if info, err := os.Stat(filepath.Join(trimmed, "ANDROID_ID")); err == nil && info.Mode().IsRegular() {
-		return trimmed
-	}
-	for _, sub := range []string{"data", filepath.Join("rootfs", "data")} {
-		cand := filepath.Join(trimmed, sub)
-		if info, err := os.Stat(filepath.Join(cand, "ANDROID_ID")); err == nil && info.Mode().IsRegular() {
-			return cand
-		}
-	}
-	return trimmed
-}
-
 // ImportWrapperDir reads and imports a legacy Wrapper or Native Lite data
-// directory in-process via amcore.Manager.ImportWrapperDir.
+// directory in-process via amcore.Manager.ImportWrapperDir (which
+// automatically descends into data/ and rootfs/data/ subdirectories).
 func (c *Client) ImportWrapperDir(ctx context.Context, srcDir string, overwrite bool) (amcore.WrapperImportResult, error) {
 	if c == nil || c.mgr == nil {
 		return amcore.WrapperImportResult{}, ErrUnavailable
 	}
-	res, err := c.mgr.ImportWrapperDir(ctx, ResolveWrapperDir(srcDir), overwrite)
+	res, err := c.mgr.ImportWrapperDir(ctx, strings.TrimSpace(srcDir), overwrite)
 	if err != nil {
 		return amcore.WrapperImportResult{}, mapError(err)
 	}

@@ -1043,30 +1043,18 @@ func readDiskAlacRepairedVia(path string) (found bool, via string) {
 }
 
 func parseDiskAlacRepairedVia(tags ammp4.TrackTags) (found bool, via string) {
-	parseVal := func(v string) (bool, string) {
-		if strings.TrimSpace(v) == "" {
-			return false, ""
-		}
-		for _, part := range strings.Split(v, ";") {
-			part = strings.TrimSpace(part)
-			if val, ok := strings.CutPrefix(part, "via="); ok {
-				return true, strings.TrimSpace(val)
-			}
-		}
-		return true, ""
-	}
 	for k, v := range tags.Custom {
-		if strings.EqualFold(k, "AlacRepaired") {
-			if ok, via := parseVal(v); ok {
-				return true, via
+		if strings.EqualFold(k, ammp4.ALACRepairedTagKey) {
+			if parsed, ok := ammp4.ParseALACRepairedTag(v); ok {
+				return true, parsed.Via
 			}
 		}
 	}
 	for k, vals := range tags.MultiCustom {
-		if strings.EqualFold(k, "AlacRepaired") {
+		if strings.EqualFold(k, ammp4.ALACRepairedTagKey) {
 			for _, v := range vals {
-				if ok, via := parseVal(v); ok {
-					return true, via
+				if parsed, ok := ammp4.ParseALACRepairedTag(v); ok {
+					return true, parsed.Via
 				}
 			}
 		}

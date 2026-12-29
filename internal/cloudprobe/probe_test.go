@@ -422,6 +422,22 @@ func TestAudioM4AAndSupportedMP4(t *testing.T) {
 		t.Fatalf("unexpected AAC probe: %+v strict=%v", reqAAC.Metadata, reqAAC.StrictAppleMP4Padding)
 	}
 
+	// AAC with mdhd duration=0 falling back to mvhd duration
+	aacMvhdOnly := buildMinimalM4A("mp4a", 48000, 48000*7, 0, true)
+	reqMvhdOnly, err := Audio("mvhd_only.m4a", aacMvhdOnly, nil)
+	if err != nil {
+		t.Fatalf("Audio(aac mvhd-only) failed: %v", err)
+	}
+	if reqMvhdOnly.Metadata.DurationMS != 7000 {
+		t.Fatalf("mvhd-only DurationMS = %d, want 7000", reqMvhdOnly.Metadata.DurationMS)
+	}
+
+	// Duration exceeding 24h cap rejected as ErrUnsupportedFormat
+	tooLongRaw := buildMinimalM4A("mp4a", 48000, 0, 48000*86401, false)
+	if _, err := Audio("toolong.m4a", tooLongRaw, nil); !errors.Is(err, ErrUnsupportedFormat) {
+		t.Fatalf("Audio(>24h m4a) err = %v, want ErrUnsupportedFormat", err)
+	}
+
 	// Explicit strict=false overrides AAC default.
 	strictFalse := false
 	reqNoStrict, err := Audio("track.m4a", aacRaw, &strictFalse)
