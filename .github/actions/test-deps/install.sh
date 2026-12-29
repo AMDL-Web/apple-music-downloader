@@ -36,21 +36,22 @@ elif [ -f "$apt_dir/sources.list" ]; then
   src_args=(-o Dir::Etc::sourcelist="$source_file" -o Dir::Etc::sourceparts=-)
 fi
 
-apt_step() {
+apt=(sudo env DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" "${src_args[@]}")
+install=(install -y -q --no-install-recommends "${packages[@]}")
+fetch() {
   local limit=$1
   shift
-  timeout --verbose --kill-after=10 "$limit" sudo env DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" "${src_args[@]}" "$@"
+  timeout --verbose --kill-after=10 "$limit" "${apt[@]}" "$@"
 }
 
 for attempt in 1 2 3; do
-  echo "=== $package install attempt $attempt ($(date -u +%H:%M:%SZ)) ==="
+  echo "=== $package download attempt $attempt ($(date -u +%H:%M:%SZ)) ==="
   case "$attempt" in
-    1) update_limit=45; install_limit=90 ;;
-    2) update_limit=60; install_limit=120; mirror=http://archive.ubuntu.com/ubuntu/ ;;
-    3) update_limit=90; install_limit=150; mirror=http://us.archive.ubuntu.com/ubuntu/ ;;
+    1) update_limit=45; download_limit=90 ;;
+    2) update_limit=60; download_limit=120; mirror=http://archive.ubuntu.com/ubuntu/ ;;
+    3) update_limit=90; download_limit=150; mirror=http://us.archive.ubuntu.com/ubuntu/ ;;
   esac
   if [ "$attempt" -gt 1 ]; then
-    timeout --kill-after=5 20 sudo dpkg --configure -a || true
     if [[ ${source_file:-} == *.sources ]]; then
       sed -i "/security\.ubuntu\.com/!s|^URIs:.*|URIs: $mirror|" "$source_file"
     elif [ -n "${source_file:-}" ]; then
@@ -60,11 +61,14 @@ for attempt in 1 2 3; do
 
   # Reuse the index from ffmpeg when available. A stale image or a failed
   # fetch forces an index refresh against the fallback mirror.
-  if { [[ $package == fonts-noto-cjk && $attempt == 1 ]] || apt_step "$update_limit" update -q; } &&
-    apt_step "$install_limit" install -y -q --no-install-recommends "${packages[@]}"; then
+  if { [[ $package == fonts-noto-cjk && $attempt == 1 ]] || fetch "$update_limit" update -q; } &&
+    fetch "$download_limit" --download-only "${install[@]}"; then
+    # An expiring download timer must never interrupt dpkg or leave its lock
+    # behind for another attempt. Apply the complete local set exactly once.
+    "${apt[@]}" --no-download "${install[@]}"
     exit 0
   else
-    echo "$package install attempt $attempt failed (exit $?)" >&2
+    echo "$package download attempt $attempt failed (exit $?)" >&2
   fi
 done
 exit 1

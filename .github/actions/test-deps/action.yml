@@ -80,7 +80,7 @@ runs:
         PACKAGE: ${{ inputs.package }}
         DEB_DIR: ${{ steps.os.outputs.deb_dir }}
       run: |
-        # Allow all three bounded attempts, including dpkg recovery and kill grace.
+        # Allow three bounded fetches, their kill grace and a local install.
         for _ in $(seq 720); do
           [ -f "$RUNNER_TEMP/$PACKAGE.rc" ] && break
           sleep 1
