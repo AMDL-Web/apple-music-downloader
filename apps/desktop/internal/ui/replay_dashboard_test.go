@@ -1088,7 +1088,7 @@ func TestReplayDashboardLoadingSkeletonGeometryParity(t *testing.T) {
 	assertNear("month strip Y (skeleton vs loaded)", monthLoad.Y, monthLoaded.Y, 1)
 	assertNear("month strip H (skeleton vs loaded)", monthLoad.H, monthLoaded.H, 1)
 	assertNear("hero top Y (skeleton vs loaded)", heroLoad.Y, heroLoaded.Y, 2)
-	assertNear("hero height (skeleton vs loaded)", heroLoad.H, heroLoaded.H, 8)
+	assertNear("hero height (skeleton vs loaded)", heroLoad.H, heroLoaded.H, 0)
 
 	// Phase 4: Switching to another year (year-2025) whose months haven't loaded
 	// yet must keep the month strip height via replay-month-skeleton.
@@ -1139,5 +1139,6 @@ func TestReplayDashboardLoadingSkeletonGeometryParity(t *testing.T) {
 	assertNear("header height (year-2026 vs all-time)", allTimeHdrLoaded.H, hdrLoaded.H, 1)
 	assertNear("hero top Y (year-2026 vs all-time — 0px tab switch jitter)", allTimeHeroLoaded.Y, heroLoaded.Y, 1)
 	assertNear("all-time hero top Y (skeleton vs loaded)", allTimeHeroLoad.Y, allTimeHeroLoaded.Y, 2)
-	assertNear("all-time hero height (skeleton vs loaded)", allTimeHeroLoad.H, allTimeHeroLoaded.H, 8)
+	assertNear("all-time hero height (skeleton vs loaded)", allTimeHeroLoad.H, allTimeHeroLoaded.H, 0)
+	assertNear("shelf origin (all-time vs year)", allTimeHeroLoaded.Y+allTimeHeroLoaded.H, heroLoaded.Y+heroLoaded.H, 0)
 }
