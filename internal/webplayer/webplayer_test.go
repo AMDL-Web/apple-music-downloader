@@ -22,6 +22,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/playback"
 	"github.com/SyngUp/amcore-hiro-go/playback/stereo"
 	"github.com/SyngUp/amcore-hiro-go/schedule"
+	amwrapper "github.com/SyngUp/amcore-hiro-go/wrapper"
 
 	"amdl/internal/config"
 	"amdl/internal/media"
@@ -621,6 +622,21 @@ func TestFetchSingleKeyPrefetchFallbackContract(t *testing.T) {
 		mu.Unlock()
 		if fgCalls != 2 {
 			t.Fatalf("foreground Resolve /key calls = %d, want 2", fgCalls)
+		}
+	})
+
+	t.Run("wrapper 429 without Retry-After skips songID fallback", func(t *testing.T) {
+		t.Parallel()
+		stub := &countingKeyProvider{
+			fn: func(_ context.Context, _, _ string) (*fairplay.Key, error) {
+				return nil, &amwrapper.ReplyError{Endpoint: "/key", HTTPStatus: http.StatusTooManyRequests, Msg: "rate limited"}
+			},
+		}
+		if _, err := fetchSingleKey(t.Context(), stub, "song-429", hls.PrefetchKey); err == nil {
+			t.Fatal("expected 429 error")
+		}
+		if want := []string{amcore.PrefetchAdamID}; !reflect.DeepEqual(stub.calls, want) {
+			t.Fatalf("429 without Retry-After calls = %v, want %v (no songID fallback)", stub.calls, want)
 		}
 	})
 }
