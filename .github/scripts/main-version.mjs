@@ -24,9 +24,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const ancestors = new Set(run('git', 'tag', '--merged', 'HEAD', '--list', 'v*').split('\n'));
   const published = run('gh', 'release', 'list', '--exclude-drafts', '--limit', '100',
     '--json', 'tagName', '--jq', '.[].tagName').split('\n').filter(tag => ancestors.has(tag));
-  const version = mainVersion(published, sha, Number(run('git', 'rev-list', '--count', '--first-parent', 'HEAD')));
+  const sequence = Number(run('git', 'rev-list', '--count', '--first-parent', 'HEAD'));
+  const version = mainVersion(published, sha, sequence);
   const date = new Date(run('git', 'show', '-s', '--format=%cI', 'HEAD')).toISOString().replace('.000Z', 'Z');
-  const result = `version=${version}\nbuild_date=${date}\n`;
+  const result = `version=${version}\nbuild_date=${date}\nrevision=${sequence}\n`;
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, result);
   process.stdout.write(result);
 }

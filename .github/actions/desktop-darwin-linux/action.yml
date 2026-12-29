@@ -13,6 +13,9 @@ inputs:
   build-date:
     description: UTC build timestamp
     default: ''
+  revision:
+    description: Monotonic first-parent main revision count
+    default: ''
   main:
     description: Main-branch signed update build (arm64 archive + manifest only, no DMG)
     required: false
@@ -90,6 +93,7 @@ runs:
         VERSION: ${{ inputs.version }}
         COMMIT: ${{ inputs.commit }}
         BUILD_DATE: ${{ inputs.build-date }}
+        REVISION: ${{ inputs.revision }}
         MAIN: ${{ inputs.main }}
         MYGO_UPDATER_PUBLIC_KEY: ${{ inputs.mygo-updater-public-key }}
         MYGO_UPDATER_PRIVATE_KEY: ${{ inputs.mygo-updater-private-key }}

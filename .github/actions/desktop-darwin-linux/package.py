@@ -101,7 +101,13 @@ def build():
     plist.update(CFBundleVersion=version[1:], CFBundleShortVersionString=version[1:])
     info.write_bytes(plistlib.dumps(plist))
 
+    revision = os.environ.pop("REVISION", "").strip()
+    if revision and not re.fullmatch(r"[1-9]\d*", revision):
+        raise SystemExit(f"Invalid REVISION: {revision!r}")
+
     flags = f"-X amdl/internal/buildinfo.Version={version} -X amdl/internal/buildinfo.Commit={commit} -X amdl/internal/buildinfo.BuildDate={date}"
+    if revision:
+        flags += f" -X amdl/internal/buildinfo.Revision={revision}"
     # Keep Apple key material out of the environment of the compiler and MyGo.
     with os.fdopen(os.memfd_create("apple"), "wb") as stream:
         stream.write(json.dumps(apple).encode())

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -75,32 +76,43 @@ func channelRank(ch Channel) int {
 // "2.8.2-main.763.g4da745a4" or "2.8.2-rc.1.main.766.g560fe9bf" and returns
 // its lowercase git commit hash.
 func ParseMainVersion(v string) (string, bool) {
+	commit, _, ok := ParseMainVersionRev(v)
+	return commit, ok
+}
+
+// ParseMainVersionRev parses a signed Main desktop build version and returns
+// its lowercase git commit hash and monotonic first-parent main revision.
+func ParseMainVersionRev(v string) (commit string, rev int, ok bool) {
 	if IsDevVersion(v) {
-		return "", false
+		return "", 0, false
 	}
 	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
 	v, _, _ = strings.Cut(v, "+")
 	_, pre, hasPre := strings.Cut(v, "-")
 	if !hasPre || pre == "" {
-		return "", false
+		return "", 0, false
 	}
 	parts := strings.Split(pre, ".")
 	if len(parts) < 3 {
-		return "", false
+		return "", 0, false
 	}
 	n := len(parts)
 	if parts[n-3] != "main" || !isASCIIUnsigned(parts[n-2]) {
-		return "", false
+		return "", 0, false
+	}
+	seq, err := strconv.Atoi(parts[n-2])
+	if err != nil || seq <= 0 {
+		return "", 0, false
 	}
 	last := parts[n-1]
 	if !strings.HasPrefix(last, "g") {
-		return "", false
+		return "", 0, false
 	}
 	hex := last[1:]
 	if len(hex) < 7 || len(hex) > 40 || !isASCIIHex(hex) {
-		return "", false
+		return "", 0, false
 	}
-	return strings.ToLower(hex), true
+	return strings.ToLower(hex), seq, true
 }
 
 // IsMainVersion reports whether v is a signed Main channel build version.
@@ -196,8 +208,10 @@ func isASCIIHex(s string) bool {
 type feedVersionKey struct{}
 
 type feedVersionSlot struct {
-	mu      sync.Mutex
-	version string
+	mu       sync.Mutex
+	version  string
+	commit   string
+	revision int
 }
 
 func (s *feedVersionSlot) set(v string) {
@@ -210,10 +224,32 @@ func (s *feedVersionSlot) set(v string) {
 	s.mu.Unlock()
 }
 
+func (s *feedVersionSlot) setMeta(v, commit string, rev int) {
+	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
+	c := strings.ToLower(strings.TrimSpace(commit))
+	s.mu.Lock()
+	if v != "" {
+		s.version = v
+	}
+	if len(c) >= 7 && len(c) <= 40 && isASCIIHex(c) {
+		s.commit = c
+	}
+	if rev > 0 {
+		s.revision = rev
+	}
+	s.mu.Unlock()
+}
+
 func (s *feedVersionSlot) get() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.version
+}
+
+func (s *feedVersionSlot) meta() (version, commit string, rev int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.version, s.commit, s.revision
 }
 
 func withFeedVersionSlot(ctx context.Context, slot *feedVersionSlot) context.Context {
@@ -226,8 +262,22 @@ func recordFeedVersion(ctx context.Context, version string) {
 	}
 }
 
+func recordFeedMeta(ctx context.Context, version, commit string, rev int) {
+	if slot, ok := ctx.Value(feedVersionKey{}).(*feedVersionSlot); ok && slot != nil {
+		slot.setMeta(version, commit, rev)
+	}
+}
+
+func readFeedMeta(ctx context.Context) (version, commit string, rev int) {
+	if slot, ok := ctx.Value(feedVersionKey{}).(*feedVersionSlot); ok && slot != nil {
+		return slot.meta()
+	}
+	return "", "", 0
+}
+
 // peekManifestVersion buffers a manifest response (<= 1 MiB) so we can record
-// its version in ctx's feedVersionSlot before handing the exact bytes to mygo.
+// its version, commit, and revision in ctx's feedVersionSlot before handing
+// the exact bytes to mygo.
 func peekManifestVersion(ctx context.Context, rc io.ReadCloser) (io.ReadCloser, error) {
 	if rc == nil {
 		return nil, nil
@@ -241,10 +291,12 @@ func peekManifestVersion(ctx context.Context, rc io.ReadCloser) (io.ReadCloser, 
 		return nil, closeErr
 	}
 	var head struct {
-		Version string `json:"version"`
+		Version  string `json:"version"`
+		Commit   string `json:"commit"`
+		Revision int    `json:"revision"`
 	}
-	if json.Unmarshal(buf, &head) == nil && head.Version != "" {
-		recordFeedVersion(ctx, head.Version)
+	if json.Unmarshal(buf, &head) == nil && (head.Version != "" || head.Commit != "" || head.Revision > 0) {
+		recordFeedMeta(ctx, head.Version, head.Commit, head.Revision)
 	}
 	return io.NopCloser(bytes.NewReader(buf)), nil
 }
@@ -328,11 +380,13 @@ func (s *mainUpdateSource) open(ctx context.Context, rawURL string) (io.ReadClos
 }
 
 type mainManifestPayload struct {
-	Version string `json:"version"`
-	Notes   string `json:"notes"`
-	Date    string `json:"date"`
-	URL     string `json:"url"`
-	Size    int64  `json:"size"`
+	Version  string `json:"version"`
+	Commit   string `json:"commit"`
+	Revision int    `json:"revision"`
+	Notes    string `json:"notes"`
+	Date     string `json:"date"`
+	URL      string `json:"url"`
+	Size     int64  `json:"size"`
 }
 
 // CheckMainManifestForTarget reads the signed Main manifest for a read-only
@@ -394,7 +448,7 @@ func CheckMainManifestForTarget(ctx context.Context, hc *http.Client, feedBase, 
 		return nil, err
 	}
 
-	recordFeedVersion(ctx, ver)
+	recordFeedMeta(ctx, ver, m.Commit, m.Revision)
 	if !IsDevVersion(current) && CompareVersions(ver, current) <= 0 {
 		return nil, nil
 	}

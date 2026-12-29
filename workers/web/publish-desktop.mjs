@@ -475,6 +475,23 @@ function readGitCommitDate(spawn, cwd, sha, fallbackDate) {
   return fallbackDate.toISOString();
 }
 
+function readGitFirstParentRevision(spawn, cwd, sha) {
+  const res = execGit(spawn, cwd, ["rev-list", "--count", "--first-parent", sha]);
+  if (res.status === 0) {
+    const n = Number.parseInt((res.stdout || "").trim(), 10);
+    if (Number.isSafeInteger(n) && n > 0) return n;
+  }
+  return 0;
+}
+
+function parseMainSequence(version) {
+  const v = version.startsWith("v") ? version : `v${version}`;
+  const match = MAIN_VERSION_RE.exec(v);
+  if (!match) return 0;
+  const seq = Number.parseInt(match[5], 10);
+  return Number.isSafeInteger(seq) && seq > 0 ? seq : 0;
+}
+
 function generateCommitNotes({ spawn, cwd, sha, prevSha, repo }) {
   // The publisher has already checked that prevSha is an ancestor.
   const hasRange = prevSha && prevSha !== sha;
@@ -717,6 +734,7 @@ export async function publishDesktop({
   const kind = isRelease ? "release" : "main";
   const nowISO = now.toISOString();
   const commitDate = readGitCommitDate(spawn, cwd, sha, now);
+  const commitRevision = readGitFirstParentRevision(spawn, cwd, sha);
 
   const buildManifestMap = notes => {
     if (isRelease) return releaseManifests;
@@ -732,7 +750,10 @@ export async function publishDesktop({
       delete next.appImage;
       next.url = art.publicUrl;
       if (!next.date) next.date = commitDate;
-      out[target] = injectNotesIntoManifestObject(next, notes, history);
+      out[target] = injectNotesIntoManifestObject(next, notes, history, {
+        revision: commitRevision || parseMainSequence(parsedVersion.versionNoV),
+        commit: sha,
+      });
     }
     return out;
   };
@@ -833,6 +854,7 @@ export async function publishDesktop({
     version: parsedVersion.versionNoV,
     tag: parsedVersion.tag,
     sha,
+    ...(commitRevision > 0 ? { revision: commitRevision } : {}),
     kind,
     commitDate,
     publishedAt: nowISO,

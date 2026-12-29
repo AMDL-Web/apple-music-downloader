@@ -6,14 +6,130 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"amdl/apps/desktop/locales"
+	"amdl/internal/buildinfo"
 )
 
 var ErrOlderChannel = errors.New("target channel is behind the running build")
 var errUnknownCommit = errors.New("could not verify the target revision")
+
+// buildIdentity describes a build's version and main-spine lineage metadata
+// so updates and channel switches can be ordered locally without calling
+// api.github.com.
+type buildIdentity struct {
+	Version  string
+	Commit   string
+	Revision int
+	Linear   bool
+	Known    bool
+}
+
+func normalizeHexCommit(s string) string {
+	c := strings.ToLower(strings.TrimSpace(s))
+	if len(c) < 7 || len(c) > 40 || !isASCIIHex(c) {
+		return ""
+	}
+	return c
+}
+
+func commitsMatch(a, b string) bool {
+	a = normalizeHexCommit(a)
+	b = normalizeHexCommit(b)
+	if a == "" || b == "" {
+		return false
+	}
+	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
+}
+
+func resolveCurrentIdentity(current string, info buildinfo.Info) buildIdentity {
+	if sha, seq, ok := ParseMainVersionRev(current); ok {
+		return buildIdentity{
+			Version:  current,
+			Commit:   sha,
+			Revision: seq,
+			Linear:   true,
+			Known:    true,
+		}
+	}
+	id := buildIdentity{Version: current}
+	if DisplayVersion(info.Version) == DisplayVersion(current) {
+		if c := normalizeHexCommit(info.Commit); c != "" {
+			id.Commit = c
+		}
+		if info.Revision > 0 {
+			id.Revision = info.Revision
+			id.Linear = true
+			id.Known = true
+		}
+	}
+	return id
+}
+
+func resolveTargetIdentity(version, manifestCommit string, manifestRev int) buildIdentity {
+	id := buildIdentity{
+		Version: version,
+		Commit:  normalizeHexCommit(manifestCommit),
+	}
+	if manifestRev > 0 {
+		id.Revision = manifestRev
+		id.Linear = true
+		id.Known = true
+	}
+	if !id.Known {
+		if sha, seq, ok := ParseMainVersionRev(version); ok {
+			if id.Commit == "" {
+				id.Commit = sha
+			}
+			id.Revision = seq
+			id.Linear = true
+			id.Known = true
+		}
+	}
+	return id
+}
+
+// compareBuildIdentities orders cur and tgt locally whenever linear main
+// revisions, matching commits, or same-channel Stable SemVer suffice.
+// Returns decided=false only when a fallback GitHub comparison is required
+// (for example an off-main hotfix branch or an unindexed legacy build while
+// amdl.dev is unreachable).
+func compareBuildIdentities(cur, tgt buildIdentity) (decided bool, err error) {
+	if DisplayVersion(cur.Version) == DisplayVersion(tgt.Version) {
+		return true, nil
+	}
+	if commitsMatch(cur.Commit, tgt.Commit) {
+		return true, nil
+	}
+	if cur.Linear && cur.Revision > 0 && tgt.Linear && tgt.Revision > 0 {
+		switch {
+		case tgt.Revision > cur.Revision:
+			return true, nil
+		case tgt.Revision < cur.Revision:
+			return true, ErrOlderChannel
+		default:
+			if cur.Commit != "" && tgt.Commit != "" {
+				return true, errUnknownCommit
+			}
+			return true, nil
+		}
+	}
+	curOffMain := cur.Known && !cur.Linear
+	tgtOffMain := tgt.Known && !tgt.Linear
+	if !curOffMain && !tgtOffMain &&
+		VersionChannel(cur.Version) == ChannelStable &&
+		VersionChannel(tgt.Version) == ChannelStable {
+		if CompareVersions(tgt.Version, cur.Version) >= 0 {
+			return true, nil
+		}
+		return true, ErrOlderChannel
+	}
+	return false, nil
+}
 
 // A Main build embeds the commit in the version. Releases have stable Git
 // tags, even when the release's target_commitish names a moving branch.
@@ -25,6 +141,100 @@ func revision(version string) (string, error) {
 		return "", errUnknownCommit
 	}
 	return DisplayVersion(version), nil
+}
+
+type compareCacheKey struct {
+	repo string
+	base string
+	head string
+}
+
+// githubCompareCache memoizes immutable (base, head) ancestry verdicts and
+// honors GitHub rate-limit reset headers so fallback comparisons never hammer
+// api.github.com.
+type githubCompareCache struct {
+	mu             sync.Mutex
+	results        map[compareCacheKey]error
+	rateLimitUntil time.Time
+	now            func() time.Time
+}
+
+func newGitHubCompareCache(now func() time.Time) *githubCompareCache {
+	if now == nil {
+		now = time.Now
+	}
+	return &githubCompareCache{
+		results: make(map[compareCacheKey]error),
+		now:     now,
+	}
+}
+
+func (c *githubCompareCache) isRateLimited() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	until := c.rateLimitUntil
+	c.mu.Unlock()
+	return !until.IsZero() && c.now().Before(until)
+}
+
+func (c *githubCompareCache) recordRateLimit(until time.Time) {
+	if c == nil || until.IsZero() {
+		return
+	}
+	c.mu.Lock()
+	if until.After(c.rateLimitUntil) {
+		c.rateLimitUntil = until
+	}
+	c.mu.Unlock()
+}
+
+func (c *githubCompareCache) Compare(ctx context.Context, hc *http.Client, api, repo, current, target string) error {
+	base, err := revision(current)
+	if err != nil {
+		return err
+	}
+	head, err := revision(target)
+	if err != nil {
+		return err
+	}
+	if base == head {
+		return nil
+	}
+	key := compareCacheKey{repo: repo, base: base, head: head}
+	if c != nil {
+		c.mu.Lock()
+		if cached, ok := c.results[key]; ok {
+			c.mu.Unlock()
+			return cached
+		}
+		if !c.rateLimitUntil.IsZero() && c.now().Before(c.rateLimitUntil) {
+			c.mu.Unlock()
+			return fmt.Errorf("%w (429 cooldown)", errGitHubRateLimit)
+		}
+		c.mu.Unlock()
+	}
+
+	resetAt, err := compareBuildsWithReset(ctx, hc, api, repo, base, head, c.nowOrDefault())
+	if !resetAt.IsZero() {
+		c.recordRateLimit(resetAt)
+	}
+	// Cache only conclusive ancestry outcomes (ahead/identical, behind, or
+	// diverged); never cache transient network or rate-limit errors.
+	if c != nil && (err == nil || errors.Is(err, ErrOlderChannel) || errors.Is(err, errUnknownCommit)) {
+		c.mu.Lock()
+		c.results[key] = err
+		c.mu.Unlock()
+	}
+	return err
+}
+
+func (c *githubCompareCache) nowOrDefault() func() time.Time {
+	if c != nil && c.now != nil {
+		return c.now
+	}
+	return time.Now
 }
 
 func compareBuilds(ctx context.Context, hc *http.Client, api, repo, current, target string) error {
@@ -39,21 +249,50 @@ func compareBuilds(ctx context.Context, hc *http.Client, api, repo, current, tar
 	if base == head {
 		return nil
 	}
+	_, err = compareBuildsWithReset(ctx, hc, api, repo, base, head, time.Now)
+	return err
+}
+
+func compareBuildsWithReset(ctx context.Context, hc *http.Client, api, repo, base, head string, now func() time.Time) (time.Time, error) {
 	endpoint := fmt.Sprintf("%s/repos/%s/compare/%s...%s?per_page=1", api, repo, url.PathEscape(base), url.PathEscape(head))
 	var result struct {
 		Status string `json:"status"`
 	}
-	if err := getGitHubJSON(ctx, hc, endpoint, &result); err != nil {
-		return err
+	resetAt, err := getGitHubJSONWithReset(ctx, hc, endpoint, &result, now)
+	if err != nil {
+		return resetAt, err
 	}
 	switch result.Status {
 	case "identical", "ahead":
-		return nil
+		return time.Time{}, nil
 	case "behind":
-		return ErrOlderChannel
+		return time.Time{}, ErrOlderChannel
 	default:
-		return errUnknownCommit
+		return time.Time{}, errUnknownCommit
 	}
+}
+
+func parseGitHubRateLimitReset(resp *http.Response, now time.Time) time.Time {
+	if resp == nil {
+		return time.Time{}
+	}
+	if ra := strings.TrimSpace(resp.Header.Get("Retry-After")); ra != "" {
+		if secs, err := strconv.Atoi(ra); err == nil && secs > 0 {
+			return now.Add(time.Duration(secs) * time.Second)
+		}
+		if t, err := http.ParseTime(ra); err == nil && t.After(now) {
+			return t
+		}
+	}
+	if reset := strings.TrimSpace(resp.Header.Get("X-RateLimit-Reset")); reset != "" {
+		if unix, err := strconv.ParseInt(reset, 10, 64); err == nil {
+			t := time.Unix(unix, 0)
+			if t.After(now) {
+				return t
+			}
+		}
+	}
+	return now.Add(5 * time.Minute)
 }
 
 func (ch Channel) Label() string {

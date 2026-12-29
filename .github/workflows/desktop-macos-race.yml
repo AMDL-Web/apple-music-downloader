@@ -27,6 +27,10 @@ on:
         required: false
         type: string
         default: ''
+      revision:
+        required: false
+        type: string
+        default: ''
       use_worker:
         required: false
         type: boolean
@@ -97,6 +101,7 @@ jobs:
           VERSION: ${{ inputs.version }}
           COMMIT: ${{ inputs.commit }}
           BUILD_DATE: ${{ inputs.build_date }}
+          REVISION: ${{ inputs.revision }}
           ARCH: ${{ inputs.arch }}
           RUNNERS: ${{ inputs.worker_runners }}
           FALLBACK_ON_UNAVAILABLE: ${{ inputs.fallback_on_unavailable && 'true' || 'false' }}
@@ -176,6 +181,7 @@ jobs:
           version: ${{ inputs.version }}
           commit: ${{ inputs.commit }}
           build-date: ${{ inputs.build_date }}
+          revision: ${{ inputs.revision }}
           source-ref: ${{ inputs.source_ref }}
           cache-scope: desktop-macOS-hosted-${{ inputs.arch }}
           artifact-name: desktop-macOS-${{ inputs.arch }}

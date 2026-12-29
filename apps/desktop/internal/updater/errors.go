@@ -87,6 +87,9 @@ func formatUpdateError(err error, stage errStage, current string, channel Channe
 		return locales.UpdaterErrNoManifest()
 
 	case hasHTTPStatus(lower, "429") || strings.Contains(lower, "rate limit"):
+		if channel == ChannelMain {
+			return locales.UpdaterErrServerRateLimit()
+		}
 		return locales.UpdaterErrRateLimit()
 
 	case hasHTTPStatus(lower, "403"):

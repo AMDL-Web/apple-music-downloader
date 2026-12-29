@@ -133,6 +133,15 @@ func TestFormatUpdateError(t *testing.T) {
 			forbid:  []string{"HTTP 403"},
 		},
 		{
+			name:    "main channel rate limit mentions update server not GitHub Releases",
+			err:     fmt.Errorf("%w (429 Too Many Requests)", errGitHubRateLimit),
+			stage:   stageCheck,
+			current: "v2.8.2-main.763.g4da745a4",
+			channel: ChannelMain,
+			wantSub: "Update server rate limit",
+			forbid:  []string{"GitHub", "Releases"},
+		},
+		{
 			name:    "plain 403 maps to refused",
 			err:     errors.New("GitHub returned 403 Forbidden"),
 			stage:   stageCheck,

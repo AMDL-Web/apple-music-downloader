@@ -101,6 +101,8 @@ test('injectManifestFiles embeds cleaned structured notes and prior changelog hi
       notesText: rendered,
       manifestPaths: [manifestPath],
       notesDir,
+      revision: 719,
+      commit: '3c9cc5c7',
     });
     assert.equal(res.updated.length, 1);
     assert.equal(res.historyCount, 1); // v2.7.0 included, v2.7.1-rc.1 skipped for stable target
@@ -109,6 +111,8 @@ test('injectManifestFiles embeds cleaned structured notes and prior changelog hi
     assert.equal(updated.signature, original.signature);
     assert.equal(updated.signature2, original.signature2);
     assert.deepEqual(updated.deltas, original.deltas);
+    assert.equal(updated.revision, 719);
+    assert.equal(updated.commit, '3c9cc5c7');
     assert.match(updated.notes, /^<!-- amdl-release: \{"schema":1,"version":"v2\.7\.1","level":"standard","auto_install":true\} -->/);
     assert.ok(!updated.notes.includes('Packages & Install'));
     assert.ok(!updated.notes.includes('安装包与说明'));
