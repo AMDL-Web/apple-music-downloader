@@ -405,7 +405,22 @@ desktop: ## Package the desktop app for DESKTOP_PLATFORMS (default: this machine
 			--arches "$$darwin_arches"; \
 		share_ext="build/extensions/AMDLShareExtension.appex"; \
 	fi; \
-	cd apps/desktop && MACOS_SHARE_EXTENSION="$$share_ext" DESKTOP_VERSION=$(patsubst v%,%,$(VERSION)) MYGO_LDFLAGS="$(LDFLAGS)" $(GO) tool mygo build -platform $(DESKTOP_PLATFORMS)
+	goflags=""; existing_tags=""; \
+	for f in $$GOFLAGS; do \
+		case "$$f" in \
+			-tags=*|--tags=*) \
+				t="$${f#*=}"; \
+				if [ -n "$$t" ]; then existing_tags="$${existing_tags:+$$existing_tags,}$$t"; fi ;; \
+			*) \
+				goflags="$${goflags:+$$goflags }$$f" ;; \
+		esac; \
+	done; \
+	case ",$$existing_tags," in \
+		*,mygo_nowebview,*) merged_tags="$$existing_tags" ;; \
+		*) merged_tags="$${existing_tags:+$$existing_tags,}mygo_nowebview" ;; \
+	esac; \
+	goflags="$${goflags:+$$goflags }-tags=$$merged_tags"; \
+	cd apps/desktop && GOFLAGS="$$goflags" MACOS_SHARE_EXTENSION="$$share_ext" DESKTOP_VERSION=$(patsubst v%,%,$(VERSION)) MYGO_LDFLAGS="$(LDFLAGS)" $(GO) tool mygo build -platform $(DESKTOP_PLATFORMS)
 
 desktop-web: ## Build the desktop app's browser demo into apps/desktop/build/web/
 	$(DESKTOP_MYGO) -platform web
