@@ -213,27 +213,18 @@ func classifyOnlineError(err error) error {
 	category := "play"
 	status := http.StatusBadGateway
 	switch diag.Code {
-	case "account", "auth", "subscription", "session", "signIn", "setup":
+	case playback.DiagSignIn, playback.DiagSetup:
 		category = "account"
 		status = http.StatusForbidden
-	case "quality", "unavailable":
+	case playback.DiagQuality, playback.DiagUnavailable:
 		category = "quality"
 		status = http.StatusNotAcceptable
-	case "rate_limited", "rateLimited":
+	case playback.DiagRateLimited:
 		category = "rateLimited"
 		status = http.StatusTooManyRequests
-	case "network", "timeout":
+	case playback.DiagNetwork, playback.DiagTimeout:
 		category = "network"
 		status = http.StatusServiceUnavailable
-	default:
-		switch amcore.ErrorCategory(err) {
-		case amcore.ErrorCategorySignIn, amcore.ErrorCategorySetup, "auth", "subscription":
-			category = "account"
-			status = http.StatusForbidden
-		case amcore.ErrorCategoryUnavailable:
-			category = "quality"
-			status = http.StatusNotAcceptable
-		}
 	}
 	return &ResolveError{Category: category, Status: status, Err: err}
 }

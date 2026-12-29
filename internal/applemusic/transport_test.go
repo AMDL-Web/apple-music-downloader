@@ -95,10 +95,21 @@ func TestIsNotFoundAndIsRateLimited(t *testing.T) {
 	if delay, ok := IsRateLimited(fmt.Errorf("wrapped: %w", err429)); !ok || delay != 12*time.Second {
 		t.Fatalf("IsRateLimited(429) = (%v, %v), want (12s, true)", delay, ok)
 	}
+	if delay, ok := IsRateLimited(&err429); !ok || delay != 12*time.Second {
+		t.Fatalf("IsRateLimited(*429) = (%v, %v), want (12s, true)", delay, ok)
+	}
+	if delay, ok := IsRateLimited(rateLimitedOnlyError{}); !ok || delay != 0 {
+		t.Fatalf("IsRateLimited(marker) = (%v, %v), want (0, true)", delay, ok)
+	}
 	if _, ok := IsRateLimited(ampapi.RequestError{StatusCode: http.StatusNotFound}); ok {
 		t.Fatal("IsRateLimited(404) = true, want false")
 	}
 }
+
+type rateLimitedOnlyError struct{}
+
+func (rateLimitedOnlyError) Error() string     { return "rate limited" }
+func (rateLimitedOnlyError) RateLimited() bool { return true }
 
 func TestCleanAMPAPIErrorIsImmutableAndRaceFree(t *testing.T) {
 	t.Parallel()

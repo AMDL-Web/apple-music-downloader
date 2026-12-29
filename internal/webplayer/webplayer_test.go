@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -53,6 +54,23 @@ func TestOnlineQualityErrorMapping(t *testing.T) {
 	timeoutErr := classifyOnlineError(context.DeadlineExceeded)
 	if Category(timeoutErr) != "timeout" || StatusCode(timeoutErr) != http.StatusGatewayTimeout || !errors.Is(timeoutErr, context.DeadlineExceeded) {
 		t.Fatalf("deadline = %v, want 504 timeout preserving DeadlineExceeded", timeoutErr)
+	}
+	for _, tc := range []struct {
+		name     string
+		err      error
+		category string
+		status   int
+	}{
+		{"signIn", amcore.ErrSessionExpired, "account", http.StatusForbidden},
+		{"setup", amcore.ErrSubscriptionInactive, "account", http.StatusForbidden},
+		{"unavailable", amcore.ErrRegionalUnavailable, "quality", http.StatusNotAcceptable},
+		{"rateLimited", ampapi.RequestError{StatusCode: http.StatusTooManyRequests}, "rateLimited", http.StatusTooManyRequests},
+		{"network", io.ErrUnexpectedEOF, "network", http.StatusServiceUnavailable},
+	} {
+		got := classifyOnlineError(tc.err)
+		if Category(got) != tc.category || StatusCode(got) != tc.status {
+			t.Errorf("%s: classifyOnlineError = (%q, %d), want (%q, %d)", tc.name, Category(got), StatusCode(got), tc.category, tc.status)
+		}
 	}
 }
 

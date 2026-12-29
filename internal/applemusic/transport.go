@@ -27,18 +27,7 @@ func IsUserTokenRejected(err error) bool {
 // IsRateLimited reports whether err, or an error it wraps, is Apple answering
 // 429 Too Many Requests, along with any Retry-After delay Apple sent.
 func IsRateLimited(err error) (time.Duration, bool) {
-	var reqErr *ampapi.RequestError
-	if errors.As(err, &reqErr) && reqErr.StatusCode == http.StatusTooManyRequests {
-		return reqErr.RetryAfter, true
-	}
-	var marker interface {
-		RateLimited() bool
-		RetryDelay() time.Duration
-	}
-	if errors.As(err, &marker) && marker.RateLimited() {
-		return marker.RetryDelay(), true
-	}
-	return 0, false
+	return ampapi.IsRateLimited(err)
 }
 
 type conciseAMPError struct {
