@@ -212,7 +212,6 @@ const NODE_TEST_SUITES = [
       /^\.github\/workflows\/issue-intake\.yml$/,
       /^\.github\/workflows\/upstream-watch\.yml$/,
       /^\.github\/workflows\/pr-policy\.yml$/,
-      /^\.github\/workflows\/do-not-merge-review-sync\.yml$/,
       /^\.github\/ISSUE_TEMPLATE\//,
     ],
     glob: '.github/scripts/issue-intake/*.test.mjs',

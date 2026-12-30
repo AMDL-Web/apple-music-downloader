@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
+import { evaluateUiEvidence } from '../pr-ui-evidence.mjs';
 import {
   GITHUB_RETRY_BASE_DELAY_MS,
   GITHUB_RETRY_MAX_ATTEMPTS,
@@ -12,6 +13,8 @@ import {
 export const AUTO_PR_LABEL = 'intake: auto-pr';
 export const AUTO_PR_BRANCH_PREFIX = 'intake/';
 export const AUTO_PR_BOT_LOGIN = 'lyjw131[bot]';
+export const PR_POLICY_STATUS_CONTEXT = 'pr-policy';
+export const MAX_STATUS_DESCRIPTION_CHARS = 138;
 
 const ALLOWED_MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const ALLOWED_WRITE_PERMISSIONS = new Set(['admin', 'maintain', 'write']);
@@ -74,10 +77,17 @@ export function isAutoIntakePr(pr) {
   const labels = Array.isArray(pr?.labels)
     ? pr.labels.map((l) => String(typeof l === 'string' ? l : l?.name || '').toLowerCase())
     : [];
+  if (labels.includes(AUTO_PR_LABEL.toLowerCase())) {
+    return true;
+  }
+  const headRepo = String(pr?.head?.repo?.full_name || '').toLowerCase();
+  const baseRepo = String(pr?.base?.repo?.full_name || '').toLowerCase();
+  if (headRepo && baseRepo && headRepo !== baseRepo) {
+    return false;
+  }
   return (
     headRef.startsWith(AUTO_PR_BRANCH_PREFIX) ||
-    authorLogin === AUTO_PR_BOT_LOGIN.toLowerCase() ||
-    labels.includes(AUTO_PR_LABEL.toLowerCase())
+    authorLogin === AUTO_PR_BOT_LOGIN.toLowerCase()
   );
 }
 
@@ -224,11 +234,50 @@ export function evaluateReviewGate({
   };
 }
 
+export function formatStatusDescription(text) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (clean.length <= MAX_STATUS_DESCRIPTION_CHARS) {
+    return clean;
+  }
+  return `${clean.slice(0, MAX_STATUS_DESCRIPTION_CHARS - 1)}…`;
+}
+
+export function combinePrPolicyResults(reviewResult, uiResult) {
+  const ok = Boolean(reviewResult?.ok) && Boolean(uiResult?.ok);
+  let rawDescription;
+  if (!reviewResult?.ok && !uiResult?.ok) {
+    rawDescription = `${reviewResult?.reasonCode || 'POLICY_BLOCKED'} + UI_EVIDENCE_MISSING`;
+  } else if (!reviewResult?.ok) {
+    rawDescription = `${reviewResult?.reasonCode || 'POLICY_BLOCKED'}: ${reviewResult?.message || 'Blocked'}`;
+  } else if (!uiResult?.ok) {
+    rawDescription = `UI_EVIDENCE_REQUIRED: ${uiResult?.message || 'Missing visual evidence in PR description'}`;
+  } else {
+    rawDescription = `PR policy passed (${reviewResult.reasonCode}, UI: ${uiResult.status})`;
+  }
+  const summary = [
+    `### Merge & Review Gate: ${reviewResult?.ok ? '✅ Passed' : '❌ Blocked'} (\`${reviewResult?.reasonCode || 'UNKNOWN'}\`)`,
+    String(reviewResult?.message || ''),
+    '',
+    `### UI Visual Evidence: ${uiResult?.ok ? '✅ Passed' : '❌ Blocked'} (\`${uiResult?.status || 'unknown'}\`)`,
+    String(uiResult?.message || ''),
+  ].join('\n');
+  return {
+    ok,
+    description: formatStatusDescription(rawDescription),
+    summary,
+  };
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export async function ghApi(
   url,
   {
     method = 'GET',
     token,
+    body = undefined,
     maxAttempts = GITHUB_RETRY_MAX_ATTEMPTS,
     baseRetryDelayMs = GITHUB_RETRY_BASE_DELAY_MS,
     maxRetryDelayMs = GITHUB_RETRY_MAX_DELAY_MS,
@@ -241,16 +290,21 @@ export async function ghApi(
 
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
+      const headers = {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'amdl-review-gate/2.1',
+      };
+      if (body !== undefined) {
+        headers['Content-Type'] = 'application/json; charset=utf-8';
+      }
       const res = await fetchImpl(url, {
         method,
         redirect: 'error',
         signal: AbortSignal.timeout(timeoutMs),
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: 'application/vnd.github+json',
-          'X-GitHub-Api-Version': '2022-11-28',
-          'User-Agent': 'amdl-review-gate/1.0',
-        },
+        headers,
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       });
       const retryAfter = res.headers?.get?.('retry-after') ?? null;
       const text = await res.text();
@@ -277,6 +331,47 @@ export async function ghApi(
     }
   }
   throw new Error(`ghApi exhausted attempts for ${method} ${url}`);
+}
+
+export async function publishPrPolicyStatus({
+  repo,
+  headSha,
+  token,
+  state,
+  description,
+  targetUrl = undefined,
+  context = PR_POLICY_STATUS_CONTEXT,
+  fetchImpl = globalThis.fetch,
+  sleepImpl = sleep,
+}) {
+  if (!['pending', 'success', 'failure', 'error'].includes(state)) {
+    throw new Error(`Invalid commit status state: ${state}`);
+  }
+  const payload = {
+    state,
+    context,
+    description: formatStatusDescription(description),
+    ...(targetUrl ? { target_url: targetUrl } : {}),
+  };
+  const postRes = await ghApi(
+    `https://api.github.com/repos/${repo}/statuses/${encodeURIComponent(headSha)}`,
+    {
+      method: 'POST',
+      token,
+      body: payload,
+      fetchImpl,
+      sleepImpl,
+    },
+  );
+  if (!postRes.ok) {
+    throw new Error(`Failed to POST ${context} status (${state}) for ${headSha.slice(0, 12)} (HTTP ${postRes.status}).`);
+  }
+  return {
+    id: postRes.data?.id ?? null,
+    state,
+    context,
+    description: payload.description,
+  };
 }
 
 async function listAllReviews(repo, prNumber, token) {
@@ -313,27 +408,47 @@ async function listAllCommits(repo, prNumber, token) {
   return all;
 }
 
-async function runCheckCli() {
-  const repo = process.env.GITHUB_REPOSITORY || '';
-  const token = process.env.GITHUB_TOKEN || '';
-  const eventPath = process.env.GITHUB_EVENT_PATH || '';
-  if (!repo || !token || !eventPath) {
-    throw new Error('Missing GITHUB_REPOSITORY, GITHUB_TOKEN, or GITHUB_EVENT_PATH.');
+async function listAllPrFiles(repo, prNumber, token) {
+  const files = [];
+  for (let page = 1; page <= 30; page += 1) {
+    const res = await ghApi(
+      `https://api.github.com/repos/${repo}/pulls/${prNumber}/files?per_page=100&page=${page}`,
+      { token },
+    );
+    if (!res.ok) {
+      throw new Error(`Failed to fetch PR #${prNumber} files (HTTP ${res.status}).`);
+    }
+    const items = Array.isArray(res.data) ? res.data : [];
+    if (items.length === 0) break;
+    for (const item of items) {
+      if (item && typeof item.filename === 'string') {
+        files.push(item.filename);
+      }
+    }
+    if (items.length < 100) break;
   }
+  return files;
+}
+
+function resolveEventPrNumber(eventPath) {
+  const envPr = Number(process.env.PR_NUMBER || '');
+  if (Number.isInteger(envPr) && envPr > 0) {
+    return envPr;
+  }
+  if (!eventPath) return 0;
   const event = JSON.parse(fs.readFileSync(eventPath, 'utf8'));
-  const eventPr = event?.pull_request;
-  const prNumber = Number(eventPr?.number);
-  const expectedHeadSha = String(eventPr?.head?.sha || '');
-  if (!Number.isInteger(prNumber) || prNumber <= 0) {
-    throw new Error('Invalid pull_request.number in event payload.');
-  }
+  const n = Number(event?.pull_request?.number || event?.inputs?.pr_number || 0);
+  return Number.isInteger(n) && n > 0 ? n : 0;
+}
 
-  const prRes = await ghApi(`https://api.github.com/repos/${repo}/pulls/${prNumber}`, { token });
-  if (!prRes.ok || !prRes.data) {
-    throw new Error(`Failed to fetch PR #${prNumber} (HTTP ${prRes.status}).`);
-  }
-  const pr = prRes.data;
+function resolveRunTargetUrl() {
+  const server = (process.env.GITHUB_SERVER_URL || '').replace(/\/+$/, '');
+  const repo = process.env.GITHUB_REPOSITORY || '';
+  const runId = process.env.GITHUB_RUN_ID || '';
+  return server && repo && runId ? `${server}/${repo}/actions/runs/${runId}` : undefined;
+}
 
+async function evaluateOpenPrDetails(repo, prNumber, pr, liveHeadSha, token) {
   let reviews = [];
   let commits = [];
   const approverPermissions = {};
@@ -362,78 +477,232 @@ async function runCheckCli() {
     }
   }
 
-  const result = evaluateReviewGate({ pr, reviews, commits, expectedHeadSha, approverPermissions });
-  console.log(`[review-gate] pr=#${prNumber} code=${result.reasonCode} ok=${result.ok} message=${result.message}`);
-  if (!result.ok) {
-    console.log(`::error::${result.message}`);
+  const files = await listAllPrFiles(repo, prNumber, token);
+  const reviewResult = evaluateReviewGate({
+    pr,
+    reviews,
+    commits,
+    expectedHeadSha: liveHeadSha,
+    approverPermissions,
+  });
+  const uiResult = evaluateUiEvidence({
+    files,
+    body: pr?.body ?? '',
+    draft: Boolean(pr?.draft),
+  });
+  return { reviewResult, uiResult };
+}
+
+async function fetchLivePr(repo, prNumber, token) {
+  const prRes = await ghApi(`https://api.github.com/repos/${repo}/pulls/${prNumber}`, { token });
+  if (!prRes.ok || !prRes.data) {
+    throw new Error(`Failed to fetch PR #${prNumber} (HTTP ${prRes.status}).`);
+  }
+  const pr = prRes.data;
+  const liveHeadSha = String(pr?.head?.sha || '').trim();
+  return { pr, liveHeadSha };
+}
+
+async function runCheckCli() {
+  const repo = process.env.GITHUB_REPOSITORY || '';
+  const token = process.env.GITHUB_TOKEN || '';
+  const eventPath = process.env.GITHUB_EVENT_PATH || '';
+  if (!repo || !token) {
+    throw new Error('Missing GITHUB_REPOSITORY or GITHUB_TOKEN.');
+  }
+  const prNumber = resolveEventPrNumber(eventPath);
+  if (!prNumber) {
+    throw new Error('Invalid pull_request.number in event payload or PR_NUMBER.');
+  }
+  const { pr, liveHeadSha } = await fetchLivePr(repo, prNumber, token);
+  const { reviewResult } = await evaluateOpenPrDetails(repo, prNumber, pr, liveHeadSha, token);
+  console.log(`[review-gate] pr=#${prNumber} code=${reviewResult.reasonCode} ok=${reviewResult.ok} message=${reviewResult.message}`);
+  if (!reviewResult.ok) {
+    console.log(`::error::${reviewResult.message}`);
     process.exit(1);
   }
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+export async function executePublishFlow({
+  repo,
+  prNumber,
+  token,
+  targetUrl = undefined,
+  summaryPath = '',
+  fetchImpl = globalThis.fetch,
+  sleepImpl = sleep,
+}) {
+  // Fetch live PR metadata FIRST so knownHeadSha is captured before any secondary API call
+  // (reviews/commits/files). Any downstream failure overwrites stale green status with `error`!
+  const prRes = await ghApi(`https://api.github.com/repos/${repo}/pulls/${prNumber}`, {
+    token,
+    fetchImpl,
+    sleepImpl,
+  });
+  if (!prRes.ok || !prRes.data) {
+    throw new Error(`Failed to fetch PR #${prNumber} (HTTP ${prRes.status}).`);
+  }
+  const pr = prRes.data;
+  if (String(pr?.state || '').toLowerCase() !== 'open') {
+    console.log(`[pr-policy] PR #${prNumber} is ${pr?.state || 'closed'}; skipping status update.`);
+    return { skipped: true, reason: 'pr_not_open' };
+  }
+  const knownHeadSha = String(pr?.head?.sha || '').trim();
+  if (!/^[0-9a-f]{40}$/i.test(knownHeadSha)) {
+    throw new Error(`Invalid live PR head SHA on PR #${prNumber}: ${knownHeadSha}`);
+  }
+
+  try {
+    let reviews = [];
+    let commits = [];
+    const approverPermissions = {};
+    if (isAutoIntakePr(pr)) {
+      const revRes = await ghApi(
+        `https://api.github.com/repos/${repo}/pulls/${prNumber}/reviews?per_page=100&page=1`,
+        { token, fetchImpl, sleepImpl },
+      );
+      if (!revRes.ok) throw new Error(`Failed to fetch PR #${prNumber} reviews (HTTP ${revRes.status}).`);
+      reviews = Array.isArray(revRes.data) ? revRes.data : [];
+      if (reviews.length === 100 && fetchImpl === globalThis.fetch) {
+        reviews = await listAllReviews(repo, prNumber, token);
+      }
+
+      const comRes = await ghApi(
+        `https://api.github.com/repos/${repo}/pulls/${prNumber}/commits?per_page=100&page=1`,
+        { token, fetchImpl, sleepImpl },
+      );
+      if (!comRes.ok) throw new Error(`Failed to fetch PR #${prNumber} commits (HTTP ${comRes.status}).`);
+      commits = Array.isArray(comRes.data) ? comRes.data : [];
+      if (commits.length === 100 && fetchImpl === globalThis.fetch) {
+        commits = await listAllCommits(repo, prNumber, token);
+      }
+
+      const candidateLogins = new Set(
+        reviews
+          .filter((r) => r?.user?.type === 'User' && ALLOWED_MAINTAINER_ASSOCIATIONS.has(String(r?.author_association || '').toUpperCase()))
+          .map((r) => String(r.user.login || ''))
+          .filter(Boolean),
+      );
+      for (const commit of commits) {
+        if (commit?.author?.type === 'User' && commit?.author?.login) {
+          candidateLogins.add(String(commit.author.login));
+        }
+      }
+      for (const login of candidateLogins) {
+        const permRes = await ghApi(
+          `https://api.github.com/repos/${repo}/collaborators/${encodeURIComponent(login)}/permission`,
+          { token, fetchImpl, sleepImpl },
+        );
+        if (permRes.ok && permRes.data?.permission) {
+          approverPermissions[login] = String(permRes.data.permission);
+        }
+      }
+    }
+
+    const files = [];
+    for (let page = 1; page <= 30; page += 1) {
+      const fRes = await ghApi(
+        `https://api.github.com/repos/${repo}/pulls/${prNumber}/files?per_page=100&page=${page}`,
+        { token, fetchImpl, sleepImpl },
+      );
+      if (!fRes.ok) throw new Error(`Failed to fetch PR #${prNumber} files (HTTP ${fRes.status}).`);
+      const batch = Array.isArray(fRes.data) ? fRes.data : [];
+      for (const item of batch) {
+        if (item && typeof item.filename === 'string') files.push(item.filename);
+      }
+      if (batch.length < 100) break;
+    }
+
+    // Re-confirm PR head SHA did not move mid-evaluation before writing status on knownHeadSha
+    const confirmRes = await ghApi(`https://api.github.com/repos/${repo}/pulls/${prNumber}`, {
+      token,
+      fetchImpl,
+      sleepImpl,
+    });
+    const confirmSha = String(confirmRes.data?.head?.sha || knownHeadSha).trim();
+    if (confirmRes.ok && confirmSha && confirmSha !== knownHeadSha) {
+      console.log(
+        `[pr-policy] PR #${prNumber} head moved (${knownHeadSha.slice(0, 12)} -> ${confirmSha.slice(0, 12)}); deferring to synchronize run.`,
+      );
+      return { skipped: true, reason: 'head_sha_moved' };
+    }
+
+    const reviewResult = evaluateReviewGate({
+      pr,
+      reviews,
+      commits,
+      expectedHeadSha: knownHeadSha,
+      approverPermissions,
+    });
+    const uiResult = evaluateUiEvidence({
+      files,
+      body: pr?.body ?? '',
+      draft: Boolean(pr?.draft),
+    });
+    const combined = combinePrPolicyResults(reviewResult, uiResult);
+    if (summaryPath) {
+      fs.appendFileSync(summaryPath, `${combined.summary}\n`, 'utf8');
+    }
+    const pub = await publishPrPolicyStatus({
+      repo,
+      headSha: knownHeadSha,
+      token,
+      state: combined.ok ? 'success' : 'failure',
+      description: combined.description,
+      targetUrl,
+      fetchImpl,
+      sleepImpl,
+    });
+    console.log(
+      `[pr-policy] pr=#${prNumber} sha=${knownHeadSha.slice(0, 12)} state=${pub.state} review=${reviewResult.reasonCode} ui=${uiResult.status}`,
+    );
+    return { skipped: false, ...pub, reviewReason: reviewResult.reasonCode, uiStatus: uiResult.status };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    try {
+      await publishPrPolicyStatus({
+        repo,
+        headSha: knownHeadSha,
+        token,
+        state: 'error',
+        description: `PR_POLICY_EVALUATION_ERROR: ${msg}`,
+        targetUrl,
+        fetchImpl,
+        sleepImpl,
+      });
+    } catch (innerErr) {
+      console.error(
+        `[pr-policy] fallback error status post failed: ${innerErr instanceof Error ? innerErr.message : String(innerErr)}`,
+      );
+    }
+    throw err;
+  }
 }
 
-async function runSyncCli() {
+async function runPublishCli() {
   const repo = process.env.GITHUB_REPOSITORY || '';
   const token = process.env.GITHUB_TOKEN || '';
   const eventPath = process.env.GITHUB_EVENT_PATH || '';
-  if (!repo || !token || !eventPath) {
-    throw new Error('Missing GITHUB_REPOSITORY, GITHUB_TOKEN, or GITHUB_EVENT_PATH.');
+  if (!repo || !token) {
+    throw new Error('Missing GITHUB_REPOSITORY or GITHUB_TOKEN.');
   }
-  const event = JSON.parse(fs.readFileSync(eventPath, 'utf8'));
-  const pr = event?.pull_request;
-  if (!pr || !isAutoIntakePr(pr)) {
-    console.log('[review-gate-sync] Not an auto-intake/bot PR; skipping rerun.');
-    return;
+  const prNumber = resolveEventPrNumber(eventPath);
+  if (!prNumber) {
+    throw new Error('Invalid pull_request.number in event payload or PR_NUMBER.');
   }
-
-  const headSha = String(pr?.head?.sha || '');
-  if (!headSha) {
-    console.log('[review-gate-sync] Missing pull_request.head.sha; skipping.');
-    return;
-  }
-
-  for (let attempt = 1; attempt <= 9; attempt += 1) {
-    const runsRes = await ghApi(
-      `https://api.github.com/repos/${repo}/actions/workflows/pr-policy.yml/runs?head_sha=${encodeURIComponent(headSha)}&event=pull_request&per_page=5`,
-      { token },
-    );
-    if (!runsRes.ok) {
-      throw new Error(`Failed to list pr-policy runs for ${headSha} (HTTP ${runsRes.status}).`);
-    }
-    const runs = Array.isArray(runsRes.data?.workflow_runs) ? runsRes.data.workflow_runs : [];
-    const latest = runs[0];
-    if (!latest) {
-      console.log(`[review-gate-sync] No pr-policy run found for ${headSha.slice(0, 12)} (attempt ${attempt}).`);
-      if (attempt < 9) {
-        await sleep(5000);
-        continue;
-      }
-      return;
-    }
-
-    if (latest.status === 'completed') {
-      const rerun = await ghApi(
-        `https://api.github.com/repos/${repo}/actions/runs/${latest.id}/rerun`,
-        { method: 'POST', token },
-      );
-      if (!rerun.ok) {
-        throw new Error(`Failed to rerun pr-policy run ${latest.id} (HTTP ${rerun.status}).`);
-      }
-      console.log(`[review-gate-sync] Triggered rerun of pr-policy run ${latest.id} for PR #${pr.number} (${headSha.slice(0, 12)}).`);
-      return;
-    }
-
-    console.log(`[review-gate-sync] Run ${latest.id} is ${latest.status}; waiting 5s before rerun check (attempt ${attempt}/9).`);
-    await sleep(5000);
-  }
+  await executePublishFlow({
+    repo,
+    prNumber,
+    token,
+    targetUrl: resolveRunTargetUrl(),
+    summaryPath: process.env.GITHUB_STEP_SUMMARY || '',
+  });
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
-  const mode = process.argv[2] || 'check';
-  const runner = mode === 'sync' ? runSyncCli : runCheckCli;
+  const mode = process.argv[2] || 'publish';
+  const runner = mode === 'check' ? runCheckCli : runPublishCli;
   runner().catch((err) => {
     console.error(`[review-gate] ${err instanceof Error ? err.message : String(err)}`);
     process.exit(1);
