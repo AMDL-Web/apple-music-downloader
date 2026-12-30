@@ -154,6 +154,7 @@ type appSignals struct {
 	revTune               *ui.Signal[uint64]
 	revSearchUI           *ui.Signal[uint64]
 	revLibraryUI          *ui.Signal[uint64]
+	revPins               *ui.Signal[uint64]
 	revReplayUI           *ui.Signal[uint64]
 	revThemeDraft         *ui.Signal[uint64]
 	revWallpaper          *ui.Signal[uint64]
@@ -314,6 +315,7 @@ func (a *App) ensureSignals() {
 	a.sig.revNowHandoff = ui.NewSignal(uint64(1))
 	a.sig.revSearchUI = ui.NewSignal(uint64(1))
 	a.sig.revLibraryUI = ui.NewSignal(uint64(1))
+	a.sig.revPins = ui.NewSignal(uint64(1))
 	a.sig.revReplayUI = ui.NewSignal(uint64(1))
 	a.sig.revThemeDraft = ui.NewSignal(uint64(1))
 	a.sig.revWallpaper = ui.NewSignal(uint64(1))
@@ -609,6 +611,7 @@ func (a *App) Sync() {
 		bumpSignal(a.sig.revTune)
 		bumpSignal(a.sig.revSearchUI)
 		bumpSignal(a.sig.revLibraryUI)
+		bumpSignal(a.sig.revPins)
 		bumpSignal(a.sig.revReplayUI)
 		bumpSignal(a.sig.revWrapperConnect)
 	})

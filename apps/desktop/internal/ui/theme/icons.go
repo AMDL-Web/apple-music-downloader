@@ -37,6 +37,8 @@ var (
 	IcForward   = Icon(`<path d="M6 3l5 5-5 5"/>`)
 	IcMore      = Icon(`<path d="M4 8h.01M8 8h.01M12 8h.01" stroke-width="2.2"/>`)
 	IcGrip      = Icon(`<path d="M6 4h.01M10 4h.01M6 8h.01M10 8h.01M6 12h.01M10 12h.01" stroke-width="2"/>`)
+	IcPin       = Icon(`<path d="M5.8 2.5h4.4M6.4 2.5v4L4.3 9.2h7.4L9.6 6.5v-4M8 9.2v4.6"/>`)
+	IcUnpin     = Icon(`<path d="M5.8 2.5h4.4M6.4 2.5v4L4.3 9.2h7.4L9.6 6.5v-4M8 9.2v4.6"/><path d="M2.8 2.8l10.4 10.4"/>`)
 	IcChevron   = Icon(`<path d="M4.5 6.5 8 10l3.5-3.5"/>`)
 	IcChevronUp = Icon(`<path d="M4.5 9.5 8 6l3.5 3.5"/>`)
 	IcUpload    = Icon(`<path d="M8 10V2m-3.5 3.5L8 2l3.5 3.5M2 9v3a1.5 1.5 0 0 0 1.5 1.5h9A1.5 1.5 0 0 0 14 12V9"/>`)

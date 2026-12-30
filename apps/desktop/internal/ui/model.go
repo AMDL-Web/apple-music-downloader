@@ -383,6 +383,7 @@ type App struct {
 	// field too, which an unaddressed Handle.Focus refuses.
 	focusField            bool
 	set                   settingsForm
+	pins                  pinsState
 	mobileSettingsPending string
 	su                    setupForm
 	// searchSel is the HitKey of the hit the search acts on; searchReveal

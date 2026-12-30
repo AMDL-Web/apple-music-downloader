@@ -102,6 +102,11 @@ type Settings struct {
 	Font string `json:"font,omitempty"`
 	// HideSidebar keeps the main window's sidebar closed.
 	HideSidebar bool `json:"hide_sidebar,omitempty"`
+	// PinnedPlaylists are the sidebar's pinned playlists in order, as JSON
+	// (EncodePins; a string so Settings stays comparable).
+	PinnedPlaylists string `json:"pinned_playlists,omitempty"`
+	// PinsCollapsed folds the sidebar's group of pinned playlists.
+	PinsCollapsed bool `json:"pins_collapsed,omitempty"`
 	// ReleaseDateFull expands the album screen's Released figure from the
 	// default four-digit year (YYYY) to the dot-separated full date (YYYY.MM.DD).
 	ReleaseDateFull bool `json:"release_date_full,omitempty"`

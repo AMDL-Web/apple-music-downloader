@@ -22,6 +22,7 @@ const (
 	browserPlayerPrefsKey     = "amdl:wasm:playerPrefs"
 	browserReleaseDateFullKey = "amdl:wasm:releaseDateFull"
 	browserRecognizeAutoKey   = "amdl:wasm:recognizeAutoPlay"
+	browserPinsKey            = "amdl:wasm:pinnedPlaylists"
 	consolePrefCookie         = "amdl_console"
 	consolePrefMaxAge         = "31536000"
 	classicConsoleRelTo       = "../console/"
@@ -482,6 +483,27 @@ func saveBrowserReleaseDateFull(full bool) {
 	} else {
 		storage.Call("setItem", browserReleaseDateFullKey, "0")
 	}
+}
+
+func loadBrowserPins() string {
+	defer func() { _ = recover() }()
+	storage := js.Global().Get("localStorage")
+	if storage.IsUndefined() || storage.IsNull() {
+		return ""
+	}
+	if v := storage.Call("getItem", browserPinsKey); v.Type() == js.TypeString {
+		return v.String()
+	}
+	return ""
+}
+
+func saveBrowserPins(pins string) {
+	defer func() { _ = recover() }()
+	storage := js.Global().Get("localStorage")
+	if storage.IsUndefined() || storage.IsNull() {
+		return
+	}
+	storage.Call("setItem", browserPinsKey, pins)
 }
 
 func loadBrowserRecognizeAutoPlay() bool {

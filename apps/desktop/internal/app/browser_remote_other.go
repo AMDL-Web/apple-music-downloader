@@ -21,6 +21,8 @@ func loadBrowserPlayerPrefs() string        { return "" }
 func saveBrowserPlayerPrefs(string)         {}
 func loadBrowserReleaseDateFull() bool      { return false }
 func saveBrowserReleaseDateFull(bool)       {}
+func loadBrowserPins() string               { return "" }
+func saveBrowserPins(string)                {}
 func loadBrowserRecognizeAutoPlay() bool    { return false }
 func saveBrowserRecognizeAutoPlay(bool)     {}
 func loadBrowserFont() string               { return "" }

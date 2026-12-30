@@ -1507,6 +1507,9 @@ func (a *App) appleTile(kind string, curItem func() domain.AppleLibraryItem, siz
 			})
 			a.appleTilePlay(kind, curItem)
 			a.appleControl(kind, curItem, hover.Get)
+			if kind == "playlists" {
+				a.tilePin(curItem, hover.Get)
+			}
 		})
 		ui.Column().Style(style.Gap(3)).Children(func() {
 			ui.Text(func() string {

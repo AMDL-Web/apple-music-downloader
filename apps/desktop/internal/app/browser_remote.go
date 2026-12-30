@@ -112,6 +112,7 @@ func (a *App) loadBrowserRemote() {
 		a.settings.AudioPreferences.Stream.Atmos = atmos
 	}
 	a.settings.ReleaseDateFull = loadBrowserReleaseDateFull()
+	a.settings.PinnedPlaylists = loadBrowserPins()
 	a.settings.RecognizeAutoPlay = loadBrowserRecognizeAutoPlay()
 	if a.opts.BrowserStandalone {
 		a.dirs = mode.Dirs{

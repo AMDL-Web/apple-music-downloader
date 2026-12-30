@@ -118,9 +118,12 @@ func (a *App) sidebarContent(vib ui.Reader[bool], isDrawer bool) {
 			).DragWindow()
 			navSel := ui.NewSelector(ui.NewMemo(func() Screen {
 				_ = a.sig.screen.Get()
+				if a.openPinKey() != "" {
+					return ScreenAlbum // its row is the one selected
+				}
 				return a.navScreen()
 			}))
-			ui.Column().Style(style.Gap(2)).Children(func() {
+			ui.Column().Style(style.Gap(2), style.NoShrink(true)).Children(func() {
 				a.navItem(navSel, ScreenHome, icHome, "home", locales.NavHome(), nil)
 				a.navItem(navSel, ScreenQueue, icQueue, "queue", locales.NavQueue(), func() string {
 					_ = a.sig.revJobStatus.Get()
@@ -137,6 +140,7 @@ func (a *App) sidebarContent(vib ui.Reader[bool], isDrawer bool) {
 				a.navItem(navSel, ScreenRecognize, icRecognize, "recognize", locales.NavRecognize(), nil)
 				a.navItem(navSel, ScreenSettings, icSettings, "settings", locales.NavSettings(), nil)
 			})
+			a.sidebarPins()
 			// Let this gap contract at minimum height when a download,
 			// maintenance and an update share the sidebar with the player.
 			gap := ui.Spacer().Style(style.Dynamic(func() style.Attr {

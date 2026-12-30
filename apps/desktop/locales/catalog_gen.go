@@ -781,6 +781,42 @@ func (msgs Messages) NavLinks() string {
 	return Catalog.Format(msgs.locale, "navLinks", nil)
 }
 
+// SidebarPlaylists says "Playlists"
+// in the language the app shows.
+func SidebarPlaylists() string {
+	return Catalog.Say("sidebarPlaylists", nil)
+}
+
+// SidebarPlaylists says "Playlists"
+// in the language of msgs.
+func (msgs Messages) SidebarPlaylists() string {
+	return Catalog.Format(msgs.locale, "sidebarPlaylists", nil)
+}
+
+// PlaylistPin says "Pin to sidebar"
+// in the language the app shows.
+func PlaylistPin() string {
+	return Catalog.Say("playlistPin", nil)
+}
+
+// PlaylistPin says "Pin to sidebar"
+// in the language of msgs.
+func (msgs Messages) PlaylistPin() string {
+	return Catalog.Format(msgs.locale, "playlistPin", nil)
+}
+
+// PlaylistUnpin says "Unpin from sidebar"
+// in the language the app shows.
+func PlaylistUnpin() string {
+	return Catalog.Say("playlistUnpin", nil)
+}
+
+// PlaylistUnpin says "Unpin from sidebar"
+// in the language of msgs.
+func (msgs Messages) PlaylistUnpin() string {
+	return Catalog.Format(msgs.locale, "playlistUnpin", nil)
+}
+
 // SidebarHide says "Hide the sidebar"
 // in the language the app shows.
 func SidebarHide() string {

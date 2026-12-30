@@ -69,6 +69,9 @@ func (a *App) ApplySettings(s mode.Settings) {
 		if s.ReleaseDateFull != prev.ReleaseDateFull {
 			saveBrowserReleaseDateFull(s.ReleaseDateFull)
 		}
+		if s.PinnedPlaylists != prev.PinnedPlaylists {
+			saveBrowserPins(s.PinnedPlaylists)
+		}
 		if s.RecognizeAutoPlay != prev.RecognizeAutoPlay {
 			saveBrowserRecognizeAutoPlay(s.RecognizeAutoPlay)
 		}
