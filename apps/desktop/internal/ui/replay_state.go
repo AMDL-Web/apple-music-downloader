@@ -40,6 +40,8 @@ type replayUIState struct {
 
 	// Share card modal state.
 	shareOpen      bool
+	shareBlur      *ui.Animated
+	sharePeriodID  string
 	shareRequest   uint64
 	shareAssetKind string
 	shareURL       string

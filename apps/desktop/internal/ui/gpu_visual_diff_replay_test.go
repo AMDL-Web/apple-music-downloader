@@ -30,7 +30,7 @@ func runGPUDiffReplay(sess *gpuDiffSession, theme string) {
 	a.Store.Server.Read = gpuDiffFixedNow
 	a.Store.Conn.Phase = client.Live
 	a.Theme, a.PageMotion = theme, false
-	art, _ := gpuDiffAttachDeterministicArt(a)
+	art, imageURL := gpuDiffAttachDeterministicArt(a)
 	previous := replayPreviewDeckFactory
 	defer func() { replayPreviewDeckFactory = previous }()
 	replayPreviewDeckFactory = func(opts listening.PreviewDeckOptions) *listening.PreviewDeck {
@@ -110,4 +110,15 @@ func runGPUDiffReplay(sess *gpuDiffSession, theme string) {
 		}
 		frame("story-"+string(sl.Kind), "Highlight reel · "+string(sl.Kind), locales.ReplayReelNextSlide(), locales.ActionClose())
 	}
+
+	// Render the actual modal over the finale. Exercise both the opaque
+	// action bar and its live backdrop material at the same dimensions.
+	a.replay.shareOpen, a.replay.shareURL = true, imageURL
+	a.bumpReplayUI()
+	defer a.closeReplayShare()
+	frame("poster-classic", "Share preview with classic controls", locales.ActionCopyLink())
+	a.Store.Themes.Active.ThemeID = "album-glass"
+	a.Store.Themes.Rev++
+	a.SyncStore()
+	frame("poster-glass", "Share preview with glass controls", locales.ActionCopyLink())
 }

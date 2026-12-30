@@ -338,6 +338,7 @@ func (a *App) requestReplayShare(periodID, kind string) {
 		scheme = strconv.Itoa(idx)
 	}
 	a.replay.shareOpen = true
+	a.replay.sharePeriodID = periodID
 	a.replay.shareAssetKind = kind
 	a.replay.shareURL = ""
 	a.replay.shareLoading = true
@@ -359,7 +360,9 @@ func (a *App) requestReplayShare(periodID, kind string) {
 			return
 		}
 		a.replay.shareURL = strings.TrimSpace(asset.URL)
-		a.replay.shareErr = ""
+		if a.replay.shareURL == "" {
+			a.replay.shareErr = locales.StatusLoadFailed()
+		}
 		a.bumpReplayUI()
 	})
 }

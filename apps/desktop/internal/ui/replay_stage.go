@@ -100,24 +100,32 @@ func (a *App) replayHighlightsOverlay() {
 				ui.ButtonBase().Key("replay-highlights-scrim-close").TabStop(false).Label(locales.ActionClose()).
 					Style(replayFill()).OnClick(func() { a.closeReplayHighlights(true) })
 				ui.Box().Style(s.Position(s.Absolute), s.Top(52), s.Left(52), s.Bottom(60), s.Right(64)).OnClick(func() {})
-				ui.Box().Style(replayFill(), ui.LivePose(func() s.Transform { return s.Transform{Y: a.replay.pull.Get()} })).Children(func() {
-					ui.DynamicOn(c.Size().Get, func(sz ui.Size) {
-						layout := newReplayLayout(sz)
-						a.replayVisuals(layout)
-						ui.For(a.replayVisibleChapters, func(sl *replayHighlightSlide) string { return sl.Key }, func(sl *replayHighlightSlide) {
-							page := replayScene{app: a, slide: sl, layout: layout}
-							inactive := func() bool {
-								_, deck, i := a.activeHighlightSlide()
-								return !a.replay.highlightsOpen || len(deck) == 0 || deck[i].Key != sl.Key
-							}
-							ui.Box().Style(replayFill()).IgnoreInput(inactive).AccessHidden(inactive).Children(page.render)
+				// Keep the opaque prism under the blur. Sampling transparent
+				// pixels beyond the window must never reveal the previous page.
+				content := ui.Box().Style(replayFill())
+				if runtime.GOOS != "js" {
+					content.Blur(a.replayShareBlur)
+				}
+				content.Children(func() {
+					ui.Box().Style(replayFill(), ui.LivePose(func() s.Transform { return s.Transform{Y: a.replay.pull.Get()} })).Children(func() {
+						ui.DynamicOn(c.Size().Get, func(sz ui.Size) {
+							layout := newReplayLayout(sz)
+							a.replayVisuals(layout)
+							ui.For(a.replayVisibleChapters, func(sl *replayHighlightSlide) string { return sl.Key }, func(sl *replayHighlightSlide) {
+								page := replayScene{app: a, slide: sl, layout: layout}
+								inactive := func() bool {
+									_, deck, i := a.activeHighlightSlide()
+									return !a.replay.highlightsOpen || len(deck) == 0 || deck[i].Key != sl.Key
+								}
+								ui.Box().Style(replayFill()).IgnoreInput(inactive).AccessHidden(inactive).Children(page.render)
+							})
+							ui.Show(func() bool { _, sls, _ := a.activeHighlightSlide(); return len(sls) == 0 }, func() { a.renderReplayHighlightLoading(a.replay.periodID) })
 						})
-						ui.Show(func() bool { _, sls, _ := a.activeHighlightSlide(); return len(sls) == 0 }, func() { a.renderReplayHighlightLoading(a.replay.periodID) })
 					})
-				})
-				ui.Box().Style(replayFill(), ui.LiveOpacity(func() float32 { return textmorph.Smoothstep(.36, .86, stage.Get()) })).Children(func() {
-					a.replayHighlightsFloatingChrome(c.Size())
-					ui.Row().Style(s.Position(s.Absolute), s.Bottom(24), s.Left(28), s.Right(28)).Children(a.replayHighlightsBottomBar)
+					ui.Box().Style(replayFill(), ui.LiveOpacity(func() float32 { return textmorph.Smoothstep(.36, .86, stage.Get()) })).Children(func() {
+						a.replayHighlightsFloatingChrome(c.Size())
+						ui.Row().Style(s.Position(s.Absolute), s.Bottom(24), s.Left(28), s.Right(28)).Children(a.replayHighlightsBottomBar)
+					})
 				})
 			})
 		})

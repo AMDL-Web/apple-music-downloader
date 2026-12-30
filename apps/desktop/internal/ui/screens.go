@@ -69,6 +69,11 @@ func (a *App) screens(page func() float32) {
 			if runtime.GOOS != "js" {
 				l.Blur(func() float64 {
 					_ = a.sig.fly.Get()
+					if u == ScreenReplay && !a.replay.highlightsOpen {
+						if r := a.replayShareBlur(); r > 0 {
+							return r
+						}
+					}
 					if f.moving && !f.growing() && !f.out && !f.still && !f.grow {
 						_ = a.sig.revThemes.Get()
 						_ = a.sig.revThemeDraft.Get()

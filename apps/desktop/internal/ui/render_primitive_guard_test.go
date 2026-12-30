@@ -48,7 +48,7 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 		{"ui/flight_parts.go", "Element.Blur"}:          4, // guarded runtime.GOOS != "js"
 		{"ui/flight_text.go", "Element.Blur"}:           3, // guarded runtime.GOOS != "js"
 		{"ui/hero.go", "Element.Blur"}:                  1, // guarded runtime.GOOS != "js"
-		{"ui/replay_stage.go", "Element.Blur"}:          1, // native only, bounded chapter text groups
+		{"ui/replay_stage.go", "Element.Blur"}:          2, // native only: chapter text and one full stage behind the share poster
 		{"ui/replay_nav.go", "Element.Blur"}:            1, // native only, bounded hero and individual shelves
 		{"ui/player/player.go", "Element.Blur"}:         1, // guarded runtime.GOOS != "js" (cover play icon shadow)
 		{"ui/player/player_deck.go", "Element.Blur"}:    1, // guarded runtime.GOOS != "js"
@@ -64,6 +64,7 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 
 		// --- Element.Material (Liquid Glass backdrop capture + blur) ---
 		{"ui/scroll.go", "Material.PaintMaterial"}:          1, // one fixed-height toolbar strip on scroll, no full-list blur
+		{"ui/replay_share.go", "Element.Material"}:          1, // one compact action bar on glass themes, solid fallback on JS
 		{"ui/home_links.go", "Element.Material"}:            1, // floating omnibox download dock (1 instance when links queued)
 		{"ui/home_tiles.go", "Element.Material"}:            1, // corner glass markLook
 		{"ui/uikit/tiles.go", "Element.Material"}:           1, // compact tile qualityHint pill
@@ -106,6 +107,7 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 		{"ui/recognize/screen.go", "scrollPane"}:                  1, // recognize uses solidScrollEdgeFade on solid themes, wallpaperGlass on wallpaper themes
 
 		// --- MustCompileBackdrop (backdrop-sampling fragment shaders) ---
+		{"ui/replay_share.go", "MustCompileBackdrop"}:           2, // native only: HiDPI PNG interpolation and one 56 DIP glass tint
 		{"ui/player/player_backdrop.go", "MustCompileBackdrop"}: 1, // albumLight (30fps capped on GPU/Wasm, static in Spatial)
 		{"ui/uikit/scroll.go", "MustCompileBackdrop"}:           2, // wallpaperGlass + 0-FBO wallpaperGlassFill (float32 dithered composite on wallpaper themes only)
 		{"ui/wallpaper/layer.go", "MustCompileBackdrop"}:        1, // wallpaperDim (sharp wallpaper veil on wallpaper themes only)
