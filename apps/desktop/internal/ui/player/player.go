@@ -74,6 +74,7 @@ type Playback struct {
 	streamsResolved                   *ui.Signal[string]
 	streamsFailed                     *ui.Signal[string]
 	streamsSong                       string
+	streamsGen                        uint64
 	streamsCancel                     context.CancelFunc
 	qualityOrder                      qualityOrderDrag
 	revealedDownloaded                map[string][]string
@@ -633,6 +634,7 @@ func (p *Playback) clearSessionResources() {
 		p.streamsCancel()
 		p.streamsCancel = nil
 	}
+	p.streamsGen++
 	p.streamsSong = ""
 	clear(p.streamsCache)
 	p.streamsSig.Set(nil)

@@ -619,6 +619,8 @@ func (a View) ensureTrackStreams(t listening.Track) {
 		return
 	}
 	p.streamsLoading.Set(true)
+	p.streamsGen++
+	gen := p.streamsGen
 	c := ui.Current()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	p.streamsCancel = cancel
@@ -629,7 +631,7 @@ func (a View) ensureTrackStreams(t listening.Track) {
 			return
 		}
 		c.Post(func() {
-			if p.streamsSong != key {
+			if p.streamsSong != key || p.streamsGen != gen {
 				return
 			}
 			p.streamsLoading.Set(false)

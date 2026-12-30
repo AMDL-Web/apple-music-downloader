@@ -98,10 +98,10 @@ func (s *Store) ReconcileShellDomains() {
 		return
 	}
 	var domains ServerDomain
-	if (s.shellHydrated.HasWrapper || s.Server.Wrapper != nil) && (!s.WrapperConfirmed() || s.Server.dirtyDomains&DomainWrapper != 0) {
+	if s.shellHydrated.HasWrapper && !s.WrapperConfirmed() {
 		domains |= DomainWrapper
 	}
-	if (s.shellHydrated.HasSystem || s.Server.System != nil) && (!s.SystemConfirmed() || s.Server.dirtyDomains&DomainSystem != 0) {
+	if s.shellHydrated.HasSystem && !s.SystemConfirmed() {
 		domains |= DomainSystem
 	}
 	if domains != 0 {

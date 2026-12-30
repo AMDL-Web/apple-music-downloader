@@ -358,7 +358,7 @@ func (s *Store) applySearch(gen int, term string, r client.SearchResult, err err
 // MoreSearch reads group's next page and adds it after the hits shown.
 func (s *Store) MoreSearch(group string) {
 	q := &s.Search
-	if q.Status != SearchReady || q.Stale || q.pendingConnect || q.Result == nil || q.More[group] == PageLoading {
+	if q.Status != SearchReady || q.Stale || q.Result == nil || q.More[group] == PageLoading {
 		return
 	}
 	g := hitGroup(q.Result, group)

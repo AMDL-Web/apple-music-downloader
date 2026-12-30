@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -268,4 +269,52 @@ func TestFreshInstallEmptyModeScopesStandaloneAndSealsLegacyMigration(t *testing
 		t.Fatalf("Remote C claimed migrated legacy queue %q after shell_state deletion", aMigC.view.Player.Current().ID)
 	}
 	aMigC.quit()
+
+	// Deterministic migration failure 1: a regular file named "player_states"
+	// blocks scoped subdirectory creation; ownership is still atomically sealed
+	// onto player_state.json first so Remote B can never re-claim the queue.
+	blkDir := t.TempDir()
+	if err := savePlayerStateRaw(blkDir, rawLegacy); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(blkDir, playerStatesSubdir), []byte("file-blocker"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	aBlkA := newScopedPlayerTestApp(blkDir, mode.Remote, "http://server-a.local:8080", "")
+	if aBlkA.view.Player.Current().ID != "991" {
+		t.Fatalf("Remote A with sealed legacy ownership got %q, want 991", aBlkA.view.Player.Current().ID)
+	}
+	aBlkA.quit()
+	aBlkB := newScopedPlayerTestApp(blkDir, mode.Remote, "http://server-b.local:8080", "")
+	if aBlkB.view.Player.Current().ID != "" {
+		t.Fatalf("Remote B re-claimed legacy queue %q when player_states subdir creation failed", aBlkB.view.Player.Current().ID)
+	}
+	aBlkB.quit()
+
+	// Deterministic migration failure 2: read-only dataDir makes sealing
+	// ownership on player_state.json fail; neither Remote A nor Remote B claims
+	// the queue, and both still inherit non-queue volume preference safely.
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		roDir := t.TempDir()
+		if err := savePlayerStateRaw(roDir, rawLegacy); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(roDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(roDir, 0o700) })
+		aRoA := newScopedPlayerTestApp(roDir, mode.Remote, "http://server-a.local:8080", "")
+		if aRoA.view.Player.Current().ID != "" {
+			t.Fatalf("read-only dir allowed Remote A to claim unsealed legacy queue %q", aRoA.view.Player.Current().ID)
+		}
+		if aRoA.playerVolume() != 0.5 {
+			t.Fatalf("read-only dir Remote A volume = %v, want inherited 0.5", aRoA.playerVolume())
+		}
+		aRoA.quit()
+		aRoB := newScopedPlayerTestApp(roDir, mode.Remote, "http://server-b.local:8080", "")
+		if aRoB.view.Player.Current().ID != "" {
+			t.Fatalf("read-only dir allowed Remote B to claim unsealed legacy queue %q", aRoB.view.Player.Current().ID)
+		}
+		aRoB.quit()
+	}
 }

@@ -122,19 +122,27 @@ func (a *App) loadInitialPlayerState() {
 				// and only inherit non-queue audio preferences.
 				if !a.isTemporaryRemoteOverride() && !a.shellCache.LegacyPlayerMigrated {
 					legacySnap.Scope = scope
-					if migratedRaw, err := legacySnap.MarshalBounded(playerStateMaxBytes()); err == nil {
-						if err := saveScopedPlayerStateRaw(a.dirs.Data, scope, migratedRaw); err == nil {
-							// Also stamp ownership onto the legacy file itself so
-							// even if shell_state.json is deleted or corrupted,
-							// another target still cannot re-claim the queue.
-							_ = savePlayerStateRaw(a.dirs.Data, migratedRaw)
-							a.shellCache.LegacyPlayerMigrated = true
-							a.saveShellCache()
-							raw = migratedRaw
+					if migratedRaw, err := legacySnap.MarshalBounded(playerStateMaxBytes()); err != nil {
+						if a.log != nil {
+							a.log.Warn("encode migrated player state", "error", err)
 						}
+					} else if err := savePlayerStateRaw(a.dirs.Data, migratedRaw); err != nil {
+						// Atomically seal ownership onto the legacy file FIRST;
+						// if ownership cannot be durably persisted, refuse to
+						// claim the queue and only inherit non-queue prefs.
+						if a.log != nil {
+							a.log.Warn("seal legacy player state ownership", "error", err)
+						}
+					} else {
+						if err := saveScopedPlayerStateRaw(a.dirs.Data, scope, migratedRaw); err != nil && a.log != nil {
+							a.log.Warn("save scoped migrated player state", "error", err)
+						}
+						a.shellCache.LegacyPlayerMigrated = true
+						a.saveShellCache()
+						snap, raw, hasSnap = legacySnap, migratedRaw, true
 					}
-					snap, hasSnap = legacySnap, true
-				} else {
+				}
+				if !hasSnap {
 					if legacySnap.Volume != nil {
 						a.setPlayerVolume(*legacySnap.Volume)
 					}

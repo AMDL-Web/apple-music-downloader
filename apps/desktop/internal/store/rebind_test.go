@@ -454,11 +454,14 @@ func TestRebindPreservesRegionStaleArtistSwitchAndClearsStuckFlags(t *testing.T)
 	s.Rebind(c2)
 	s.MoreArtist() // must NOT paginate old shelf's NextOffset=25 into singles!
 	s.UploadCloudRecord(domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-1"}, false, nil)
-	if cloudPostCalls.Load() != 0 {
-		t.Fatalf("cloud upload fired before accounts reconfirmed: %d", cloudPostCalls.Load())
-	}
 	if s.Cloud == nil {
 		t.Fatal("blocked cloud action dropped user's open Cloud dialog draft")
+	}
+	if s.Cloud.Pending["submit"] {
+		t.Fatal("blocked cloud action unexpectedly marked Pending[submit]=true before accounts reconfirmed")
+	}
+	if cloudPostCalls.Load() != 0 {
+		t.Fatalf("cloud upload fired before accounts reconfirmed: %d", cloudPostCalls.Load())
 	}
 
 	th.Until(func() bool {
@@ -474,6 +477,9 @@ func TestRebindPreservesRegionStaleArtistSwitchAndClearsStuckFlags(t *testing.T)
 			len(s.Search.Artist.Albums.Items) == 1 &&
 			s.Search.Artist.Albums.Items[0].ID == "s-1"
 	})
+	if cloudPostCalls.Load() != 0 {
+		t.Fatalf("cloud upload asynchronously fired before accounts reconfirmed: %d", cloudPostCalls.Load())
+	}
 	if singlesBadOff.Load() != 0 {
 		t.Fatalf("MoreArtist leaked old shelf NextOffset into singles shelf (%d bad requests)", singlesBadOff.Load())
 	}
