@@ -489,7 +489,7 @@ test('isHardwareRenderer, v2 stamps, and publishGpuVisualStatus block software/s
       version: 1, schema: VERIFY_GPU_CACHE_SCHEMA, key: snap.key, status: 'passed', complete: true, degraded: false, skipped: false,
       gpu: 'Vulkan (NVIDIA GeForce RTX 5080)', baseRef: snap.baseRef, baseSha: snap.baseSha, uiTreeFingerprint: snap.uiTreeFingerprint,
       minDiffCoverage: snap.minDiffCoverage, allowDesktopDiff: snap.allowDesktopDiff, verifiedAt: at,
-      checks: { gpuMotion: 'passed', gpuBanding: 'passed', gpuBandingScenes: 8, gpuVisualDiff: 'passed', gpuVisualDiffMode: 'base-vs-head', gpuVisualDiffScenes: 20, gpuVisualDiffPass: 20, gpuVisualDiffNew: 0, gpuVisualDiffIgnored: 0, gpuVisualDiffChanged: 0, gpuVisualDiffFail: 0 },
+      checks: { gpuMotion: 'passed', gpuBanding: 'passed', gpuBandingScenes: 9, gpuVisualDiff: 'passed', gpuVisualDiffMode: 'base-vs-head', gpuVisualDiffScenes: 20, gpuVisualDiffPass: 20, gpuVisualDiffNew: 0, gpuVisualDiffIgnored: 0, gpuVisualDiffChanged: 0, gpuVisualDiffFail: 0 },
       diffSummary: 'total=20', diffWarnings: [], diffChanged: [],
     }), true);
     return { snap, cacheDir };

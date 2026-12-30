@@ -528,7 +528,7 @@ test('a self-only receipt without a base cannot stamp an automatic or strict run
     }
     if (label === 'gpu-banding') {
       const outDir = args[args.indexOf('--out') + 1];
-      const ids = Array.from({ length: 8 }, (_, i) => `banding-s${i}`);
+      const ids = Array.from({ length: 9 }, (_, i) => `banding-s${i}`);
       mkdirSync(outDir, { recursive: true });
       writeFileSync(path.join(outDir, 'manifest.json'), JSON.stringify({ scenes: ids.map((id) => ({ id })) }));
       for (const id of ids) {

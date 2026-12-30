@@ -25,8 +25,8 @@ func TestParsePreviewOptions(t *testing.T) {
 	}
 
 	bandingScenes, listOnly, err := parsePreviewScenes("banding")
-	if err != nil || listOnly || len(bandingScenes) != 8 {
-		t.Fatalf("banding scenes = (%d, list=%v, err=%v), want 8", len(bandingScenes), listOnly, err)
+	if err != nil || listOnly || len(bandingScenes) != 9 {
+		t.Fatalf("banding scenes = (%d, list=%v, err=%v), want 9", len(bandingScenes), listOnly, err)
 	}
 
 	_, listOnly, err = parsePreviewScenes("list")
