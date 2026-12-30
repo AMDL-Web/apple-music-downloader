@@ -1016,14 +1016,15 @@ func TestReplayDashboardLoadingSkeletonGeometryParity(t *testing.T) {
 	a.openReplayScreen()
 	until(func() bool {
 		_, hasSeg := elBounds("replay-period-seg-skeleton")
-		_, hasMonth := elBounds("replay-month-skeleton")
+		_, hasMonth := elBounds("replay-month-scroll")
 		_, hasSkel := elBounds("replay-skeleton")
 		return hasSeg && hasMonth && hasSkel
 	})
 	tt.Frame()
 
-	// Phase 1: Initial loading mounts period segmented skeleton, month pill skeleton,
-	// and hero/shelf skeleton simultaneously with zero vertical collapse.
+	// Phase 1: Initial loading mounts period dropdown skeleton, real Full Year +
+	// Jan..Dec month pills (zero skeleton flicker), and hero/shelf skeleton
+	// simultaneously with zero vertical collapse.
 	hdrLoad, ok := elBounds("replay-header")
 	if !ok {
 		t.Fatal("replay-header missing during initial load")
@@ -1032,9 +1033,12 @@ func TestReplayDashboardLoadingSkeletonGeometryParity(t *testing.T) {
 	if !ok || segLoad.H <= 0 {
 		t.Fatalf("replay-period-seg-skeleton missing or empty during initial load: %+v ok=%v", segLoad, ok)
 	}
-	monthLoad, ok := elBounds("replay-month-skeleton")
-	if !ok || monthLoad.H <= 0 {
-		t.Fatalf("replay-month-skeleton missing or empty during initial load: %+v ok=%v", monthLoad, ok)
+	monthLoad, ok := elBounds("replay-month-scroll")
+	if !ok || monthLoad.H != 28 {
+		t.Fatalf("replay-month-scroll missing or wrong height during initial load: %+v ok=%v", monthLoad, ok)
+	}
+	if !tt.HasText("Jan") || !tt.HasText("Dec") {
+		t.Fatal("expected fixed Jan..Dec month pills immediately during initial load")
 	}
 	heroLoad, ok := elBounds("replay-hero-skeleton")
 	if !ok || heroLoad.H <= 0 {
@@ -1043,7 +1047,7 @@ func TestReplayDashboardLoadingSkeletonGeometryParity(t *testing.T) {
 
 	// Phase 2: Index resolves while year-2026 period & months are still loading.
 	// Year dropdown swaps in at the exact same Y & height on Library's toolbar,
-	// while month skeleton stays mounted so the hero never collapses upward.
+	// while the real month strip stays mounted in place.
 	release(&closeOnce.idx, indexGate)
 	until(func() bool {
 		_, hasSeg := elBounds("replay-period-select")
@@ -1057,18 +1061,18 @@ func TestReplayDashboardLoadingSkeletonGeometryParity(t *testing.T) {
 	}
 	assertNear("period strip Y (skeleton vs loaded)", segLoad.Y, segLoaded.Y, 1)
 	assertNear("period strip H (skeleton vs loaded)", segLoad.H, segLoaded.H, 1)
-	monthStill, ok := elBounds("replay-month-skeleton")
-	if !ok || monthStill.H <= 0 {
-		t.Fatalf("replay-month-skeleton disappeared before months finished loading: %+v ok=%v", monthStill, ok)
+	monthStill, ok := elBounds("replay-month-scroll")
+	if !ok || monthStill.H != 28 {
+		t.Fatalf("replay-month-scroll disappeared before months finished loading: %+v ok=%v", monthStill, ok)
 	}
-	assertNear("month skeleton Y while months still loading", monthStill.Y, monthLoad.Y, 1)
+	assertNear("month strip Y while months still loading", monthStill.Y, monthLoad.Y, 1)
 
 	// Phase 3: Period + Months finish loading. Header, month strip, and hero band
 	// must align tightly with their loading skeletons.
 	release(&closeOnce.p26, period2026Gate)
 	release(&closeOnce.m26, months2026Gate)
 	until(func() bool {
-		return tt.HasText("126,483") && tt.HasText("Aimer") && tt.HasText("Jan")
+		return tt.HasText("126,483") && tt.HasText("Aimer") && a.Store.Replay.Months[2026].Loaded
 	})
 	tt.Frame()
 
@@ -1089,22 +1093,24 @@ func TestReplayDashboardLoadingSkeletonGeometryParity(t *testing.T) {
 		hdrLoad, hdrLoaded, segLoad, segLoaded, monthLoad, monthLoaded, heroLoad, heroLoaded)
 
 	assertNear("header height (before vs after Watch Reel/Share)", hdrLoad.H, hdrLoaded.H, 1)
-	assertNear("month strip Y (skeleton vs loaded)", monthLoad.Y, monthLoaded.Y, 1)
-	assertNear("month strip H (skeleton vs loaded)", monthLoad.H, monthLoaded.H, 1)
+	assertNear("month strip Y (initial vs loaded)", monthLoad.Y, monthLoaded.Y, 1)
+	assertNear("month strip H (initial vs loaded)", monthLoad.H, monthLoaded.H, 1)
 	assertNear("hero top Y (skeleton vs loaded)", heroLoad.Y, heroLoaded.Y, 2)
 	assertNear("hero height (skeleton vs loaded)", heroLoad.H, heroLoaded.H, 0)
 
 	// Phase 4: Switching to another year (year-2025) whose months haven't loaded
-	// yet must keep the month strip height via replay-month-skeleton.
+	// yet keeps the real Full Year + Jan..Dec strip mounted (no skeleton flash).
 	a.selectReplayPeriod("year-2025", true)
 	until(func() bool {
-		_, hasM := elBounds("replay-month-skeleton")
 		_, hasH := elBounds("replay-hero-skeleton")
-		return hasM && hasH
+		return hasH
 	})
 	tt.Frame()
-	if m25, ok := elBounds("replay-month-skeleton"); !ok || m25.H != 28 {
-		t.Fatalf("switching to year-2025 missing 28px month skeleton: %+v ok=%v", m25, ok)
+	if m25, ok := elBounds("replay-month-scroll"); !ok || m25.H != 28 {
+		t.Fatalf("switching to year-2025 lost 28px month strip: %+v ok=%v", m25, ok)
+	}
+	if _, hasSkel := elBounds("replay-month-skeleton"); hasSkel {
+		t.Fatal("switching to year-2025 should not replace month pills with a skeleton")
 	}
 
 	// Phase 5: Switching to all-time keeps the exact 28px sub-range strip slot

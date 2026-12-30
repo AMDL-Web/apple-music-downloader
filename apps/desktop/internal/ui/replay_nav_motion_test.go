@@ -372,6 +372,7 @@ func TestReplayColdLoadSingleDirectionalSwitchAndNoUnrelatedRemount(t *testing.T
 	var mu sync.Mutex
 	heroMounts := 0
 	shareMounts := 0
+	monthMounts := 0
 	var skelEl ui.Element
 	replayLayoutProbes.Store(a, func(key string, el ui.Element) {
 		mu.Lock()
@@ -382,6 +383,8 @@ func TestReplayColdLoadSingleDirectionalSwitchAndNoUnrelatedRemount(t *testing.T
 			skelEl = el
 		case "replay-share-btn":
 			shareMounts++
+		case "replay-month-scroll":
+			monthMounts++
 		}
 		mu.Unlock()
 	})
@@ -425,11 +428,12 @@ func TestReplayColdLoadSingleDirectionalSwitchAndNoUnrelatedRemount(t *testing.T
 	}
 
 	// 2) Cold load 2026 -> 2025: directional slide runs ONCE (to skeleton), NOT a second time when data arrives,
-	// and the header Share button stays mounted continuously without vanishing while 2025 loads.
+	// and both the header Share button and the Full Year + Jan..Dec strip stay mounted without flickering.
 	st.ScrollTo(0, 0)
 	tt.Advance(200 * time.Millisecond)
 	mu.Lock()
 	shareMountsBefore := shareMounts
+	monthMountsBefore := monthMounts
 	mu.Unlock()
 	if !tt.HasText(locales.ReplayShare()) {
 		t.Fatal("missing Share button before cold year switch")
@@ -475,9 +479,13 @@ func TestReplayColdLoadSingleDirectionalSwitchAndNoUnrelatedRemount(t *testing.T
 	}
 	mu.Lock()
 	shareMountsAfter := shareMounts
+	monthMountsAfter := monthMounts
 	mu.Unlock()
 	if shareMountsAfter != shareMountsBefore {
 		t.Fatalf("Share button remounted during cold year switch 2026->2025: %d -> %d", shareMountsBefore, shareMountsAfter)
+	}
+	if monthMountsAfter != monthMountsBefore {
+		t.Fatalf("month strip remounted during cold year switch 2026->2025: %d -> %d", monthMountsBefore, monthMountsAfter)
 	}
 	if len(dataXs) < 3 {
 		t.Fatalf("year-2025 data did not stay visible: %v", dataXs)

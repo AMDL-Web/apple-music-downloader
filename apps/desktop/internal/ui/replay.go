@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -748,7 +749,7 @@ func (a *App) replayPeriodSelect() {
 		}
 		if sk.ids == "" {
 			if sk.loading {
-				el := uikit.Skeleton(116, 30).Key("replay-period-seg-skeleton").Style(
+				el := uikit.Skeleton(74, 30).Key("replay-period-seg-skeleton").Style(
 					style.Height(func() style.Length {
 						if uikit.PhoneLayout() {
 							return style.Px(40)
@@ -776,7 +777,6 @@ func (a *App) replayPeriodSelect() {
 				maxLabelW = w
 			}
 		}
-		width := min(float32(168), max(float32(108), maxLabelW+44))
 		resolveValue := func() string {
 			cur := a.activeReplayPeriodID()
 			if cur == "all-time" {
@@ -817,16 +817,53 @@ func (a *App) replayPeriodSelect() {
 			}
 			a.selectReplayPeriod(sel, true)
 		})
-		trigger := uikit.SettingsSelect("replay-period-select", locales.ReplaySectionYearInReview(), width, valSig, choices)
-		trigger.Style(
+		currentLabel := func() string {
+			cur := valSig.Get()
+			for _, ch := range choices {
+				if ch.Value == cur {
+					return ch.Label
+				}
+			}
+			return cur
+		}
+		sel := ui.SelectBase(valSig)
+		trigger := sel.Trigger.Key("replay-period-select").Label(locales.ReplaySectionYearInReview()).Style(
 			style.Height(func() style.Length {
 				if uikit.PhoneLayout() {
 					return style.Px(40)
 				}
 				return style.Px(30)
 			}),
-			style.Background(adaptiveInk.Raise),
+			// Right padding 8px + chevron's internal ~3.4px right inset matches
+			// the 12px left padding visually and eliminates dead internal gap.
+			style.Padding(0, 8, 0, 12), style.Gap(6),
+			style.Radius(radiusControl), style.Background(adaptiveInk.Raise), style.BorderWidth(1),
+			style.BorderColor(func() style.Color {
+				if sel.Open() {
+					return adaptiveInk.Accent
+				}
+				return adaptiveInk.Line2
+			}),
+			style.Hover(style.Opacity(0.92)),
+			style.Align(style.Center), style.NoShrink(true),
+			uikit.StPointerCursor,
 		)
+		uikit.BindSelectA11y(trigger, locales.ReplaySectionYearInReview(), sel.Open, currentLabel)
+		trigger.Children(func() {
+			ui.Text(currentLabel).Style(
+				style.FontSize(12.5), style.FontWeight(500), style.FontFeatures("tnum"),
+				style.TextColor(adaptiveInk.Fg), style.SingleLine(true),
+			)
+			ui.Icon(icChevron).Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.NoShrink(true))
+		})
+		sel.Popup(func(panel ui.Element) {
+			panelW := max(trigger.LayoutBounds().W, maxLabelW+24)
+			uikit.SettingsSelectPanel(panel, panelW)
+			for _, ch := range choices {
+				choice := ch
+				uikit.SettingsSelectItem(sel.Item(choice.Value), choice.Label, func() bool { return valSig.Get() == choice.Value })
+			}
+		}, ui.Placement{Align: style.End, Offset: 4})
 		a.glassSurface(trigger)
 		a.noteReplayLayoutEl("replay-period-select", trigger)
 	})
@@ -835,68 +872,36 @@ func (a *App) replayPeriodSelect() {
 func (a *App) replayPeriodStrip() {
 	ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(4, 0, 6, 0)).Children(func() {
 		// Secondary 28px sub-range strip directly beneath the Library toolbar:
-		//   - Yearly / Monthly: Full Year + Jan..Dec month selector pills
+		//   - Yearly / Monthly / initial load: fixed Full Year + Jan..Dec pills
+		//     that stay mounted across year switches (zero skeleton flash),
+		//     dimming months with no data once that year's summary loads.
 		//   - All Time: active year-span scope pill (e.g. "2019–2026") so
-		//     switching between All Time and Yearly produces 0px vertical shift
-		//   - Loading: 28px capsule-row skeleton matching exact row geometry
+		//     switching between All Time and Yearly produces 0px vertical shift.
 		type monthStripKey struct {
-			account     string
-			year        int
-			monthKey    string
-			isEndOfYear bool
-			locale      string
-			loading     bool
 			allTimeSpan string
+			showMonths  bool
+			locale      string
 		}
 		ui.DynamicOn(func() monthStripKey {
 			_ = a.sig.revReplay.Get()
 			_ = a.sig.revReplayUI.Get()
 			loc := ui.Current().Locale()
-			acct := a.activeReplayAccount()
 			if a.Store == nil {
-				return monthStripKey{account: acct, locale: loc}
+				return monthStripKey{locale: loc}
 			}
 			curID := a.activeReplayPeriodID()
 			if curID == "all-time" {
 				span := cmp.Or(replayAllTimeYearSpan(a.Store.Replay.Index.Data), locales.ReplayAllTime())
-				return monthStripKey{account: acct, allTimeSpan: span, locale: loc}
+				return monthStripKey{allTimeSpan: span, locale: loc}
+			}
+			if parseReplayPeriodYear(curID) > 0 {
+				return monthStripKey{showMonths: true, locale: loc}
 			}
 			idxSt := a.Store.Replay.Index
-			if idxSt.Data == nil {
-				if (idxSt.Loading || !idxSt.Loaded) && idxSt.Err == "" {
-					return monthStripKey{account: acct, loading: true}
-				}
-				return monthStripKey{account: acct, locale: loc}
+			if idxSt.Data == nil && (idxSt.Loading || !idxSt.Loaded) && idxSt.Err == "" {
+				return monthStripKey{showMonths: true, locale: loc}
 			}
-			year := parseReplayPeriodYear(curID)
-			if year <= 0 {
-				return monthStripKey{account: acct, locale: loc}
-			}
-			mSt := a.Store.Replay.Months[year]
-			if mSt.Data == nil || len(mSt.Data.Months) == 0 {
-				if mSt.Data == nil && (mSt.Loading || !mSt.Loaded) && mSt.Err == "" {
-					return monthStripKey{account: acct, loading: true}
-				}
-				return monthStripKey{account: acct, locale: loc}
-			}
-			var sb strings.Builder
-			for _, m := range mSt.Data.Months {
-				sb.WriteString(m.ID)
-				sb.WriteByte(':')
-				sb.WriteString(strconv.Itoa(m.Month))
-				if m.ListenTimeInMinutes == 0 {
-					sb.WriteString(":0,")
-				} else {
-					sb.WriteString(":1,")
-				}
-			}
-			return monthStripKey{
-				account:     acct,
-				year:        year,
-				monthKey:    sb.String(),
-				isEndOfYear: mSt.Data.IsEndOfYear,
-				locale:      loc,
-			}
+			return monthStripKey{locale: loc}
 		}, func(mk monthStripKey) {
 			if mk.allTimeSpan != "" {
 				scope := ui.Row().Key("replay-alltime-scope").Style(
@@ -921,44 +926,13 @@ func (a *App) replayPeriodStrip() {
 				})
 				return
 			}
-			if mk.monthKey == "" {
-				if mk.loading {
-					sk := ui.Box().Key("replay-month-skeleton").Style(
-						style.Width(style.Fill),
-						style.Height(28),
-						style.Overflow(style.Clip),
-					)
-					a.noteReplayLayoutEl("replay-month-skeleton", sk)
-					sk.Children(func() {
-						ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
-							uikit.Skeleton(52, 28).Key("sk-month-full").Style(style.Radius(radiusFull), style.NoShrink(true))
-							for i := range 12 {
-								uikit.Skeleton(42, 28).Key(i).Style(style.Radius(radiusFull), style.NoShrink(true))
-							}
-						})
-					})
-				}
+			if !mk.showMonths || a.Store == nil {
 				return
 			}
-			if mk.year <= 0 || a.Store == nil {
-				return
-			}
-			mIdx := a.Store.Replay.Months[mk.year].Data
-			if mIdx == nil || len(mIdx.Months) == 0 {
-				return
-			}
-			yearID := fmt.Sprintf("year-%d", mk.year)
-			months := slices.Clone(mIdx.Months)
 			findMonthIdx := func() int {
 				cur := a.activeReplayPeriodID()
-				if cur == yearID {
-					return 0
-				}
-				curMonth := parseReplayPeriodMonth(cur)
-				for i, m := range months {
-					if m.ID == cur || (curMonth > 0 && m.Month == curMonth) {
-						return i + 1
-					}
+				if m := parseReplayPeriodMonth(cur); m >= 1 && m <= 12 {
+					return m
 				}
 				return 0
 			}
@@ -974,20 +948,56 @@ func (a *App) replayPeriodStrip() {
 			})
 			selIdx := ui.NewSelector(selSig)
 			a.replayDateStrip("replay-month-scroll", locales.ReplaySectionMonthlyHighlights(), selSig, func() (ui.Element, []ui.Element) {
-				pills := make([]ui.Element, 1+len(months))
+				pills := make([]ui.Element, 13)
 				row := ui.Row().Style(style.Gap(4), style.Align(style.Center))
 				still := a.bindReplayMonthPillSelection(row, selSig, pills)
 				row.Children(func() {
-					pills[0] = a.replayMonthPill("month-full", locales.ReplayFullYear(), func() bool { return selIdx.Is(0) }, still, false, func() {
-						a.selectReplayPeriod(yearID, true)
+					pills[0] = a.replayMonthPill("month-full", locales.ReplayFullYear(), func() bool { return selIdx.Is(0) }, still, nil, func() {
+						if year := parseReplayPeriodYear(a.activeReplayPeriodID()); year > 0 {
+							a.selectReplayPeriod(fmt.Sprintf("year-%d", year), true)
+						}
 					})
-					for i, m := range months {
-						idx := i + 1
-						month := m
-						label := cmp.Or(replayShortMonth(month.Month), strings.TrimSpace(month.Name))
-						dimmed := month.ListenTimeInMinutes == 0
-						pills[idx] = a.replayMonthPill("month-"+month.ID, label, func() bool { return selIdx.Is(idx) }, still, dimmed, func() {
-							a.selectReplayPeriod(month.ID, true)
+					for m := 1; m <= 12; m++ {
+						monthNum := m
+						label := replayShortMonth(monthNum)
+						dimmed := func() bool {
+							_ = a.sig.revReplay.Get()
+							_ = a.sig.revReplayUI.Get()
+							if a.Store == nil {
+								return false
+							}
+							year := parseReplayPeriodYear(a.activeReplayPeriodID())
+							if year <= 0 {
+								return false
+							}
+							mSt := a.Store.Replay.Months[year]
+							if mSt.Data == nil {
+								return false
+							}
+							for _, ms := range mSt.Data.Months {
+								if ms.Month == monthNum {
+									return ms.ListenTimeInMinutes == 0
+								}
+							}
+							return true
+						}
+						pills[monthNum] = a.replayMonthPill(fmt.Sprintf("month-%d", monthNum), label, func() bool { return selIdx.Is(monthNum) }, still, dimmed, func() {
+							year := parseReplayPeriodYear(a.activeReplayPeriodID())
+							if year <= 0 {
+								return
+							}
+							targetID := fmt.Sprintf("month-%d-%d", year, monthNum)
+							if a.Store != nil {
+								if mSt := a.Store.Replay.Months[year]; mSt.Data != nil {
+									for _, ms := range mSt.Data.Months {
+										if ms.Month == monthNum && ms.ID != "" {
+											targetID = ms.ID
+											break
+										}
+									}
+								}
+							}
+							a.selectReplayPeriod(targetID, true)
 						})
 					}
 				})
@@ -997,7 +1007,7 @@ func (a *App) replayPeriodStrip() {
 	})
 }
 
-func (a *App) replayMonthPill(key, label string, active, still func() bool, dimmed bool, onClick func()) ui.Element {
+func (a *App) replayMonthPill(key, label string, active, still, dimmed func() bool, onClick func()) ui.Element {
 	btn := ui.ButtonBase().Key(key).Label(label).Style(
 		style.Height(28),
 		style.Padding(0, 12),
@@ -1009,7 +1019,13 @@ func (a *App) replayMonthPill(key, label string, active, still func() bool, dimm
 		style.When(func() bool { return active() && still() }, style.Background(adaptiveInk.Track)),
 		style.When(func() bool { return !active() }, style.Hover(style.Background(adaptiveInk.Wash))),
 		style.Pressed(style.Background(adaptiveInk.TrackPressed)),
-		style.When(func() bool { return dimmed && !active() }, style.Opacity(0.55)),
+		style.Opacity(func() float32 {
+			if dimmed != nil && dimmed() && !active() {
+				return 0.55
+			}
+			return 1
+		}),
+		ui.Animate(&ui.Transition{Opacity: true, Animation: ui.Animation{Duration: 140 * time.Millisecond, Ease: ui.EaseOut}}),
 	)
 	btn.OnClick(onClick)
 	btn.Children(func() {
