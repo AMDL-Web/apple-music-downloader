@@ -24,16 +24,39 @@ func MustPrepareShader(src string) *shader.Shader {
 // Custom shaders bypass MyGo's gradient paint, so apply its half-level
 // dither once, after compositing, at the destination pixel.
 func MustCompileBackdrop(src string) *shader.Shader {
-	return MustPrepareShader(src + backdropOutput)
+	return MustPrepareShader(src + BackdropOutput)
 }
 
-// Preserve premultiplied RGB and alpha while keeping exact 8-bit solid colors
-// strictly noise-free (|n| <= 0.498/255 < 0.5/255).
-const backdropOutput = `
+// BackdropOutput provides finishBackdrop for custom fragment shaders.
+// When the active renderer converts and dithers the fragment output in the
+// target color space (outputDithered(), such as WebGL 2 Display P3), it skips
+// pre-dithering in sRGB so the pixel is dithered only once in target gamut.
+// Otherwise (sRGB WebGL 2, Vulkan, Metal, Direct3D 11, CPU), it applies
+// chroma-aware 3-channel phase-decorrelated IGN dithering:
+//   - exact 8-bit integer solid colors stay strictly noise-free (|n| <= 0.498/255 < 0.5/255),
+//   - neutral gray ramps (c.r == c.g == c.b) keep locked monochrome R == G == B grain,
+//   - colored gradients receive decorrelated R/G/B IGN phases to eliminate chroma steps,
+//   - premultiplied RGB remains clamped strictly within [0, c.a].
+const BackdropOutput = `
 func finishBackdrop(c vec4, pixel vec2) vec4 {
-	n := (fract(52.982919 * fract(dot(pixel, vec2(0.06711056, 0.00583715)))) - 0.5) * (254.0 / 255.0) / 255.0
-	room := min(c.rgb, vec3(c.a) - c.rgb)
-	return vec4(c.rgb + clamp(vec3(n), -room, room), c.a)
+	a := clamp(c.a, 0.0, 1.0)
+	rgb := clamp(c.rgb, vec3(0.0), vec3(a))
+	if outputDithered() {
+		return vec4(rgb, a)
+	}
+	n0 := fract(52.982919*fract(dot(pixel, vec2(0.06711056, 0.00583715)))) - 0.5
+	n1 := n0
+	n2 := n0
+	if (max(rgb.r, max(rgb.g, rgb.b)) - min(rgb.r, min(rgb.g, rgb.b))) > 1e-5 {
+		n1 = fract(52.982919*fract(dot(pixel+vec2(17.0, 29.0), vec2(0.06711056, 0.00583715)))) - 0.5
+		n2 = fract(52.982919*fract(dot(pixel+vec2(41.0, 13.0), vec2(0.06711056, 0.00583715)))) - 0.5
+	}
+	scaled := rgb * 255.0
+	frac := abs(scaled - floor(scaled+0.5))
+	mask := clamp(frac*250.0, 0.0, 1.0)
+	n := vec3(n0, n1, n2) * mask * ((254.0 / 255.0) / 255.0)
+	room := min(rgb, vec3(a)-rgb)
+	return vec4(rgb+clamp(n, -room, room), a)
 }
 `
 
@@ -145,7 +168,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	}
 	return finishBackdrop(vec4(c, 1), dst.xy)
 }
-` + backdropOutput)
+` + BackdropOutput)
 
 // glowOverBackdrop blends the Gaussian discs and Hero cover shadow directly
 // onto the wallpaper backdrop in float32 before a single dithered 8-bit
@@ -174,13 +197,13 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		a = sa + a * (1.0 - sa)
 		rgb = Shadow2Color.rgb * sa2 + rgb * (1.0 - sa2)
 		a = sa2 + a * (1.0 - sa2)
-		return finishBackdrop(vec4(rgb, a), dst.xy)
+		return finishBackdrop(vec4(rgb, a), dst.yx)
 	}
 	c := mix(bg.rgb, Light.rgb, la)
 	c = mix(c, Deep.rgb, da)
 	c = mix(c, ShadowColor.rgb, sa)
 	c = mix(c, Shadow2Color.rgb, sa2)
-	return finishBackdrop(vec4(c, 1), dst.xy)
+	return finishBackdrop(vec4(c, 1), dst.yx)
 }
 `)
 
@@ -337,9 +360,9 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	a := t*t*t*(t*(6*t-15)+10) * Strength
 	bg := backdropAt(pos)
 	if bg.a < 1 {
-		return finishBackdrop(Ground*a, dst.xy)
+		return finishBackdrop(Ground*a, dst.yx)
 	}
-	return finishBackdrop(mix(bg, Ground, a), dst.xy)
+	return finishBackdrop(mix(bg, Ground, a), dst.yx)
 }
 `)
 

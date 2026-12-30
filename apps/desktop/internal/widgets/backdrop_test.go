@@ -409,3 +409,244 @@ func TestShowPrismBackdropPacedAt30FPSAndPausesWhenHiddenOrReduced(t *testing.T)
 		t.Fatalf("ReduceMotion ShowPrismBackdrop kept pacing timer (%v)", td)
 	}
 }
+
+func pearsonCorr(xs, ys []float64) float64 {
+	if len(xs) == 0 || len(xs) != len(ys) {
+		return 0
+	}
+	var mx, my float64
+	for i := range xs {
+		mx += xs[i]
+		my += ys[i]
+	}
+	inv := 1.0 / float64(len(xs))
+	mx *= inv
+	my *= inv
+	var num, dx2, dy2 float64
+	for i := range xs {
+		dx := xs[i] - mx
+		dy := ys[i] - my
+		num += dx * dy
+		dx2 += dx * dx
+		dy2 += dy * dy
+	}
+	if dx2 == 0 || dy2 == 0 {
+		return 0
+	}
+	return num / math.Sqrt(dx2*dy2)
+}
+
+// TestBackdropChromaDecorrelatedAndNeutralMonochrome verifies finishBackdrop's
+// three invariants on live rendered backdrops:
+//  1. Colored Backdrop and ShowPrismBackdrop decorrelate R/G/B IGN dither
+//     phases (low cross-channel residual correlation, not locked scalar grain).
+//  2. Neutral gray Backdrop preserves exact monochrome R == G == B everywhere.
+//  3. Exact 8-bit integer solid colors remain 100% noise-free even when chroma
+//     is maximal and all three IGN channels are active.
+func TestBackdropChromaDecorrelatedAndNeutralMonochrome(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	// 1. Colored Backdrop: compare rounding residuals (got - exactFloat) across
+	// R/G/B. Scalar vec3(n) yields Pearson r > 0.85; 3-channel decorrelated IGN
+	// yields |r| < 0.20.
+	t.Run("colored-backdrop-decorrelated", func(t *testing.T) {
+		bg := s.Hex("#5a3288")
+		b := Backdrop{
+			Ground:   s.Hex("#111219"),
+			Light:    bg,
+			Deep:     s.Hex("#28488c"),
+			Strength: 0.55,
+			Height:   160,
+		}
+		tt := ui.NewTester(func() {
+			ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(b.Ground)).Children(func() { b.Show() })
+		}, 360, 160)
+		t.Cleanup(tt.Close)
+		tt.SetScale(1)
+		tt.Frame()
+		img := testkit.RenderImage(t, tt)
+		testkit.AssertNoSpatialBanding(t, img, "colored-backdrop-decorrelated")
+
+		light, deep := b.discs()
+		rgb := func(c s.Color) [3]float64 {
+			return [3]float64{float64(c.R), float64(c.G), float64(c.B)}
+		}
+		base, first, second := rgb(b.Ground), rgb(light), rgb(deep)
+		coverage := func(dx, dy, radius float64) float64 {
+			d := math.Hypot(dx, dy) - radius + glowSigmaDIPs*glowSigmaDIPs/(2*radius)
+			return 0.5 * math.Erfc(d/(glowSigmaDIPs*math.Sqrt2))
+		}
+		var res [3][]float64
+		for y := 12; y < 148; y++ {
+			for x := 12; x < 348; x++ {
+				px, py := float64(x)+0.5, float64(y)+0.5
+				a := float64(light.A) / 255 * coverage(px-lightX, py-lightY, lightR)
+				d := float64(deep.A) / 255 * coverage(px-(360-deepRight), py-deepY, deepR)
+				var want [3]float64
+				for ch := range 3 {
+					want[ch] = (base[ch]*(1-a)+first[ch]*a)*(1-d) + second[ch]*d
+				}
+				hi := max(want[0], max(want[1], want[2]))
+				lo := min(want[0], min(want[1], want[2]))
+				if hi-lo < 5.0 {
+					continue
+				}
+				off := img.PixOffset(x, y)
+				for ch := range 3 {
+					res[ch] = append(res[ch], float64(img.Pix[off+ch])-want[ch])
+				}
+			}
+		}
+		if len(res[0]) < 10000 {
+			t.Fatalf("expected large colored interior sample, got %d pixels", len(res[0]))
+		}
+		sameSign := 0
+		for i := range res[0] {
+			sr, sg, sb := res[0][i] > 0, res[1][i] > 0, res[2][i] > 0
+			if sr == sg && sg == sb {
+				sameSign++
+			}
+		}
+		if frac := float64(sameSign) / float64(len(res[0])); frac > 0.45 {
+			t.Fatalf("colored Backdrop dither residuals moved in lockstep on %.1f%% of pixels (want <= 45%%)", frac*100)
+		}
+		for _, pair := range [][2]int{{0, 1}, {1, 2}, {0, 2}} {
+			r := pearsonCorr(res[pair[0]], res[pair[1]])
+			if r > 0.45 {
+				t.Fatalf("colored Backdrop channels (%d,%d) dither residuals stayed phase-locked: r=%.3f (want <= 0.45)", pair[0], pair[1], r)
+			}
+		}
+	})
+
+	// 2. ShowPrismBackdrop: local 5x5-detrended residuals on dark ambient wash
+	// must be decorrelated across R/G/B and free of banding.
+	t.Run("prism-backdrop-decorrelated", func(t *testing.T) {
+		ground := s.Hex("#111219")
+		tt := ui.NewTester(func() {
+			ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(ground)).Children(func() {
+				ShowPrismBackdrop(ground, false)
+			})
+		}, 480, 320)
+		t.Cleanup(tt.Close)
+		tt.SetDark(true)
+		tt.SetScale(1)
+		tt.Frame()
+		img := testkit.RenderImage(t, tt)
+		testkit.AssertNoSpatialBanding(t, img, "prism-backdrop-decorrelated")
+
+		var res [3][]float64
+		for y := 16; y < 304; y += 2 {
+			for x := 16; x < 464; x += 2 {
+				var mean [3]float64
+				for dy := -2; dy <= 2; dy++ {
+					for dx := -2; dx <= 2; dx++ {
+						off := img.PixOffset(x+dx, y+dy)
+						mean[0] += float64(img.Pix[off])
+						mean[1] += float64(img.Pix[off+1])
+						mean[2] += float64(img.Pix[off+2])
+					}
+				}
+				for ch := range 3 {
+					mean[ch] /= 25.0
+				}
+				hi := max(mean[0], max(mean[1], mean[2]))
+				lo := min(mean[0], min(mean[1], mean[2]))
+				if hi-lo < 5.0 {
+					continue
+				}
+				off := img.PixOffset(x, y)
+				for ch := range 3 {
+					res[ch] = append(res[ch], float64(img.Pix[off+ch])-mean[ch])
+				}
+			}
+		}
+		if len(res[0]) < 5000 {
+			t.Fatalf("expected large colored prism interior sample, got %d pixels", len(res[0]))
+		}
+		sameSign := 0
+		for i := range res[0] {
+			sr, sg, sb := res[0][i] > 0, res[1][i] > 0, res[2][i] > 0
+			if sr == sg && sg == sb {
+				sameSign++
+			}
+		}
+		if frac := float64(sameSign) / float64(len(res[0])); frac > 0.50 {
+			t.Fatalf("ShowPrismBackdrop high-freq dither moved in lockstep on %.1f%% of pixels (want <= 50%%)", frac*100)
+		}
+		for _, pair := range [][2]int{{0, 1}, {1, 2}, {0, 2}} {
+			r := pearsonCorr(res[pair[0]], res[pair[1]])
+			if r > 0.45 {
+				t.Fatalf("ShowPrismBackdrop channels (%d,%d) high-freq dither stayed phase-locked: r=%.3f (want <= 0.45)", pair[0], pair[1], r)
+			}
+		}
+	})
+
+	// 3. Neutral gray Backdrop: every pixel keeps exact monochrome R == G == B
+	// across the entire blurred ramp without rainbow grain.
+	t.Run("neutral-gray-preserves-monochrome", func(t *testing.T) {
+		b := Backdrop{
+			Ground:   s.RGB(18, 18, 18),
+			Light:    s.RGB(110, 110, 110),
+			Deep:     s.RGB(24, 24, 24),
+			Strength: 0.55,
+			Height:   240,
+		}
+		tt := ui.NewTester(func() {
+			ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(b.Ground)).Children(func() { b.Show() })
+		}, 640, 240)
+		t.Cleanup(tt.Close)
+		tt.SetScale(1)
+		tt.Frame()
+		img := testkit.RenderImage(t, tt)
+
+		var minV, maxV uint8 = 255, 0
+		for y := range 240 {
+			for x := range 640 {
+				p := img.RGBAAt(x, y)
+				if p.R != p.G || p.G != p.B {
+					t.Fatalf("neutral gray Backdrop pixel (%d,%d) = %v broke R == G == B", x, y, p)
+				}
+				if p.R < minV {
+					minV = p.R
+				}
+				if p.R > maxV {
+					maxV = p.R
+				}
+			}
+		}
+		if maxV-minV < 15 {
+			t.Fatalf("neutral gray Backdrop ramp too narrow: [%d..%d]", minV, maxV)
+		}
+		testkit.AssertNoSpatialBanding(t, img, "backdrop-neutral-gray")
+	})
+
+	// 4. Exact 8-bit colored solid passed through finishBackdrop stays strictly
+	// noise-free on hardware GPU thanks to the exact-integer taper mask.
+	t.Run("exact-colored-solid-noise-free", func(t *testing.T) {
+		solid := s.RGB(20, 22, 34)
+		b := Backdrop{
+			Ground:   solid,
+			Light:    solid,
+			Deep:     solid,
+			Strength: 0.55,
+			Height:   80,
+		}
+		tt := ui.NewTester(func() {
+			ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(solid)).Children(func() { b.Show() })
+		}, 120, 80)
+		t.Cleanup(tt.Close)
+		tt.SetScale(1)
+		tt.Frame()
+
+		gpuImg := testkit.RenderImage(t, tt)
+		for y := range 80 {
+			for x := range 120 {
+				p := gpuImg.RGBAAt(x, y)
+				if p.R != solid.R || p.G != solid.G || p.B != solid.B {
+					t.Fatalf("exact colored solid GPU pixel (%d,%d) = %v, want %v", x, y, p, solid)
+				}
+			}
+		}
+	})
+}
