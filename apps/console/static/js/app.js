@@ -6,7 +6,7 @@ import { html, useState, useEffect, useLayoutEffect, useRef, useCallback, useMem
 import { buildHash, newDownloadHash, newDownloadUrls, newSearchHash, settingsSection, settingsField, settingsHash, queueHash } from './lib/route.js';
 import { sectionById } from './lib/settings-sections.js';
 import { pastedLinks, standaloneISRC } from './lib/links.js';
-import { readThemePref, writeThemePref } from './lib/prefs.js';
+import { readThemePref, writeThemePref, readLibraryVisiblePref, writeLibraryVisiblePref } from './lib/prefs.js';
 import { count, pageSummary } from './lib/format.js';
 import { followRoute, settle, pageReady, PAGE_HOLD_MS } from './lib/page-swap.js';
 
@@ -199,14 +199,23 @@ export function App() {
   // Simulate mode comes from /system; a backend without it still reports it in /config.
   const { system } = useStatus(['system']);
   // The Library is the Apple Music library amdl copies: no account with that copy on, no Library.
+  // Hydrate frame-0 nav visibility from the last confirmed per-origin value,
+  // while keeping route redirects strictly gated on confirmed accountsKnown.
+  const [cachedLibraryOn, setCachedLibraryOn] = useState(() => readLibraryVisiblePref(storage()));
   const { accounts } = useStatus(['accounts']);
   const accountsKnown = Boolean(accounts && accounts.data);
-  const libraryOn = accountsKnown && appleLibraryOn(accounts.data);
+  const confirmedLibraryOn = accountsKnown && appleLibraryOn(accounts.data);
+  const libraryOn = accountsKnown ? confirmedLibraryOn : cachedLibraryOn;
   const libraryOnRef = useRef(libraryOn);
   libraryOnRef.current = libraryOn;
   useEffect(() => {
-    if (route.page === 'library' && accountsKnown && !libraryOn) navigate(buildHash('overview'), { replace: true });
-  }, [route.page, accountsKnown, libraryOn, navigate]);
+    if (!accountsKnown) return;
+    setCachedLibraryOn(confirmedLibraryOn);
+    writeLibraryVisiblePref(storage(), confirmedLibraryOn);
+  }, [accountsKnown, confirmedLibraryOn]);
+  useEffect(() => {
+    if (route.page === 'library' && accountsKnown && !confirmedLibraryOn) navigate(buildHash('overview'), { replace: true });
+  }, [route.page, accountsKnown, confirmedLibraryOn, navigate]);
   const sys = system && system.data;
   const noSystem = Boolean(system && system.error && system.error.status === 404 && !sys);
   const { config } = useStatus(noSystem ? ['config'] : []);
@@ -430,7 +439,7 @@ export function App() {
     </div>
     ${route.jobId ? html`<${JobDrawer} jobId=${route.jobId} onClose=${closeDrawer} />` : null}
     ${route.record ? html`<${RecordDrawer} record=${route.record} onClose=${closeDrawer} />` : null}
-    ${overlay === 'palette' ? html`<${CommandPalette} onClose=${() => setOverlay(null)} navigate=${navigate} setTheme=${setTheme} />` : null}
+    ${overlay === 'palette' ? html`<${CommandPalette} onClose=${() => setOverlay(null)} navigate=${navigate} setTheme=${setTheme} libraryOn=${libraryOn} />` : null}
     ${overlay === 'shortcuts' ? html`<${ShortcutSheet} onClose=${() => setOverlay(null)} />` : null}
     <${WasmConsoleCompatDialog} wasm=${wasm} />
     <${ToastStack} toasts=${toasts} toastsRef=${toastsRef} dismissToast=${dismissToast} />

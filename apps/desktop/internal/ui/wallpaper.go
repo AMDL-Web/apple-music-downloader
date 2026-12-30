@@ -132,6 +132,51 @@ func (a *App) setWallpaperPresented(next presentedWallpaper) {
 	bumpSignal(a.sig.revWallpaperPresented)
 }
 
+// InitWallpaperCache configures the app's wallpaper cache (typically with disk
+// persistence on native hosts) and backend scope isolation key.
+func (a *App) InitWallpaperCache(cache *wallpaperCache, scope string) {
+	if cache != nil {
+		a.wallpapers = cache
+	}
+	a.wallpaperScope = scope
+}
+
+// SetWallpaperScope updates the backend isolation key used for memory-cached
+// custom theme assets.
+func (a *App) SetWallpaperScope(scope string) {
+	if a.wallpaperScope == scope {
+		return
+	}
+	a.wallpaperScope = scope
+	if a.sig.ready {
+		bumpSignal(a.sig.revWallpaper)
+	}
+}
+
+// PrewarmActiveWallpaper synchronously decodes the active theme's custom image
+// wallpaper (and active blur pair) from local disk cache for the given
+// appearance side before the window renders frame 0.
+func (a *App) PrewarmActiveWallpaper(dark bool) bool {
+	if a.wallpapers == nil {
+		return false
+	}
+	th := a.activeThemeDefFor(dark)
+	if !ThemeHasWallpaperFor(th, dark) {
+		return false
+	}
+	bg := th.BackgroundFor(dark)
+	if bg == nil || bg.Mode != "image" {
+		return false
+	}
+	u := a.wallpaperURLForSide(th, dark)
+	if u == "" || !wallpaperui.IsValidWallpaperURL(u) {
+		return false
+	}
+	cacheKey := wallpaperui.StableImageKey(a.wallpaperScope, u)
+	blur := ThemeBackgroundBlurFor(th, dark)
+	return a.wallpapers.PrewarmDisk(cacheKey, u, blur)
+}
+
 // wallpaperURLFor resolves the image URL for th's custom image wallpaper on the
 // requested appearance side.
 func (a *App) wallpaperURLForSide(th *themes.Theme, dark bool) string {
@@ -173,7 +218,7 @@ func (a *App) wallpaperActiveRawEntryAndDim(th *themes.Theme, dark bool, tok *To
 		case "image":
 			u := a.wallpaperURLForSide(th, dark)
 			if u != "" {
-				ent, _ = a.wallpapers.GetCached(u)
+				ent, _ = a.wallpapers.GetCached(wallpaperui.StableImageKey(a.wallpaperScope, u))
 			}
 		case "album":
 			u := a.currentWallpaperCoverTpl()

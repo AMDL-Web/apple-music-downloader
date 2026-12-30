@@ -58,6 +58,7 @@ func (a *App) startLocal(gen int, old *ownBackend) {
 			a.starting = false
 			if err != nil {
 				a.startErr = err.Error()
+				a.clearPendingDormant()
 				a.log.Error("browser worker backend did not start", "error", err)
 				return
 			}
@@ -67,8 +68,16 @@ func (a *App) startLocal(gen int, old *ownBackend) {
 				a.startErr = cerr.Error()
 				return
 			}
-			a.store.Connect(c)
+			if a.pendingInitialAttach {
+				a.pendingInitialAttach = false
+				a.store.AttachInitial(c)
+			} else {
+				a.store.Rebind(c)
+			}
 			a.store.AutoRestart = true
+			if a.player.library != nil {
+				a.rebindDisconnectPlayer()
+			}
 			a.attachRemotePlayer(c, true)
 		})
 		if !posted && own != nil {

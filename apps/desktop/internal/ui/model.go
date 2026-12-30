@@ -19,6 +19,7 @@ import (
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/shareext"
 	"amdl/apps/desktop/internal/shell"
+	"amdl/apps/desktop/internal/shellcache"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/ui/ruleshooks"
 	"amdl/apps/desktop/internal/ui/uikit"
@@ -166,6 +167,16 @@ type App struct {
 	Setup *setup.Setup
 	// Updater checks for and installs desktop app updates.
 	Updater *updater.Updater
+	// UpdaterHint is an optional read-only startup reminder loaded from
+	// shell_state.json for the running build/channel; it is never injected into
+	// Updater.Available and never restores PhaseReadyToRestart.
+	UpdaterHint *shellcache.UpdaterHint
+	// connGraceUntil delays the transient yellow Starting/Connecting warning on
+	// the sidebar connection card during cold launch or same-target reconnect.
+	connGraceUntil time.Time
+	connGraceDur   time.Duration
+	connGraceSeq   uint64
+	lastResetGen   uint64
 	// Player is shared by desktop and Wasm hosts that provide playback.
 	Player *Playback
 	// AppVersion holds the running desktop build's version string (preferring
@@ -499,6 +510,7 @@ type App struct {
 	panelH float32
 	// wallpapers caches decoded custom background image bitmaps.
 	wallpapers         *wallpaperCache
+	wallpaperScope     string
 	wallpaperPresented presentedWallpaper
 	wallpaperErrURL    string
 	wallpaperErrMsg    string

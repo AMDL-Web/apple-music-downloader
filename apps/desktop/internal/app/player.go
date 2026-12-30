@@ -35,7 +35,24 @@ type playerHost struct {
 	off              func()
 	volume           float64
 	hasInitialVolume bool
-	state            playerStateStore
+	pendingDormant   struct {
+		active  bool
+		occ     int
+		trackID string
+		entry   string
+		pos     time.Duration
+		gen     uint64
+	}
+	state playerStateStore
+}
+
+func (a *App) clearPendingDormant() {
+	wasActive := a.player.pendingDormant.active
+	a.player.pendingDormant.active = false
+	a.player.pendingDormant.gen++
+	if wasActive && a.view != nil && a.view.Player != nil && a.player.session == nil && !a.hasActiveVideoSession() {
+		a.view.Player.PlayingSignal.Set(false)
+	}
 }
 
 type session struct {
@@ -115,6 +132,9 @@ func (a *App) initPlayer() {
 	p.OnExpand = a.loadDormantLyrics
 	a.view.Player = p
 	a.loadInitialPlayerState()
+	// Restore the persisted dormant queue before the window renders frame 0 so
+	// the sidebar and mobile mini-players never pop in after backend connect.
+	a.restorePlayerIfReady()
 }
 
 func (a *App) attachRemotePlayer(c *client.Client, showSourceChoice bool) {
@@ -137,11 +157,85 @@ func (a *App) bindPlayer(lib *listening.Library, detach func(), showSourceChoice
 	p.RemoteSource.Set(showSourceChoice)
 	p.Available.Set(true)
 	a.restorePlayerIfReady()
+	if a.player.pendingDormant.active {
+		req := a.player.pendingDormant
+		a.player.pendingDormant.active = false
+		a.player.pendingDormant.gen++
+		if req.occ >= 0 && req.occ < len(p.Original) &&
+			p.Original[req.occ].ID == req.trackID &&
+			p.Original[req.occ].Entry == req.entry {
+			if displayIdx, ok := p.DormantDisplayIndex(req.occ); ok {
+				a.materializeDormant(displayIdx, req.pos)
+				return
+			}
+		}
+		p.PlayingSignal.Set(false)
+		return
+	}
+	if p.Expanded.Peek() && p.Lines.Peek() == nil && p.Current().ID != "" {
+		a.loadDormantLyrics()
+	}
+}
+
+// rebindDisconnectPlayer detaches an active backend player during a same-target
+// reconnect while keeping the restored dormant mini-player mounted on screen
+// (retiring live audio/video streams and normalizing back to paused dormant).
+func (a *App) rebindDisconnectPlayer() <-chan struct{} {
+	a.clearPendingDormant()
+	if a.view == nil || a.view.Player == nil {
+		return nil
+	}
+	p := a.view.Player
+	hasQueue := p.Current().ID != "" || a.hasActivePlayerSession()
+	if hasQueue {
+		a.syncPlayerSnapshot(true)
+	}
+	p.Available.Set(false)
+	p.RemoteSource.Set(false)
+	a.retirePlayback()
+	p.SongMotion, p.SongCredits, p.TrackStreams = nil, nil, nil
+	lib, detach := a.player.library, a.player.detachRemote
+	a.player.library, a.player.detachRemote = nil, nil
+	if hasQueue {
+		s := &a.player.state
+		s.mu.Lock()
+		snap, ok := s.latest, s.hasLatest
+		s.mu.Unlock()
+		if ok && len(snap.Tracks) > 0 {
+			if snap.Volume == nil {
+				vol := a.playerVolume()
+				snap.Volume = &vol
+			}
+			p.Restore(snap)
+			a.syncNotchPlayback()
+		} else {
+			p.Clear()
+			a.syncNotchPlayback()
+		}
+	} else {
+		p.Clear()
+		a.syncNotchPlayback()
+	}
+	_ = lib
+	if detach == nil {
+		return nil
+	}
+	if runtime.GOOS != "js" {
+		detach()
+		return nil
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		detach()
+	}()
+	return done
 }
 
 // Cut off the old UI immediately. The browser needs its JS event loop to
 // settle RPCs and audio promises, so only native callers can wait in place.
 func (a *App) disconnectPlayer() <-chan struct{} {
+	a.clearPendingDormant()
 	if a.view == nil || a.view.Player == nil {
 		return nil
 	}
@@ -227,9 +321,13 @@ func (a *App) retirePlayback() {
 
 func (a *App) sendPlayer(action string, value float64) {
 	if action == "stop" {
+		a.clearPendingDormant()
 		a.stopPlayback()
 		a.syncPlayerSnapshot(true)
 		return
+	}
+	if action == "pause" {
+		a.clearPendingDormant()
 	}
 	if a.handleMixedCommand(action, value) {
 		return
@@ -337,10 +435,21 @@ func (a *App) sendDormantPlayer(action string, value float64) {
 		}
 	case "seek":
 		if p.DormantSeek(value) {
+			if a.player.pendingDormant.active {
+				if occ, tr, ok := p.DormantOccurrence(p.State.Peek().Index); ok &&
+					occ == a.player.pendingDormant.occ &&
+					tr.ID == a.player.pendingDormant.trackID &&
+					tr.Entry == a.player.pendingDormant.entry {
+					a.player.pendingDormant.pos = p.State.Peek().Position
+				}
+			}
 			a.syncPlayerSnapshot(true)
 		}
 	case "shuffle":
 		if p.DormantShuffle(value != 0) {
+			if a.player.pendingDormant.active {
+				p.PlayingSignal.Set(true)
+			}
 			a.syncPlayerSnapshot(true)
 		}
 	case "repeat":
@@ -351,7 +460,30 @@ func (a *App) sendDormantPlayer(action string, value float64) {
 }
 
 func (a *App) materializeDormant(displayIndex int, pos time.Duration) {
-	if a.view == nil || a.view.Player == nil || a.player.library == nil || !a.view.Player.Enabled() || a.quitting {
+	if a.view == nil || a.view.Player == nil || a.quitting {
+		return
+	}
+	if a.player.library == nil || !a.view.Player.Enabled() {
+		// User clicked play/skip on the frame-0 dormant mini-player before the
+		// backend finished binding: unlock browser AudioContext inside this
+		// gesture call stack and bind the deferred intent to the canonical
+		// queue occurrence so wait-time shuffle/seek stay coherent.
+		if err := unlockPlayer(); err != nil {
+			a.clearPendingDormant()
+			a.failPlayback(err)
+			return
+		}
+		occ, tr, ok := a.view.Player.DormantOccurrence(displayIndex)
+		if !ok {
+			return
+		}
+		a.player.pendingDormant.active = true
+		a.player.pendingDormant.occ = occ
+		a.player.pendingDormant.trackID = tr.ID
+		a.player.pendingDormant.entry = tr.Entry
+		a.player.pendingDormant.pos = max(0, pos)
+		a.player.pendingDormant.gen++
+		a.view.Player.PlayingSignal.Set(true)
 		return
 	}
 	q, start, ok := a.view.Player.DormantStart(displayIndex, pos)
@@ -448,6 +580,7 @@ func (a *App) switchPlayerStream(target playerstate.StreamSwitch) {
 }
 
 func (a *App) play(queue []listening.Track, start listening.Start) {
+	a.clearPendingDormant()
 	index := start.Index
 	p, lib := a.view.Player, a.player.library
 	if index < 0 || index >= len(queue) || lib == nil || a.quitting {

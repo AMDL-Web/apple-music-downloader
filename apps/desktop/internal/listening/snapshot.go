@@ -20,6 +20,7 @@ const SnapshotVersion = 1
 // file paths—only catalog/queue metadata, playback position, and user controls.
 type Snapshot struct {
 	Version         int                      `json:"version"`
+	Scope           string                   `json:"scope,omitempty"`
 	Volume          *float64                 `json:"volume,omitempty"`
 	BeforeMute      float64                  `json:"before_mute,omitempty"`
 	Pane            string                   `json:"pane,omitempty"`

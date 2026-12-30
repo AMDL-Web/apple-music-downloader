@@ -16,21 +16,23 @@ import (
 // choose.
 func (s *Store) SearchRegions() []string {
 	var out []string
-	for _, a := range s.Server.Accounts {
-		r := strings.ToLower(strings.TrimSpace(a.Region))
-		if a.State == client.AccountMissing || !a.Enabled || r == "" || slices.Contains(out, r) {
-			continue
-		}
-		if a.Default {
-			out = slices.Insert(out, 0, r)
-		} else {
-			out = append(out, r)
-		}
+	if s.accountsConfirmed || s.Server.Accounts != nil {
+		out = deriveLocalRegions(s.Server.Accounts)
+	} else if s.shellHydrated.HasAccounts && len(s.shellHydrated.LocalRegions) > 0 {
+		out = slices.Clone(s.shellHydrated.LocalRegions)
 	}
 	hasLocal := len(out) > 0
-	if w := s.Server.Wrapper; w != nil && len(w.Regions) > 0 {
+	var wrapperRegions []string
+	if s.wrapperConfirmed || s.Server.Wrapper != nil {
+		if w := s.Server.Wrapper; w != nil {
+			wrapperRegions = w.Regions
+		}
+	} else if s.shellHydrated.HasWrapper {
+		wrapperRegions = s.shellHydrated.WrapperRegions
+	}
+	if len(wrapperRegions) > 0 {
 		var extra []string
-		for _, raw := range w.Regions {
+		for _, raw := range wrapperRegions {
 			r := strings.ToLower(strings.TrimSpace(raw))
 			if r == "" || slices.Contains(out, r) || slices.Contains(extra, r) {
 				continue
@@ -40,8 +42,15 @@ func (s *Store) SearchRegions() []string {
 		slices.Sort(extra)
 		out = append(out, extra...)
 	}
-	if !hasLocal && len(out) > 1 && s.Server.System != nil {
-		def := strings.ToLower(strings.TrimSpace(s.Server.System.DefaultStorefront))
+	if !hasLocal && len(out) > 1 {
+		def := ""
+		if s.systemConfirmed || s.Server.System != nil {
+			if s.Server.System != nil {
+				def = strings.ToLower(strings.TrimSpace(s.Server.System.DefaultStorefront))
+			}
+		} else if s.shellHydrated.HasSystem {
+			def = s.shellHydrated.DefaultStorefront
+		}
 		if idx := slices.Index(out, def); idx > 0 {
 			out = slices.Delete(out, idx, idx+1)
 			out = slices.Insert(out, 0, def)
@@ -147,6 +156,7 @@ func (s *Store) SetSearchRegion(region string) {
 	}
 	moved := region != s.SearchRegion()
 	q.Region = region
+	s.confirmSearchRegion(region)
 	s.markDirty(DirtySearch)
 	if !moved {
 		return
@@ -157,7 +167,6 @@ func (s *Store) SetSearchRegion(region string) {
 	q.stopReads()
 	s.OpenArtist("")
 	if q.want != "" && !s.showCachedSearch(q.want) {
-		q.Result = nil
 		s.startSearch(q.want)
 	}
 }

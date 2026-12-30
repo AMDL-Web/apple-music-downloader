@@ -100,6 +100,7 @@ func (s *Store) LoadThemes() {
 			}
 			s.Themes.Custom = clean
 			s.Themes.Rev++
+			s.confirmThemes(s.Themes.Active, s.Themes.Custom)
 			s.markDirty(DirtyThemes)
 			if s.Themes.dirty {
 				s.LoadThemes()
@@ -141,6 +142,7 @@ func (s *Store) SetActiveTheme(sel themes.Selection) {
 			s.Themes.Err = ""
 			s.Themes.Rev++
 			s.Themes.writeGen++
+			s.confirmThemes(s.Themes.Active, s.Themes.Custom)
 			s.markDirty(DirtyThemes)
 		})
 	}()
@@ -183,6 +185,7 @@ func (s *Store) SaveCustomTheme(t themes.Theme, activate bool, done func(themes.
 				s.Themes.Active = sel
 				s.Themes.Rev++
 				s.Themes.writeGen++
+				s.confirmThemes(s.Themes.Active, s.Themes.Custom)
 				s.markDirty(DirtyThemes)
 				if done != nil {
 					done(sanitizeRemoteTheme(saved), nil)
@@ -205,6 +208,7 @@ func (s *Store) SaveCustomTheme(t themes.Theme, activate bool, done func(themes.
 			s.upsertCustomThemeLocal(cleanSaved)
 			s.Themes.Rev++
 			s.Themes.writeGen++
+			s.confirmThemes(s.Themes.Active, s.Themes.Custom)
 			s.markDirty(DirtyThemes)
 			if done != nil {
 				done(cleanSaved, nil)
@@ -245,6 +249,7 @@ func (s *Store) DeleteCustomTheme(id string, done func(error)) {
 			s.removeCustomThemeLocal(id)
 			s.Themes.Rev++
 			s.Themes.writeGen++
+			s.confirmThemes(s.Themes.Active, s.Themes.Custom)
 			s.markDirty(DirtyThemes)
 			if done != nil {
 				done(nil)
@@ -290,11 +295,21 @@ func (s *Store) UploadThemeAsset(contentType string, data []byte, done func(them
 }
 
 // ThemeAssetURL resolves a theme background asset id or path against the backend origin.
+// When no backend client is attached yet (cold launch before connect), a bare
+// valid asset ID still resolves to its canonical "/api/v1/themes/assets/<id>"
+// path so wallpaper validation and disk-cache lookup work on frame 0.
 func (s *Store) ThemeAssetURL(assetIDOrPath string) string {
-	if s == nil || s.client == nil {
-		return strings.TrimSpace(assetIDOrPath)
+	trimmed := strings.TrimSpace(assetIDOrPath)
+	if trimmed == "" {
+		return ""
 	}
-	return s.client.ThemeAssetURL(assetIDOrPath)
+	if s == nil || s.client == nil {
+		if themes.ValidateAssetID(trimmed) == nil {
+			return themes.AssetURL(trimmed)
+		}
+		return trimmed
+	}
+	return s.client.ThemeAssetURL(trimmed)
 }
 
 func (s *Store) upsertCustomThemeLocal(t themes.Theme) {

@@ -5,6 +5,17 @@ export const THEME_KEY = 'amdl.theme';
 export const LEGACY_THEME_KEYS = ['amdl.console.theme', 'amdl:wasm:theme'];
 export const THEMES = ['system', 'light', 'dark'];
 export const DEFAULT_THEME = 'system';
+export const LIBRARY_VISIBLE_KEY = 'amdl.libraryVisible';
+
+/** Reads the last confirmed Apple Music library visibility for this origin. */
+export function readLibraryVisiblePref(storage) {
+  return readPref(storage, LIBRARY_VISIBLE_KEY, (v) => v === '1' || v === 'true');
+}
+
+/** Persists the confirmed Apple Music library visibility for this origin. */
+export function writeLibraryVisiblePref(storage, visible) {
+  return writePref(storage, LIBRARY_VISIBLE_KEY, visible ? '1' : '0');
+}
 
 /** A stored theme value, or the default when it is missing or unknown. */
 export function normalizeTheme(value) {

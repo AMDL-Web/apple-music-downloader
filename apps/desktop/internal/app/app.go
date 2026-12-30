@@ -27,8 +27,10 @@ import (
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/shareext"
 	"amdl/apps/desktop/internal/shell"
+	"amdl/apps/desktop/internal/shellcache"
 	"amdl/apps/desktop/internal/store"
 	appui "amdl/apps/desktop/internal/ui"
+	wallpaperui "amdl/apps/desktop/internal/ui/wallpaper"
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/buildinfo"
@@ -105,17 +107,21 @@ type Options struct {
 
 // App is the running desktop app. Its fields belong to the UI thread.
 type App struct {
-	opts       Options
-	shotW      int
-	shotH      int
-	shotScale  float32
-	shotOnly   shotFilter
-	headless   *headlessLoop
-	preview    *previewQueue
-	clientLogs *logging.System
-	log        *slog.Logger
-	dirs       mode.Dirs
-	settings   mode.Settings
+	opts                 Options
+	shotW                int
+	shotH                int
+	shotScale            float32
+	shotOnly             shotFilter
+	headless             *headlessLoop
+	preview              *previewQueue
+	clientLogs           *logging.System
+	log                  *slog.Logger
+	dirs                 mode.Dirs
+	settings             mode.Settings
+	shellCache           shellcache.State
+	shellCacheSaved      string
+	shellScope           string
+	pendingInitialAttach bool
 
 	win *mygo.Window
 	// panel is the tray icon's open panel, or nil.
@@ -314,6 +320,7 @@ func (a *App) initView() error {
 
 	a.store = store.New(a.postStore, nil)
 	a.store.SetQuietPost(a.postStoreMaybe)
+	a.initShellCache()
 	var art *artwork.Cache
 	switch {
 	case a.demo != nil:
@@ -412,11 +419,18 @@ func (a *App) initView() error {
 	a.updater.ApplyPreferences(updaterPrefs(a.settings))
 	a.view.Updater = a.updater
 	a.view.AppVersion = a.currentReleaseVersion()
+	a.hydrateInitialUpdaterHint()
 	if !a.opts.BrowserConsole && a.demo == nil && runtime.GOOS != "js" {
 		a.cliStatus = cliinstall.Check()
 	}
+	if runtime.GOOS != "js" && a.canPersistShell() && dirs.Cache != "" {
+		a.view.InitWallpaperCache(wallpaperui.NewCache().WithDisk(filepath.Join(dirs.Cache, "wallpaper")), a.shellScope)
+	} else {
+		a.view.InitWallpaperCache(wallpaperui.NewCache(), a.shellScope)
+	}
 	a.view.Opaque = a.opaque()
 	a.appearance = appearanceOf(a.view)
+	a.prewarmActiveWallpaper()
 	a.applyInitialScreen()
 	return nil
 }
@@ -986,8 +1000,16 @@ func (a *App) postSetup(fn func()) {
 
 // postUpdater runs an updater callback on the UI thread and wakes only updater views.
 func (a *App) postUpdater(fn func()) {
+	wrap := func() {
+		fn()
+		a.syncUpdaterHint()
+		if a.view != nil {
+			a.view.SyncUpdater()
+		}
+	}
 	if a.preview != nil {
 		_ = a.preview.tryPostWith(fn, func() {
+			a.syncUpdaterHint()
 			if a.view != nil {
 				a.view.SyncUpdater()
 			}
@@ -996,6 +1018,7 @@ func (a *App) postUpdater(fn func()) {
 	}
 	if a.headless != nil {
 		_ = a.headless.tryPostWith(fn, func() {
+			a.syncUpdaterHint()
 			if a.view != nil {
 				a.view.SyncUpdater()
 			}
@@ -1003,20 +1026,10 @@ func (a *App) postUpdater(fn func()) {
 		return
 	}
 	if a.win == nil {
-		mygo.RunOnMain(func() {
-			fn()
-			if a.view != nil {
-				a.view.SyncUpdater()
-			}
-		})
+		mygo.RunOnMain(wrap)
 		return
 	}
-	a.win.Update(func() {
-		fn()
-		if a.view != nil {
-			a.view.SyncUpdater()
-		}
-	})
+	a.win.Update(wrap)
 }
 
 func (a *App) afterStoreDomainChange() {
@@ -1138,14 +1151,45 @@ func (a *App) showWindow() {
 // connect follows the backend the settings name, starting the embedded one
 // in standalone mode.
 func (a *App) connect() {
-	a.disconnectPlayer()
+	initial := a.store.Client() == nil && a.gen == 0
 	a.gen++
 	gen := a.gen
 	a.startErr = ""
 	old := a.backend
 	a.standaloneBackend = standaloneBackend{}
-	a.store.Connect(nil)
+	nextScope := a.currentShellScope()
+	scopeChanged := !initial && nextScope != a.shellScope
+	a.shellScope = nextScope
+	a.pendingInitialAttach = initial || scopeChanged
+	if initial && nextScope != "" {
+		a.ensurePlayerScope(nextScope)
+	}
+	var nextSnap *shellcache.ScopeSnapshot
+	if scopeChanged {
+		if snap, ok := a.shellCache.GetScope(nextScope); ok {
+			nextSnap = &snap
+		}
+	}
+	if !initial {
+		if scopeChanged {
+			a.disconnectPlayer()
+			a.switchPlayerScope(nextScope)
+			a.restorePlayerIfReady()
+			if a.view != nil {
+				a.view.SetWallpaperScope(nextScope)
+			}
+			if a.settings.Mode != mode.Remote {
+				a.store.ConnectWithShell(nil, nextSnap)
+			}
+		} else {
+			a.rebindDisconnectPlayer()
+			a.store.DetachForRebind()
+		}
+	}
 	a.store.AutoRestart = false
+	if a.view != nil && a.canPersistShell() && a.settings.Mode != "" {
+		a.view.BeginConnGrace(startupConnGrace)
+	}
 	switch a.settings.Mode {
 	case mode.Remote:
 		if old != nil {
@@ -1153,10 +1197,22 @@ func (a *App) connect() {
 		}
 		c, err := a.newClient(a.settings.RemoteURL)
 		if err != nil {
+			if scopeChanged {
+				a.store.ConnectWithShell(nil, nextSnap)
+			}
 			a.startErr = err.Error()
+			a.clearPendingDormant()
 			return
 		}
-		a.store.Connect(c)
+		a.pendingInitialAttach = false
+		switch {
+		case initial:
+			a.store.AttachInitial(c)
+		case scopeChanged:
+			a.store.ConnectWithShell(c, nextSnap)
+		default:
+			a.store.Rebind(c)
+		}
 		a.attachRemotePlayer(c, true)
 		a.onFontPackConnected()
 	case mode.Standalone:

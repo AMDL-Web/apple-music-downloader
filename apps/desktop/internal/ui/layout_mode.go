@@ -400,11 +400,17 @@ func (a *App) mobileTabBar() {
 						_ = a.sig.revServer.Get()
 						_ = a.sig.revUpdater.Get()
 						_ = a.sig.appRuntime.Get()
-						if st := a.serverState(); st.Tone != toneOK {
+						if st := a.serverState(); st.Tone == toneWait || st.Tone == toneBad {
 							return st.Fg, true
 						}
 						if u := a.Updater; u != nil && u.HasPrompt() {
 							if u.IsBreakingUpdate() {
+								return adaptiveInk.Bad, true
+							}
+							return adaptiveInk.Accent, true
+						}
+						if h := a.activeUpdaterHint(); h != nil {
+							if h.Breaking {
 								return adaptiveInk.Bad, true
 							}
 							return adaptiveInk.Accent, true

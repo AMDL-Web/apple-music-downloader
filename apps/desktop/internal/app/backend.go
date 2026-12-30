@@ -153,6 +153,7 @@ func (a *App) startLocal(gen int, old *ownBackend) {
 			a.starting = false
 			if err != nil {
 				a.startErr = err.Error()
+				a.clearPendingDormant()
 				a.log.Error("this computer's backend did not start", "error", err)
 				if a.store != nil {
 					a.store.FailPendingDirectSubmits(err)
@@ -188,10 +189,20 @@ func (a *App) useLocal(gen int, b local.Backend, own *ownBackend, shared local.R
 		}
 		return
 	}
-	a.store.Connect(c)
+	if a.pendingInitialAttach {
+		a.pendingInitialAttach = false
+		a.store.AttachInitial(c)
+	} else {
+		a.store.Rebind(c)
+	}
 	// A key saved for a restart applies at once on the backend this app runs.
 	a.store.AutoRestart = own != nil
 	if a.view != nil && a.view.Player != nil {
+		if a.player.library != nil {
+			// Same-target local backend takeover (e.g. watchShared replacing a
+			// restarted shared service): preserve the dormant mini-player UI.
+			a.rebindDisconnectPlayer()
+		}
 		if own != nil {
 			// A shared service can disappear while this app is running.
 			// Switch back to the Library passed to the new backend's AttachLocal.

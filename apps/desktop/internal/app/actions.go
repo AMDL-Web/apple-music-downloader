@@ -85,6 +85,10 @@ func (a *App) ApplySettings(s mode.Settings) {
 		s.UpdateChannel != prev.UpdateChannel ||
 		s.SkippedVersion != prev.SkippedVersion) {
 		a.updater.ApplyPreferences(updaterPrefs(s))
+		a.syncUpdaterHint()
+		if a.view != nil {
+			a.view.SyncUpdater()
+		}
 	}
 	if a.notch != nil && (s.NotchPlayer != prev.NotchPlayer || s.NotchActivity != prev.NotchActivity || s.NotchVirtual != prev.NotchVirtual) {
 		a.notch.applySettings(s)

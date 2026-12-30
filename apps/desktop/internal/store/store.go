@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"amdl/apps/desktop/internal/shellcache"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/browserturn"
 	"amdl/internal/client"
@@ -231,15 +232,28 @@ type Store struct {
 	accountsVersion uint64
 	// accountsRead is when the accounts were last read, by WatchAccounts or
 	// the server's state; accountsReading is set while a read is out.
-	accountsRead    time.Time
-	accountsReading bool
-	accountsDirty   bool
-	accountsInvSeq  uint64
-	everLive        bool
-	feedLive        bool
+	accountsRead             time.Time
+	accountsReading          bool
+	accountsDirty            bool
+	accountsInvSeq           uint64
+	accountsConfirmed        bool
+	accountsPendingReconfirm bool
+	accountsFailCount        int
+	accountsRetryAt          time.Time
+	wrapperConfirmed         bool
+	wrapperPendingReconfirm  bool
+	systemConfirmed          bool
+	systemPendingReconfirm   bool
+	themesConfirmed          bool
+	shellHydrated            shellcache.ScopeSnapshot
+	shellSnapshotSink        func(shellcache.ScopeSnapshot)
+	everLive                 bool
+	feedLive                 bool
 
 	nextSeq             int
 	connGen             uint64
+	resetGen            uint64
+	rebindDetailFollow  bool
 	dbEpoch             uint64
 	dbEpochAtomic       atomic.Uint64
 	artistMultiInclude  artistMultiIncludeCap
@@ -430,6 +444,12 @@ func (s *Store) reset() {
 	s.Cloud = nil
 	s.CloudActivity.reset()
 	s.accountsRead, s.accountsReading, s.accountsDirty, s.accountsInvSeq, s.everLive, s.feedLive = time.Time{}, false, false, 0, false, false
+	s.accountsConfirmed, s.accountsPendingReconfirm = false, false
+	s.accountsFailCount, s.accountsRetryAt = 0, time.Time{}
+	s.wrapperConfirmed, s.wrapperPendingReconfirm = false, false
+	s.systemConfirmed, s.systemPendingReconfirm = false, false
+	s.themesConfirmed = false
+	s.shellHydrated = shellcache.ScopeSnapshot{}
 	s.Records.reset()
 	s.Queue.reset()
 	s.Library.reset()
@@ -438,6 +458,8 @@ func (s *Store) reset() {
 	s.pendingDirectSubmits = nil
 	s.submittedBeforeSnap = nil
 	s.connGen++
+	s.resetGen++
+	s.rebindDetailFollow = false
 	s.advanceDBEpoch()
 	s.artistMultiInclude = artistMultiIncludeUnknown
 	s.snapshotSeq = 0
@@ -509,8 +531,12 @@ func (s *Store) SetNotifier(n Notifier) { s.notifier = n }
 func (s *Store) Client() *client.Client { return s.client }
 
 // ConnGen returns a monotonic counter incremented each time the store resets
-// its backend connection via Connect or Close.
+// or rebinds its backend connection via Connect, Rebind, DetachForRebind, or Close.
 func (s *Store) ConnGen() uint64 { return s.connGen }
+
+// ResetGen returns a monotonic counter incremented only on full state resets
+// (Connect / Close), staying unchanged across same-target Rebind.
+func (s *Store) ResetGen() uint64 { return s.resetGen }
 
 // DBEpoch returns a monotonic counter incremented on reset, Connect, and
 // confirmed backend database replacement (CursorReset).
@@ -525,19 +551,74 @@ func (s *Store) advanceDBEpoch() {
 // Connect starts following c, dropping everything known about the previous
 // backend. A nil c only disconnects.
 func (s *Store) Connect(c *client.Client) {
+	s.connectWithShell(c, nil, true)
+}
+
+// ConnectWithShell switches to a different backend target, atomically resetting
+// previous backend state and hydrating the new target's startup shell snapshot
+// before beginning feed/theme reads so the UI never flashes zero defaults.
+// Any buffered direct submissions from the outgoing target are cancelled and
+// never forwarded to the new target.
+func (s *Store) ConnectWithShell(c *client.Client, snap *shellcache.ScopeSnapshot) {
+	s.connectWithShell(c, snap, false)
+}
+
+// AttachInitial binds the first backend client on a cold-launched store without
+// wiping an already-hydrated startup shell projection (themes, sidebar library
+// visibility, search region, pending links/text).
+func (s *Store) AttachInitial(c *client.Client) {
+	if c == nil {
+		return
+	}
+	if s.client != nil || s.everLive {
+		s.Connect(c)
+		return
+	}
+	s.client = c
+	s.lastClientBase = c.Base()
+	if runtime.GOOS == "js" && c.StreamYield == nil {
+		c.StreamYield = browserturn.Yield
+	}
+	s.submittedBeforeSnap = make(map[string]struct{})
+	s.ctx, s.cancel = context.WithCancel(context.Background())
+	s.startFeed(c, s.ctx, 0)
+	s.LoadThemes()
+	pendingDirect := s.pendingDirectSubmits
+	s.pendingDirectSubmits = nil
+	for _, req := range pendingDirect {
+		s.submitDirect(req.urls, req.then)
+	}
+	s.resumePendingReads()
+	s.markDirty(DirtyConn)
+}
+
+func (s *Store) connectWithShell(c *client.Client, snap *shellcache.ScopeSnapshot, preserveBootBuffer bool) {
 	var pendingText string
 	var pendingDirect []directSubmitRequest
 	if s.client == nil {
-		pendingText = s.Omni.Text
-		pendingDirect = s.pendingDirectSubmits
+		if preserveBootBuffer {
+			pendingText = s.Omni.Text
+			pendingDirect = s.pendingDirectSubmits
+		} else if len(s.pendingDirectSubmits) > 0 {
+			dropped := s.pendingDirectSubmits
+			s.pendingDirectSubmits = nil
+			for _, req := range dropped {
+				if req.then != nil {
+					req.then(domain.BatchSubmitResponse{}, context.Canceled)
+				}
+			}
+		}
 	} else {
 		s.lastClientBase = s.client.Base()
 	}
-	switchedBackend := c != nil && s.lastClientBase != "" && c.Base() != s.lastClientBase
+	switchedBackend := !preserveBootBuffer || (c != nil && s.lastClientBase != "" && c.Base() != s.lastClientBase)
 	if s.cancel != nil {
 		s.cancel()
 	}
 	s.reset()
+	if snap != nil {
+		s.HydrateShell(*snap)
+	}
 	if switchedBackend {
 		s.Recognize.History = nil
 	}
@@ -556,9 +637,7 @@ func (s *Store) Connect(c *client.Client) {
 	}
 	s.submittedBeforeSnap = make(map[string]struct{})
 	s.ctx, s.cancel = context.WithCancel(context.Background())
-	ctx := s.ctx
-	batcher := s.newSharedSSEBatcher(ctx)
-	s.sseBatch = batcher
+	s.startFeed(c, s.ctx, 0)
 	s.LoadThemes()
 	if pendingText != "" {
 		s.SetOmniText(pendingText)
@@ -566,10 +645,17 @@ func (s *Store) Connect(c *client.Client) {
 	for _, req := range pendingDirect {
 		s.submitDirect(req.urls, req.then)
 	}
+	s.ReconcileShellDomains()
+}
+
+func (s *Store) startFeed(c *client.Client, ctx context.Context, initialCursor int64) {
+	batcher := s.newSharedSSEBatcher(ctx)
+	s.sseBatch = batcher
 	go func() {
 		defer batcher.stop()
 		var pendingCursorReset bool
 		c.FollowFeed(ctx, client.FeedHandlers{
+			InitialCursor: initialCursor,
 			CursorReset: func() {
 				pendingCursorReset = true
 			},
@@ -798,6 +884,7 @@ func (s *Store) reconcileLive(forceInvalidate bool) {
 		s.WatchServer()
 	}
 	s.requeuePendingLinks()
+	s.ReconcileShellDomains()
 }
 
 // Job returns the job with id, or nil.

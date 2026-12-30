@@ -135,6 +135,7 @@ func (s *Store) loginStep(path string, body any) {
 				if hasRefreshedAccounts && s.accountsCurrent(version) {
 					s.Server.Accounts = refreshedAccounts
 					s.accountsRead = s.now()
+					s.confirmAccounts(refreshedAccounts)
 					s.accountListChanged()
 				}
 				if loggedInID != "" {
@@ -199,6 +200,7 @@ func (s *Store) Logout(user string) {
 			if hasRefreshedAccounts && s.accountsCurrent(version) {
 				s.Server.Accounts = refreshedAccounts
 				s.accountsRead = s.now()
+				s.confirmAccounts(refreshedAccounts)
 				s.accountListChanged()
 			}
 			delete(s.AccountSubs, id)
@@ -360,6 +362,9 @@ func (s *Store) updateAccount(id string, p client.AccountPatch, revert func()) {
 				s.setNotice(locales.StoreAccountDidNotChange(Reason(err)), true)
 			} else if a := s.account(id); a != nil {
 				*a = got
+				if s.accountOps == 0 && s.Server.Accounts != nil {
+					s.confirmAccounts(s.Server.Accounts)
+				}
 			}
 			s.accountListChanged()
 			s.refreshServer()
@@ -388,6 +393,9 @@ func (s *Store) DeleteAccount(id, label string) {
 			s.closeDevicesFor(id)
 			s.Server.Accounts = slices.DeleteFunc(s.Server.Accounts, func(a client.Account) bool { return a.ID == id })
 			delete(s.AccountSubs, id)
+			if s.accountOps == 0 {
+				s.confirmAccounts(s.Server.Accounts)
+			}
 			s.accountListChanged()
 			s.setNotice(locales.StoreRemovedItem(label), false)
 			s.refreshAccounts()

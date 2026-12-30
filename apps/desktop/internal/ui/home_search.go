@@ -544,7 +544,13 @@ func (a *App) resultsBody(width func() float32) {
 						if a.PageMotion {
 							curAttrs = append(curAttrs, a.stageSwitchMotion(uikit.StageEnterForDir(a.searchSlide.slideDir, false), false))
 						}
-						cur := ui.Column().Key(searchCurKey(gen)).Style(curAttrs...)
+						cur := ui.Column().Key(searchCurKey(gen)).
+							Disabled(func() bool {
+								_ = a.sig.revSearch.Get()
+								return a.searchHitsStale()
+							}).
+							DimDisabled(false).
+							Style(curAttrs...)
 						cur.Children(func() {
 							a.searchGroups(width, exiting)
 						})
@@ -2128,9 +2134,9 @@ func (a *App) enterArtistBack() {
 func (a *App) searchHitsStale() bool {
 	q := &a.Store.Search
 	if q.Artist.ID != "" {
-		return q.Artist.Status == store.SearchLoading
+		return q.Artist.Status == store.SearchLoading || q.Artist.Switching
 	}
-	if q.Stale || q.Status == store.SearchLoading {
+	if q.Stale || q.Status == store.SearchLoading || (q.PendingConnect() && q.Status != store.SearchReady) {
 		return true
 	}
 	term, long := a.searchText()

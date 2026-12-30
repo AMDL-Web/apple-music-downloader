@@ -48,6 +48,8 @@ func (h wallpaperHost) Presented() *presentedWallpaper { return &h.App.wallpaper
 
 func (h wallpaperHost) RawTokens(c *ui.Context) *Tokens { return h.App.rawTokens(c) }
 
+func (h wallpaperHost) RevConn() *ui.Signal[uint64] { return h.App.sig.revConn }
+
 func (h wallpaperHost) RevThemeDraft() *ui.Signal[uint64] { return h.App.sig.revThemeDraft }
 
 func (h wallpaperHost) RevThemes() *ui.Signal[uint64] { return h.App.sig.revThemes }
@@ -78,6 +80,8 @@ func (h wallpaperHost) WallpaperCache() *wallpaperCache {
 }
 
 func (h wallpaperHost) WallpaperErrURL() string { return h.App.wallpaperErrURL }
+
+func (h wallpaperHost) WallpaperScope() string { return h.App.wallpaperScope }
 
 func (h wallpaperHost) WallpaperURLForSide(th *themes.Theme, dark bool) string {
 	return h.App.wallpaperURLForSide(th, dark)

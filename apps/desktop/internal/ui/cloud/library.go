@@ -322,12 +322,15 @@ func CloudAccountLabel(acc client.Account) string {
 }
 
 func (a View) CanOpenCloud() bool {
-	return !a.Demo() && !a.HasBrowserDemo() && len(a.Store().CloudAccounts()) > 0
+	return !a.Demo() && !a.HasBrowserDemo() && a.Store().AccountsConfirmed() && len(a.Store().CloudAccounts()) > 0
 }
 
 func (a View) CloudAvailable() bool {
 	_ = a.RevServer().Get()
-	return a.CanOpenCloud()
+	if a.Demo() || a.HasBrowserDemo() {
+		return false
+	}
+	return a.Store().CloudVisible()
 }
 
 func (a View) cloudAccountRegion(id string) string {
@@ -417,14 +420,14 @@ func (a View) CloudTransferSourceFor(p *store.AlbumPage, j *store.Job) (CloudTra
 
 func (a View) CloudTransferAvailable(p *store.AlbumPage, j *store.Job) bool {
 	_ = a.RevServer().Get()
-	if !a.CanOpenCloud() {
+	if a.Demo() || a.HasBrowserDemo() {
 		return false
 	}
 	src, ok := a.CloudTransferSourceFor(p, j)
 	if !ok {
 		return false
 	}
-	return len(a.cloudTransferTargets(src)) > 0
+	return a.Store().CloudTransferVisible(src.SourceAccountID, src.Storefront)
 }
 
 func (a View) defaultCloudAccount() string {
@@ -461,6 +464,9 @@ func NewEmptyUploadDraft(record *store.Record) *CloudUploadDraft {
 // files/folders or picking them with zero intermediate menu.
 func (a View) OpenCloudUpload() {
 	if !a.CanOpenCloud() {
+		if !a.Store().AccountsConfirmed() {
+			a.Store().WatchAccounts()
+		}
 		return
 	}
 	id := a.defaultCloudAccount()
@@ -721,6 +727,9 @@ func (a View) OpenCloudUploadRecord(r store.Record) {
 
 func (a View) OpenCloudTransfer(src CloudTransferSource) {
 	if !a.CanOpenCloud() {
+		if !a.Store().AccountsConfirmed() {
+			a.Store().WatchAccounts()
+		}
 		return
 	}
 	targets := a.cloudTransferTargets(src)

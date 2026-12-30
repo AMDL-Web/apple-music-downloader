@@ -483,7 +483,14 @@ func (b *CloudLibrary) ShowUploadOptions(url string) bool {
 
 func (s *Store) cloudAction(key string, call func(context.Context, *client.Client, string) (domain.CloudJobSummary, error), trackOp bool, done func()) {
 	b, c, ctx := s.Cloud, s.client, s.ctx
-	if b == nil || c == nil || b.Pending[key] || !s.CloudAccountEligible(b.AccountID) {
+	if b == nil || c == nil || b.Pending[key] {
+		return
+	}
+	if !s.AccountsConfirmed() {
+		s.WatchAccounts()
+		return
+	}
+	if !s.CloudAccountEligible(b.AccountID) {
 		return
 	}
 	b.Pending[key] = true

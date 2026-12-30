@@ -78,13 +78,58 @@ func (a *App) View() {
 	a.watchRecognizePlayback()
 
 	// Redirect away from Library if the last Apple Library account is disabled.
+	// Wait for authoritative account confirmation on this connection so neither
+	// cold-start hydration nor same-target rebind kicks the user out prematurely.
 	ui.Watch(func() bool {
 		_ = a.sig.revServer.Get()
-		return a.sig.screen.Get() == ScreenLibrary && a.Store.Server.Accounts != nil && !a.Store.AppleLibraryOn()
+		return a.sig.screen.Get() == ScreenLibrary && a.Store.AccountsConfirmed() && !a.Store.AppleLibraryOn()
 	}, func(leave, _ bool) {
 		if leave {
 			a.Go(ScreenHome)
 		}
+	})
+
+	// Cancelable presentation-only grace timer for the sidebar connection card.
+	var cancelConnGrace func()
+	ui.OnCleanup(func() {
+		if cancelConnGrace != nil {
+			cancelConnGrace()
+		}
+	})
+	ui.Effect(func() {
+		_ = a.sig.revConn.Get()
+		_ = a.sig.appRuntime.Get()
+		if cancelConnGrace != nil {
+			cancelConnGrace()
+			cancelConnGrace = nil
+		}
+		if a.connGraceDur > 0 {
+			a.connGraceUntil = c.Now().Add(a.connGraceDur)
+			a.connGraceDur = 0
+		}
+		if a.connGraceUntil.IsZero() {
+			return
+		}
+		if !a.Act.Starting() && (a.Store.Conn.Phase == client.Live || a.Store.Conn.Phase == client.Offline || a.Act.StartErr() != "") {
+			a.connGraceUntil = time.Time{}
+			a.connGraceDur = 0
+			return
+		}
+		rem := a.connGraceUntil.Sub(c.Now())
+		if rem <= 0 {
+			a.connGraceUntil = time.Time{}
+			a.connGraceDur = 0
+			return
+		}
+		seq := a.connGraceSeq
+		cancelConnGrace = c.After(rem, func() {
+			cancelConnGrace = nil
+			if a.connGraceSeq == seq && !a.connGraceUntil.IsZero() {
+				a.connGraceUntil = time.Time{}
+				a.connGraceDur = 0
+				a.sig.appRuntime.Set(a.snapshotAppRuntime())
+			}
+		})
 	})
 
 	// Release a deferred first entry into Settings the moment its initial
@@ -143,6 +188,13 @@ func (a *App) View() {
 				cancelPoll = c.After(store.ServerEvery, poll)
 			}
 			cancelPoll = c.After(store.ServerEvery, poll)
+		} else if wait, ok := a.Store.AccountsRetryIn(c.Now()); ok {
+			// Bounded one-shot backoff retry when the initial account read
+			// failed while SSE was already live; zero polling once confirmed.
+			cancelPoll = c.After(wait, func() {
+				cancelPoll = nil
+				a.Store.WatchAccounts()
+			})
 		}
 	})
 

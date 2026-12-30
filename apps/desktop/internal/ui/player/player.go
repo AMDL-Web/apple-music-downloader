@@ -74,6 +74,7 @@ type Playback struct {
 	streamsResolved                   *ui.Signal[string]
 	streamsFailed                     *ui.Signal[string]
 	streamsSong                       string
+	streamsGen                        uint64
 	streamsCancel                     context.CancelFunc
 	qualityOrder                      qualityOrderDrag
 	revealedDownloaded                map[string][]string
@@ -300,9 +301,8 @@ func (p *Playback) Restore(snap listening.Snapshot) bool {
 	}
 	p.Order.Set(display)
 	p.Lines.Set(nil)
-	p.ClearSwitchingStream()
+	p.clearSessionResources()
 	p.PlayingSignal.Set(false)
-	p.clearSlowConnection()
 	p.ApplyStatus(st)
 	return true
 }
@@ -365,6 +365,45 @@ func (p *Playback) StreamOverrides() map[int]playerstate.StreamSwitch {
 
 func (p *Playback) PreferredStream() playerstate.StreamSwitch {
 	return p.preferredStream
+}
+
+// DormantOccurrence resolves displayIndex in the current display order to its
+// canonical index and track entry in p.Original.
+func (p *Playback) DormantOccurrence(displayIndex int) (int, listening.Track, bool) {
+	q := p.Original
+	if displayIndex < 0 || displayIndex >= len(q) {
+		return -1, listening.Track{}, false
+	}
+	st := p.State.Peek()
+	occ := displayIndex
+	if st.Shuffle && listening.ValidOrder(p.slots, len(q)) {
+		occ = p.slots[displayIndex]
+	}
+	if occ < 0 || occ >= len(q) {
+		return -1, listening.Track{}, false
+	}
+	return occ, q[occ], true
+}
+
+// DormantDisplayIndex maps a canonical occurrence index in p.Original back to
+// its current display index under the active shuffle order.
+func (p *Playback) DormantDisplayIndex(occ int) (int, bool) {
+	q := p.Original
+	if occ < 0 || occ >= len(q) {
+		return -1, false
+	}
+	st := p.State.Peek()
+	if st.Shuffle && listening.ValidOrder(p.slots, len(q)) {
+		idx := slices.Index(p.slots, occ)
+		if idx < 0 || idx >= len(p.Order.Peek()) {
+			return -1, false
+		}
+		return idx, true
+	}
+	if occ >= len(p.Order.Peek()) {
+		return -1, false
+	}
+	return occ, true
 }
 
 // DormantStart builds the queue and Start parameters needed to materialize a
@@ -589,21 +628,13 @@ func shuffledTracks(original []listening.Track, order []int) []listening.Track {
 	return q
 }
 
-func (p *Playback) Clear() {
-	p.cancelPage()
-	p.Original = nil
-	p.slots = nil
-	p.preferredStream = playerstate.StreamSwitch{}
-	p.Order.Set(nil)
-	p.Expanded.Set(false)
-	p.Pane.Set(LyricsPane)
-	p.paneChosen.Set(false)
-	p.lastDeckPane = LyricsPane
+func (p *Playback) clearSessionResources() {
 	p.ClearSwitchingStream()
 	if p.streamsCancel != nil {
 		p.streamsCancel()
 		p.streamsCancel = nil
 	}
+	p.streamsGen++
 	p.streamsSong = ""
 	clear(p.streamsCache)
 	p.streamsSig.Set(nil)
@@ -626,6 +657,19 @@ func (p *Playback) Clear() {
 	p.VideoSubtitleID.Set("")
 	p.VideoSubtitleCues.Set(nil)
 	p.VideoChoicesLoading.Set(false)
+}
+
+func (p *Playback) Clear() {
+	p.cancelPage()
+	p.Original = nil
+	p.slots = nil
+	p.preferredStream = playerstate.StreamSwitch{}
+	p.Order.Set(nil)
+	p.Expanded.Set(false)
+	p.Pane.Set(LyricsPane)
+	p.paneChosen.Set(false)
+	p.lastDeckPane = LyricsPane
+	p.clearSessionResources()
 	p.ApplyStatus(listening.Status{})
 }
 
@@ -1182,7 +1226,12 @@ func (a View) PlayerSearch(h client.SearchHit, sleeve func() s.Transform) {
 		return
 	}
 	ui.Show(func() bool { return a.CanPlaySong(h) }, func() {
-		a.playerEntry(h.ID, "", sleeve, func() { a.playSong(h, "") })
+		a.playerEntry(h.ID, "", sleeve, func() {
+			if st := a.Store(); st != nil && st.Search.Artist.ID == "" && (st.Search.Stale || st.Search.Status == store.SearchLoading) {
+				return
+			}
+			a.playSong(h, "")
+		})
 	})
 }
 

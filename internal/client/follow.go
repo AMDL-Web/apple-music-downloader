@@ -35,6 +35,11 @@ type ConnState struct {
 
 // FeedHandlers receive what FollowFeed sees, all on FollowFeed's goroutine.
 type FeedHandlers struct {
+	// InitialCursor, when > 0, seeds FollowFeed with the previously confirmed
+	// event cursor across a same-target reconnect so its very first snapshot
+	// still detects a database replacement (EventCursor < InitialCursor) and
+	// fires CursorReset before Snapshot.
+	InitialCursor int64
 	// Snapshot is a fresh copy of the job list, which replaces what the
 	// receiver holds: on start, and whenever resuming the feed is impossible.
 	Snapshot func(DownloadList)
@@ -63,10 +68,10 @@ const SnapshotLimit = 200
 // only after passing the old cursor.
 func (c *Client) FollowFeed(ctx context.Context, h FeedHandlers) {
 	retry := c.newRetry()
-	var cursor int64
+	cursor := h.InitialCursor
 	// resumed is set once a stream ran since the snapshot; consecutiveEmptyEOF
 	// counts back-to-back HTTP 200 SSE closes with zero delivered events.
-	haveSnapshot, hadSnapshot, resumed, cursorReset := false, false, false, false
+	haveSnapshot, hadSnapshot, resumed, cursorReset := false, cursor > 0, false, false
 	consecutiveEmptyEOF := 0
 	consecutive4xx := 0
 	state := func(s ConnState) {

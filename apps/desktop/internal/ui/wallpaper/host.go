@@ -23,6 +23,7 @@ type Host interface {
 	PeekArt(template string, px int) ui.ImageSource
 	Presented() *Presented
 	RawTokens(c *ui.Context) *uitheme.Tokens
+	RevConn() *ui.Signal[uint64]
 	RevThemeDraft() *ui.Signal[uint64]
 	RevThemes() *ui.Signal[uint64]
 	RevWallpaper() *ui.Signal[uint64]
@@ -33,6 +34,7 @@ type Host interface {
 	Store() *store.Store
 	WallpaperCache() *Cache
 	WallpaperErrURL() string
+	WallpaperScope() string
 	WallpaperURLForSide(th *themes.Theme, dark bool) string
 }
 

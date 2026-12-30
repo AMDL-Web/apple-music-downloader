@@ -102,9 +102,12 @@ func (s *Store) applyStateInvalidation(inv domain.StateInvalidation) {
 			s.markDirty(DirtyConfig)
 		}
 	case domain.StateWrapper:
-		if !s.Server.Read.IsZero() || s.Server.Wrapper != nil || s.Server.readingDomains&DomainWrapper != 0 {
+		if !s.Server.Read.IsZero() || s.Server.Wrapper != nil || s.Server.readingDomains&DomainWrapper != 0 || s.shellHydrated.HasWrapper {
 			s.markServerDomainsDirty(DomainWrapper)
 			s.markDirty(DirtyServer)
+			if (s.shellHydrated.HasWrapper || s.Server.Wrapper != nil) && s.client != nil && !s.Config.Restarting {
+				s.fetchServerDomains(DomainWrapper, false)
+			}
 		}
 	case domain.StateLibrarySync:
 		if !s.Server.Read.IsZero() || s.Server.Sync != nil || s.Server.readingDomains&DomainLibrarySync != 0 {
@@ -132,9 +135,12 @@ func (s *Store) applyStateInvalidation(inv domain.StateInvalidation) {
 			s.markDirty(DirtyServer)
 		}
 	case domain.StateSystem:
-		if !s.Server.Read.IsZero() || s.Server.System != nil || s.Server.readingDomains&DomainSystem != 0 {
+		if !s.Server.Read.IsZero() || s.Server.System != nil || s.Server.readingDomains&DomainSystem != 0 || s.shellHydrated.HasSystem {
 			s.markServerDomainsDirty(DomainSystem)
 			s.markDirty(DirtyServer)
+			if (s.shellHydrated.HasSystem || s.Server.System != nil) && s.client != nil && !s.Config.Restarting {
+				s.fetchServerDomains(DomainSystem, false)
+			}
 		}
 	case domain.StateUpgrades:
 		if s.Upgrades.Loaded || s.Upgrades.Loading || s.Upgrades.attempted {
@@ -174,11 +180,13 @@ func (s *Store) invalidateControlPlane() {
 		var domains ServerDomain
 		if s.Server.Wrapper != nil {
 			domains |= DomainSetup
+		} else if s.shellHydrated.HasWrapper {
+			domains |= DomainWrapper
 		}
 		if s.Server.Hooks != nil || s.Server.HooksErr != "" {
 			domains |= DomainHooks
 		}
-		if s.Server.System != nil {
+		if s.Server.System != nil || s.shellHydrated.HasSystem {
 			domains |= DomainSystem
 		}
 		domains |= s.Server.readingDomains
@@ -521,11 +529,15 @@ func (s *Store) fetchServerDomainsForced(domains ServerDomain, markFull, force b
 			if domains&DomainSystem != 0 {
 				oldDL, oldTmp := sv.DownloadsStorage(), sv.TempStorage()
 				sv.systemRead = finished
-				sv.System, sv.Startup, sv.SystemErr = gotSystem, gotStartup, gotSystemErr
+				sv.SystemErr = gotSystemErr
 				if gotSystem == nil && gotSystemErr != "" {
+					// Preserve the last confirmed System/Startup snapshot on
+					// transient errors while reporting the failure explicitly.
 					sv.FailedDomains |= DomainSystem
 				} else {
+					sv.System, sv.Startup = gotSystem, gotStartup
 					sv.FailedDomains &^= DomainSystem
+					s.confirmSystem(gotSystem)
 				}
 				// A remount can also retire a probe that hasn't answered yet.
 				if sv.System != nil {
@@ -557,11 +569,15 @@ func (s *Store) fetchServerDomainsForced(domains ServerDomain, markFull, force b
 				}
 			}
 			if domains&DomainWrapper != 0 {
-				sv.Wrapper, sv.WrapperErr = gotWrapper, gotWrapErr
+				sv.WrapperErr = gotWrapErr
 				if gotWrapper == nil && gotWrapErr != "" {
+					// Preserve the last confirmed Wrapper snapshot on transient
+					// errors; only clear on an authoritative empty response.
 					sv.FailedDomains |= DomainWrapper
 				} else {
+					sv.Wrapper = gotWrapper
 					sv.FailedDomains &^= DomainWrapper
+					s.confirmWrapper(gotWrapper)
 				}
 			}
 			accountsUpdated := false
@@ -570,6 +586,7 @@ func (s *Store) fetchServerDomainsForced(domains ServerDomain, markFull, force b
 					sv.Accounts = gotAccounts
 					s.accountsRead = finished
 					sv.FailedDomains &^= DomainAccounts
+					s.confirmAccounts(gotAccounts)
 					accountsUpdated = true
 				} else if gotAccountsErr {
 					sv.FailedDomains |= DomainAccounts

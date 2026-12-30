@@ -3,15 +3,28 @@
 package app
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
+	"strings"
+
+	"amdl/apps/desktop/internal/listening"
 )
 
-const playerStateFile = "player_state.json"
+const (
+	playerStateFile    = "player_state.json"
+	playerStatesSubdir = "player_states"
+)
 
 type playerLifecycleHooks struct{}
 
 func playerStateMaxBytes() int { return 0 }
+
+func scopedPlayerStatePath(dataDir, scope string) string {
+	sum := sha256.Sum256([]byte(scope))
+	return filepath.Join(dataDir, playerStatesSubdir, hex.EncodeToString(sum[:16])+".json")
+}
 
 func loadPlayerStateRaw(dataDir string) []byte {
 	if dataDir == "" {
@@ -24,32 +37,71 @@ func loadPlayerStateRaw(dataDir string) []byte {
 	return raw
 }
 
-func savePlayerStateRaw(dataDir string, data []byte) error {
+func loadScopedPlayerStateRaw(dataDir, scope string) []byte {
 	if dataDir == "" {
 		return nil
 	}
-	path := filepath.Join(dataDir, playerStateFile)
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(scopedPlayerStatePath(dataDir, scope))
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	snap, ok := listening.UnmarshalSnapshot(raw)
+	if !ok || snap.Scope != scope {
+		return nil
+	}
+	return raw
+}
+
+func writePlayerStateFile(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), "."+playerStateFile+".tmp-*")
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
 	}
 	tmp := f.Name()
 	defer os.Remove(tmp)
 	if err := f.Chmod(0o600); err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	if _, err := f.Write(data); err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	if err := f.Close(); err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
+}
+
+func savePlayerStateRaw(dataDir string, data []byte) error {
+	if dataDir == "" {
+		return nil
+	}
+	return writePlayerStateFile(filepath.Join(dataDir, playerStateFile), data)
+}
+
+func saveScopedPlayerStateRaw(dataDir, scope string, data []byte) error {
+	if dataDir == "" {
+		return nil
+	}
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		return nil
+	}
+	if err := writePlayerStateFile(scopedPlayerStatePath(dataDir, scope), data); err != nil {
+		return err
+	}
+	if scope == "standalone" {
+		_ = savePlayerStateRaw(dataDir, data)
+	}
+	return nil
 }
 
 func (*playerLifecycleHooks) install(func()) {}

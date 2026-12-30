@@ -260,6 +260,7 @@ type Cache struct {
 	lastErr       map[string]string
 	errOrder      []string
 	client        *http.Client
+	disk          *diskCache
 }
 
 func NewCache() *Cache {
@@ -471,13 +472,14 @@ func (wc *Cache) GetEntry(key string, fetchFn func(context.Context, string) ([]b
 	if fetchURL == "" {
 		fetchURL = key
 	}
+	canNetwork := fetchFn != nil || strings.HasPrefix(fetchURL, "http://") || strings.HasPrefix(fetchURL, "https://")
 	wc.Mu.Lock()
 	if ent, ok := wc.Entries[key]; ok {
 		wc.touchOrderLocked(key)
-		if fetchFn != nil && ent.fetchFn == nil {
+		if fetchFn != nil {
 			ent.fetchFn = fetchFn
 		}
-		if fetchURL != "" && ent.fetchURL == "" {
+		if fetchURL != "" && (canNetwork || ent.fetchURL == "") {
 			ent.fetchURL = fetchURL
 		}
 		hasBmp := ent.Bmp != nil
@@ -489,6 +491,16 @@ func (wc *Cache) GetEntry(key string, fetchFn func(context.Context, string) ([]b
 			wc.EnsureFull(ent, onReady)
 		}
 		return ent, ""
+	}
+	disk := wc.disk
+	if !canNetwork {
+		// Before the backend client connects, a relative theme asset path
+		// may only read from the local disk cache; a disk miss stays pending
+		// without writing a negative network error entry.
+		if disk == nil {
+			wc.Mu.Unlock()
+			return nil, ""
+		}
 	}
 	if errText := wc.lastErr[key]; errText != "" {
 		wc.touchErrLocked(key)
@@ -502,7 +514,7 @@ func (wc *Cache) GetEntry(key string, fetchFn func(context.Context, string) ([]b
 		if fetchFn != nil {
 			req.fetchFn = fetchFn
 		}
-		if fetchURL != "" {
+		if fetchURL != "" && (canNetwork || req.fetchURL == "") {
 			req.fetchURL = fetchURL
 		}
 		if needFull {
@@ -513,6 +525,16 @@ func (wc *Cache) GetEntry(key string, fetchFn func(context.Context, string) ([]b
 		}
 		wc.Mu.Unlock()
 		return nil, ""
+	}
+	if !canNetwork {
+		// Probe local disk synchronously for a miss so we avoid spawning a
+		// goroutine or caching a negative error before the backend connects.
+		wc.Mu.Unlock()
+		raw, ok := disk.get(fetchURL)
+		if !ok {
+			return nil, ""
+		}
+		return wc.GetEntryFromBytes(key, raw, needFull, onReady), ""
 	}
 	wc.nextReqID++
 	ctx, cancel := context.WithCancel(context.Background())
@@ -642,10 +664,11 @@ func (wc *Cache) EnsureFull(ent *Entry, onReady func()) {
 	raw := ent.Raw
 	fetchURL := ent.fetchURL
 	fetchFn := ent.fetchFn
+	disk := wc.disk
 	prevDigest := ent.rawDigest
 	hasPrevDigest := ent.hasDigest
 	canFetch := fetchFn != nil || strings.HasPrefix(fetchURL, "http://") || strings.HasPrefix(fetchURL, "https://")
-	if len(raw) == 0 && !canFetch {
+	if len(raw) == 0 && !canFetch && disk == nil {
 		wc.Mu.Unlock()
 		return
 	}
@@ -664,8 +687,29 @@ func (wc *Cache) EnsureFull(ent *Entry, onReady func()) {
 
 	go func() {
 		var err error
+		if len(raw) == 0 && disk != nil {
+			if cached, ok := disk.get(fetchURL); ok {
+				raw = cached
+			}
+		}
 		if len(raw) == 0 {
+			if !canFetch {
+				wc.Mu.Lock()
+				ent.fullInflight = false
+				subs := ent.fullSubs
+				ent.fullSubs = nil
+				wc.Mu.Unlock()
+				for _, cb := range subs {
+					if cb != nil {
+						cb()
+					}
+				}
+				return
+			}
 			raw, err = wc.fetchRaw(fetchURL, fetchFn)
+			if err == nil && disk != nil {
+				disk.put(fetchURL, raw)
+			}
 		}
 		var (
 			bmp     *ui.Bitmap
@@ -970,9 +1014,22 @@ type wallpaperStatusError struct{ status string }
 func (e *wallpaperStatusError) Error() string { return e.status }
 
 func (wc *Cache) fetchWithContext(ctx context.Context, url string, fetchFn func(context.Context, string) ([]byte, error), needFull bool) *Entry {
+	wc.Mu.Lock()
+	disk := wc.disk
+	wc.Mu.Unlock()
+	if disk != nil {
+		if raw, ok := disk.get(url); ok {
+			if ent, err := DecodeWallpaperEntry(raw, needFull); err == nil {
+				return ent
+			}
+		}
+	}
 	raw, err := wc.fetchRawWithContext(ctx, url, fetchFn)
 	if err != nil {
 		return &Entry{Err: err.Error(), Loaded: true}
+	}
+	if disk != nil {
+		disk.put(url, raw)
 	}
 	ent, err := DecodeWallpaperEntry(raw, needFull)
 	if err != nil {
