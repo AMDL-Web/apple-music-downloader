@@ -86,6 +86,7 @@ func TestConvertOffersOriginalOnlyWhereTheFormatTakesIt(t *testing.T) {
 	ui.TakeTurn(t)
 	a, tt := convertTestApp(t, nil)
 	waitText(t, tt, "Construção")
+	convertClick(t, tt, "FLAC") // takes it on every system
 	convertClick(t, tt, locales.ConvertOriginal())
 	if c := a.Settings.Convert; c.Channels != convert.Original {
 		t.Fatalf("Original not kept: %+v", c)

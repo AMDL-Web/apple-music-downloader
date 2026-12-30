@@ -8,12 +8,17 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"runtime"
+	"slices"
 	"strings"
 
+	mp4ff "github.com/Eyevinn/mp4ff/mp4"
 	"github.com/SyngUp/amcore-hiro-go/eac3"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	_ "github.com/egoist/mygo/audio/aac" // registers AAC in MP4
 	mygomp4 "github.com/egoist/mygo/audio/mp4"
+	goaac "github.com/tphakala/go-aac"
+	aacpcm "github.com/tphakala/go-aac/pcm"
 	flacpcm "github.com/tphakala/go-flac/pcm"
 )
 
@@ -73,6 +78,18 @@ func openMP4(f *os.File, size int64) (*source, error) {
 				return nil, err
 			}
 			return interleaved(d.SampleRate(), d.Channels(), d.ReadInterleaved), nil
+		}
+	}
+	if runtime.GOOS == "linux" {
+		// The system decoder there is GStreamer, which may be missing. It
+		// is left the HE-AAC and surround songs go-aac does not read.
+		for _, t := range layout.Tracks {
+			if t.Format == "mp4a" {
+				if in, err := openAACLC(f, size, t); err == nil {
+					return in, nil
+				}
+				break
+			}
 		}
 	}
 	d, err := mygomp4.NewDecoder(io.NewSectionReader(f, 0, size))
@@ -140,6 +157,101 @@ func interleaved(rate, channels int, read func([]float32) (int, error)) *source 
 			return view, nil // EOF comes again, with no frames
 		}
 	}}
+}
+
+// openAACLC opens a mono or stereo AAC-LC track without the system's decoder.
+func openAACLC(f *os.File, size int64, t ammp4.SoundTrackInfo) (*source, error) {
+	info, err := mygomp4.ReadTrack(f, size)
+	if err != nil {
+		return nil, err
+	}
+	dec, err := aacpcm.NewRawDecoder(info.Config)
+	if err != nil {
+		return nil, err
+	}
+	if len(t.Samples) == 0 {
+		return nil, errors.New("no AAC packets")
+	}
+	rate, channels := dec.SampleRate(), dec.Channels()
+	priming, err := editStart(f, rate)
+	if err != nil {
+		return nil, err
+	}
+	total := int64(len(t.Samples)) * goaac.FrameSize
+	skip, left := priming, total-priming
+	if played := int64(info.Duration.Seconds()*float64(rate) + 0.5); played > 0 {
+		left = min(left, played)
+	}
+	if header, err := ammp4.ProbePlaybackHeader(f, size); err == nil {
+		// Only an edit list's start is dropped already, as mygo's decoder does.
+		if start, n, ok := header.PCMWindow(rate, total-priming); ok {
+			skip, left = priming+start, n
+		}
+	}
+	var packet, pcm []byte
+	next, out, view := 0, planes(channels, goaac.FrameSize), make([][]float32, channels)
+	return &source{rate: rate, channels: channels, read: func() ([][]float32, error) {
+		for ; next < len(t.Samples) && left > 0; next++ {
+			loc := t.Samples[next]
+			packet = slices.Grow(packet[:0], loc.Size)[:loc.Size]
+			if _, err := f.ReadAt(packet, loc.Offset); err != nil {
+				return nil, err
+			}
+			var n int
+			var err error
+			if pcm, n, err = dec.DecodeFrame(pcm[:0], packet); err != nil {
+				return nil, fmt.Errorf("AAC packet %d: %w", next, err)
+			}
+			from := int(min(skip, int64(n)))
+			skip -= int64(from)
+			to := int(min(int64(n), int64(from)+left))
+			if from == to {
+				continue
+			}
+			left -= int64(to - from)
+			for ch := range channels {
+				for i := from; i < to; i++ {
+					out[ch][i] = float32(int16(binary.LittleEndian.Uint16(pcm[(i*channels+ch)*2:]))) / (1 << 15)
+				}
+				view[ch] = out[ch][from:to]
+			}
+			next++
+			return view, nil
+		}
+		return nil, io.EOF
+	}}, nil
+}
+
+// editStart is where the first sound track's edit list starts playing, in
+// frames at rate.
+func editStart(f *os.File, rate int) (int64, error) {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return 0, err
+	}
+	file, err := mp4ff.DecodeFile(f, mp4ff.WithDecodeMode(mp4ff.DecModeLazyMdat))
+	if err != nil {
+		return 0, err
+	}
+	if file.Moov == nil {
+		return 0, errors.New("no movie header")
+	}
+	for _, trak := range file.Moov.Traks {
+		if trak.Mdia == nil || trak.Mdia.Hdlr == nil || trak.Mdia.Hdlr.HandlerType != "soun" || trak.Mdia.Mdhd == nil {
+			continue
+		}
+		if trak.Edts == nil {
+			return 0, nil
+		}
+		for _, list := range trak.Edts.Elst {
+			for _, e := range list.Entries {
+				if e.MediaTime >= 0 && trak.Mdia.Mdhd.Timescale > 0 {
+					return e.MediaTime * int64(rate) / int64(trak.Mdia.Mdhd.Timescale), nil
+				}
+			}
+		}
+		return 0, nil
+	}
+	return 0, errors.New("no sound track")
 }
 
 func openALAC(f *os.File, t ammp4.SoundTrackInfo) (*source, error) {

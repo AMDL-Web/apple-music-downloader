@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -268,8 +269,8 @@ func TestRunEncodesEveryFormatAndChannelLayout(t *testing.T) {
 						mustRunWith(t, e, Request{Root: root, Dest: dest, Tracks: tracks, Profile: Profile{f, bitrate, 44100, channels}})
 						d := decode(t, destPath(dest, tracks[0], f))
 						w := want[[2]int{src, channels}]
-						if filepath.Ext(destPath(dest, tracks[0], f)) == ".m4a" && f != ALAC && channels == 1 {
-							w = [][]float64{w[0], w[0]} // the AAC decoder plays mono on both sides
+						if filepath.Ext(destPath(dest, tracks[0], f)) == ".m4a" && f != ALAC && channels == 1 && len(d.pcm) == 2 {
+							w = [][]float64{w[0], w[0]} // the system's AAC decoder plays mono on both sides
 						}
 						if f == HEAAC {
 							d.pcm = d.pcm[:len(w)] // its length depends on the decoder
@@ -354,6 +355,14 @@ func TestRunReadsDolbyAndHEAAC(t *testing.T) {
 	for name, channels := range map[string]int{"ac3-5.1.m4a": 6, "eac3-5.1.m4a": 6, "he-aac.m4a": 2} {
 		dest := t.TempDir()
 		track := Track{Path: filepath.Join("testdata", name), Rel: name}
+		if name == "he-aac.m4a" && runtime.GOOS == "linux" {
+			if in, err := openSource(track.Path); err != nil {
+				t.Logf("%s needs GStreamer: %v", name, err)
+				continue
+			} else if in.close != nil {
+				in.close()
+			}
+		}
 		mustRunWith(t, encoders{}, Request{Root: "testdata", Dest: dest, Tracks: []Track{track}, Profile: Profile{WAV, 0, 44100, Original}})
 		d := decode(t, destPath(dest, track, WAV))
 		var top float32
@@ -608,5 +617,51 @@ func TestRunCancelledLeavesNoPartialFiles(t *testing.T) {
 			continue
 		}
 		decode(t, filepath.Join(dest, "a", e.Name()))
+	}
+}
+
+// Linux may lack the system decoder: go-aac must play the same frames.
+func TestAACLCMatchesTheSystemDecoder(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "linux" {
+		t.Skip("needs a system decoder")
+	}
+	for _, channels := range []int{1, 2} {
+		_, tracks := library(t, channels)
+		path := tracks[0].Path
+		f, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		st, _ := f.Stat()
+		layout, err := ammp4.InspectMP4Layout(f, st.Size())
+		if err != nil {
+			t.Fatal(err)
+		}
+		in, err := openAACLC(f, st.Size(), layout.Tracks[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []float32
+		for {
+			block, err := in.read()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, block[0]...)
+		}
+		want := decode(t, path).pcm[0]
+		if len(got) != len(want) || in.channels != channels {
+			t.Fatalf("%d ch, %d frames; the system has %d", in.channels, len(got), len(want))
+		}
+		for i := range got {
+			if d := got[i] - want[i]; d > .001 || d < -.001 {
+				t.Fatalf("frame %d is %f, the system has %f", i, got[i], want[i])
+			}
+		}
 	}
 }

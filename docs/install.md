@@ -173,7 +173,8 @@ Windows installer where NSIS is installed.
 **Convert** in the sidebar (on macOS also **AMDL › Convert Library…**) makes copies of the
 M4A and FLAC songs in your download folder, or in any other folder, for players that
 cannot use the originals. It works on macOS, Windows, and Linux with nothing else to
-install. Choose the albums, a destination, and:
+install; only HE-AAC songs need GStreamer on Linux, as playing them does. Choose the
+albums, a destination, and:
 
 - **Format**: AAC, MP3, or AIFF for iPods and iTunes. WAV plays there too, but iTunes shows
   no tags for it. FLAC is for other players. macOS adds Apple Lossless and HE-AAC, whose
