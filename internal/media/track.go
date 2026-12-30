@@ -133,8 +133,10 @@ type trackRun struct {
 	reporter jobs.Reporter
 	gate     *progressGate
 	// lastStatus and lastProgress are what the last item_progress published.
-	lastStatus   domain.ItemStatus
-	lastProgress domain.ItemProgress
+	lastStatus          domain.ItemStatus
+	lastProgress        domain.ItemProgress
+	downloadLabel       string // pending meter message, formatted only on publication
+	downloadBaseMessage string // message the pending meter may replace
 
 	// Each codec gets one initial fetch. Only additional fetches count
 	// against this track's shared retry budget.
@@ -298,6 +300,13 @@ func (r *trackRun) publish(ctx context.Context) {
 }
 
 func (r *trackRun) publishLocked(ctx context.Context) {
+	if r.downloadLabel != "" {
+		// An explicit retry or failure message always takes precedence.
+		if r.item.StatusMessage == r.downloadBaseMessage && r.item.Status == domain.ItemDownloading {
+			r.item.StatusMessage = fmt.Sprintf("%s %.0f%%", r.downloadLabel, r.item.Progress.Download*100)
+		}
+		r.downloadLabel, r.downloadBaseMessage = "", ""
+	}
 	r.lastStatus = r.item.Status
 	r.lastProgress = r.item.Progress
 	r.gate.emitted()
@@ -334,10 +343,33 @@ func (r *trackRun) setWaitNotice(ctx context.Context, notice *domain.WaitNotice)
 	r.publishLocked(ctx)
 }
 
+// downloadMeter keeps the exact byte count even within one rounded percent.
+// A watchdog snapshot or a flush can publish it at any time. No per-chunk
+// progress closure or formatted message is needed on the suppressed path.
+func (r *trackRun) downloadMeter(ctx context.Context, label string) transferProgress {
+	return func(done, total int64) {
+		if total <= 0 {
+			return
+		}
+		r.itemMu.Lock()
+		defer r.itemMu.Unlock()
+		p := &r.item.Progress
+		p.Download, p.DownloadBytes = clampFrac(float64(done)/float64(total)), max(done, 0)
+		if r.downloadLabel == "" {
+			r.downloadLabel, r.downloadBaseMessage = label, r.item.StatusMessage
+		}
+		// 99.5% may have already rounded to 100% before the last byte.
+		if (metersChanged(r.lastProgress, *p) || (p.Download == 1 && r.lastProgress.Download < 1)) && r.gate.allowOrHold() {
+			r.publishLocked(ctx)
+		}
+	}
+}
+
 func (r *trackRun) stageSetter(ctx context.Context) publishStage {
 	return func(status domain.ItemStatus, message string, mutate func(*domain.ItemProgress)) {
 		r.itemMu.Lock()
 		defer r.itemMu.Unlock()
+		r.downloadLabel, r.downloadBaseMessage = "", ""
 		r.item.Status = status
 		r.item.StatusMessage = message
 		if mutate != nil {
@@ -348,12 +380,8 @@ func (r *trackRun) stageSetter(ctx context.Context) publishStage {
 			r.publishLocked(ctx)
 			return
 		}
-		if metersChanged(r.lastProgress, r.item.Progress) {
-			if r.gate.allow() {
-				r.publishLocked(ctx)
-			} else {
-				r.gate.hold()
-			}
+		if metersChanged(r.lastProgress, r.item.Progress) && r.gate.allowOrHold() {
+			r.publishLocked(ctx)
 		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -161,18 +162,19 @@ const maxParallelMotionCoverDownloads = 2
 // shares it with the media requests.
 func NewDownloaderFrom(store *config.Store, tokens *usertoken.Provider, catalog Catalog, wrapperClient Wrapper, logger *slog.Logger) *Downloader {
 	cfg := store.Get()
+	downloads, segments := newDownloadPools(cfg.Download.MaxParallelDownloads, runtime.GOMAXPROCS(0), limits.ConstrainedMemory())
 	cdnIP := func() string { return store.Get().Download.MediaCDNIP }
 	d := &Downloader{
 		store: store, cfg: cfg, tokens: tokens, catalog: catalog, wrapper: wrapperClient,
-		http: newHTTPClientFor(cfg.Download.MaxParallelDownloads, cdnIP), mp4: newMP4Processor(cfg),
+		http: newHTTPClientFor(downloads.Limit(), cdnIP), mp4: newMP4Processor(cfg),
 		covers: newCoverCache(catalog), logger: logger,
-		downloadLimit:    limits.NewSemaphore(cfg.Download.MaxParallelDownloads),
+		downloadLimit:    downloads,
 		decryptLimit:     limits.NewSemaphore(config.MaxParallelDecrypts),
 		liveDecryptLimit: limits.NewSemaphore(liveDecryptSlotsForTempDir(config.MaxParallelDecrypts, cfg.Download.TempDir)),
-		inFlightLimit:    limits.NewSemaphore(cfg.Download.MaxParallelDownloads + config.MaxParallelDecrypts),
+		inFlightLimit:    limits.NewSemaphore(downloads.Limit() + config.MaxParallelDecrypts),
 		commitLimit:      limits.NewSemaphore(maxParallelCrossFSCommits),
 		motionCoverLimit: limits.NewSemaphore(maxParallelMotionCoverDownloads),
-		segmentPool:      newSegmentPool(cfg.Download.MaxParallelDownloads),
+		segmentPool:      segments,
 		lyricsTokens:     newLyricsTokenState(),
 		simulatedOutputs: newOutputSet(),
 		albumDirClaims:   newAlbumDirRegistry(),
@@ -248,7 +250,7 @@ func (d *Downloader) withConfig(cfg config.Config) *Downloader {
 // large playlists do not spawn hundreds of goroutines pinning covers and
 // queuing metadata requests far ahead of the download/decrypt pools.
 func (d *Downloader) trackLookaheadLimit() int {
-	return max(d.cfg.Download.MaxParallelDownloads+config.MaxParallelDecrypts+4, 8)
+	return max(d.inFlightLimit.Limit()+4, 8)
 }
 
 // ValidateRequest implements jobs.Processor: it parses url and checks that the

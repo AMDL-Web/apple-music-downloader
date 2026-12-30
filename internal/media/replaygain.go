@@ -779,7 +779,7 @@ func (a *alacLoudnessAnalyzer) writeChunk(ctx context.Context, packets [][]byte,
 	active := int(activeALACLoudnessCompute.Add(1))
 	defer activeALACLoudnessCompute.Add(-1)
 
-	maxW := resolveFLACMaxWorkers(a.workers)
+	maxW := resolveALACMaxWorkers(a.workers)
 	numWorkers := 1
 	if maxW > 1 && len(packets) >= alacLoudnessMinPacketsPerWorker*2 {
 		budget := maxW

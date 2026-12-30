@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -776,4 +777,83 @@ func (b *syncBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+func TestDownloadPoolsSaturateAtHostBudget(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		cfg, procs     int
+		lowMemory      bool
+		primary, extra int
+	}{
+		{"one CPU", 16, 1, false, 4, 2},
+		{"two CPUs", 16, 2, false, 6, 2},
+		{"memory wins", 16, 2, true, 4, 2},
+		{"memory only", 16, 12, true, 4, 2},
+		{"operator limit", 2, 2, false, 2, 2},
+		{"minimum", 0, 1, true, 1, 2},
+		{"unrestricted", 16, 4, false, 16, defaultMaxGlobalExtraConns},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dl, pool := newDownloadPools(tc.cfg, tc.procs, tc.lowMemory)
+			for sem, want := range map[*limits.Semaphore]int{dl: tc.primary, pool.extraConns: tc.extra} {
+				var held []func()
+				var mu sync.Mutex
+				var wg sync.WaitGroup
+				for range want + 3 {
+					wg.Go(func() {
+						if release, ok := sem.TryAcquire(); ok {
+							mu.Lock()
+							held = append(held, release)
+							mu.Unlock()
+						}
+					})
+				}
+				wg.Wait()
+				if len(held) != want {
+					t.Fatalf("admitted %d, want %d", len(held), want)
+				}
+				for _, release := range held {
+					release()
+				}
+				if sem.Load() != 0 {
+					t.Fatal("leaked download permit")
+				}
+			}
+		})
+	}
+}
+
+func TestDownloaderRuntimeCapacity(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Download.MaxParallelDownloads = 16
+	store := config.NewStore(cfg)
+	d := NewDownloaderFrom(store, nil, nil, nil, nil).withConfig(cfg)
+	want := 16
+	if limits.ConstrainedMemory() || runtime.GOMAXPROCS(0) == 1 {
+		want = 4
+	} else if runtime.GOMAXPROCS(0) == 2 {
+		want = 6
+	}
+	if got := d.PressureSnapshot(); d.DownloadWindow() != want || got.Disk.Downloads != want ||
+		d.inFlightLimit.Limit() != want+config.MaxParallelDecrypts || (want < 16 && got.Bandwidth.Extra != 2) {
+		t.Fatalf("inconsistent window %d, flight %d, pressure %+v, want %d downloads", d.DownloadWindow(), d.inFlightLimit.Limit(), got, want)
+	}
+	if d.cfg.Download.MaxParallelDownloads != 16 || store.Get().Download.MaxParallelDownloads != 16 {
+		t.Fatal("runtime clamping changed the configured limit")
+	}
+}
+
+func BenchmarkDownloadPools(b *testing.B) {
+	for _, procs := range []int{1, 2, 4} {
+		b.Run(fmt.Sprintf("procs=%d", procs), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				newDownloadPools(16, procs, false)
+			}
+		})
+	}
 }
