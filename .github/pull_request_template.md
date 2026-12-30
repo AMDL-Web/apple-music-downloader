@@ -44,7 +44,7 @@
 
 - [ ] `make verify-changed`
 - [ ] `make verify`
-- [ ] GPU checks passed (automatic or `make verify-gpu`)
+- [ ] GPU checks passed (local automatic / `make verify-gpu`, or delegated to PR CI `GPU visual gate`)
 - [ ] Additional targeted tests passed
 
 - **Additional checks**: <!-- Exact commands and results. For Apple Music catalog or metadata changes, include authoritative endpoints, fields and live samples checked. -->

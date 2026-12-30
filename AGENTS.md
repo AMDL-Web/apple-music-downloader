@@ -1,7 +1,7 @@
 # amdl
 
 - Single-user, intentionally unauthenticated HTTP/SSE backend (`internal/api/doc.go`); do not add auth or report missing auth.
-- Land changes via DCO-signed PRs (`git commit -s`) from `origin/main` following `.github/pull_request_template.md`; run `make verify-changed` locally, and use `<!-- no-visual-change: <reason> -->` for non-visual edits in UI paths.
+- Land changes via DCO-signed PRs (`git commit -s`) from `origin/main` following `.github/pull_request_template.md`; run `make verify-changed` locally (when the local GPU is occupied by heavy workloads, run `AMDL_SKIP_GPU_TESTS=1 make verify-changed` and let PR CI verify and sign `GPU Visual Gate`), and use `<!-- no-visual-change: <reason> -->` for non-visual edits in UI paths.
 - Confirm with the maintainer before migrating a real DB, cutting an `amdl` release, or deleting remote resources.
 - **Authoritative Apple metadata only** (`internal/applemusic/doc.go`): never infer release types or persisted audio tags from title suffixes, track counts, or fabricated defaults (e.g. `Album`); verify official Apple Music field definitions (`isSingle` means a single-track album, not a release type) and omit or escalate when unavailable.
 - **No third-party metadata in core**: keep external lookups (e.g. MusicBrainz, Discogs) and custom tagging rules out of core, even as opt-in fallbacks; direct users to `exec` hooks in [`configs/hooks.example.yaml`](configs/hooks.example.yaml) and extend the generic hook payload if needed.

@@ -130,7 +130,10 @@ CI explicitly sets `AMDL_SKIP_GPU_TESTS=1` so cloud runners execute all CPU
 logic, layout, geometry, routing, reactive, and race tests while skipping GPU
 visual tests cleanly. Local `make test`, `make verify`, `make verify-gpu`, and
 `make verify-changed` (on UI/motion/theme edits) require and run the hardware
-GPU visual tests, recording a `ui-tree` verification stamp. The automatic GPU
+GPU visual tests, recording a `ui-tree` verification stamp. When the local GPU
+is occupied by heavy workloads, you may skip local GPU tests and local signing
+via `AMDL_SKIP_GPU_TESTS=1 make verify-changed` and let PR CI verify and sign
+`GPU Visual Gate` instead. The automatic GPU
 step at the end of `make verify` (`--gpu-auto`) can safely reuse a prior
 complete, non-degraded local hardware-GPU pass when the full input fingerprint
 (relevant working-tree/untracked sources, transitive dependencies, gate/probe/
@@ -143,12 +146,15 @@ comparison. Check the base ref and probe compatibility before retrying.
 
 On pull requests
 touching desktop UI/motion/rendering/theme paths, `CI / GPU visual gate`
-(required by `Build and test`) verifies a maintainer-signed `GPU Visual Gate`
-commit status carrying the matching `ui-tree` fingerprint—published
-automatically after push from a verified GPU workstation, or manually for
-external contributor PRs via `gh pr checkout <PR> && make verify-gpu-publish`—and
-`main.yml` carries the verified `GPU Visual Gate` status onto `main` commits
-after merge.
+(required by `Build and test`) verifies a trusted `GPU Visual Gate`
+commit status carrying the matching `ui-tree` fingerprint. If an official
+non-fork PR head does not already carry a locally published status,
+`CI / GPU visual gate (Z16)` automatically runs the hardware GPU suite on the
+self-hosted GPU runner and publishes the verified status before
+`CI / GPU visual gate` checks it; when that runner is offline or on external
+fork PRs, publish from a GPU workstation via
+`gh pr checkout <PR> && make verify-gpu-publish`. `main.yml` then carries the
+verified `GPU Visual Gate` status onto `main` commits after merge.
 
 ## Tests
 
