@@ -13,6 +13,31 @@ import (
 	flacpcm "github.com/tphakala/go-flac/pcm"
 )
 
+func TestResolveFLACWorkerCount(t *testing.T) {
+	t.Parallel()
+	const minPair = 2 * flacMinPacketsPerWorker
+	for _, tc := range []struct {
+		name                  string
+		active, maxW, packets int
+		constrained           bool
+		want                  int
+	}{
+		{"two CPUs at threshold", 1, 2, minPair, false, 2},
+		{"packet bound", 1, 8, 4*flacMinPacketsPerWorker - 1, false, 3},
+		{"CPU bound", 1, 4, flacBatchChunkPackets, false, 4},
+		{"another track", 2, 16, flacBatchChunkPackets, false, 1},
+		{"busy batch", 6, 32, flacBatchChunkPackets, false, 1},
+		{"memory limit", 1, 8, flacBatchChunkPackets, true, 1},
+		{"one CPU", 1, 1, flacBatchChunkPackets, false, 1},
+		{"short wave", 1, 8, minPair - 1, false, 1},
+		{"empty wave", 1, 8, 0, false, 1},
+	} {
+		if got := resolveFLACWorkerCount(tc.active, tc.maxW, tc.packets, tc.constrained); got != tc.want {
+			t.Errorf("%s: got %d workers, want %d", tc.name, got, tc.want)
+		}
+	}
+}
+
 // Exercise the checkout/return operations directly. sync.Pool can discard
 // any Put (including under -race), so a test cannot depend on its hit rate.
 func TestFLACWorkerReuseAndRetirement(t *testing.T) {
@@ -157,16 +182,38 @@ func TestFLACWorkerWavesPreserveReplayGain(t *testing.T) {
 			// Grow, shrink and grow the active worker set, then finish with
 			// an irregular or short packet in the last wave.
 			var reference []byte
-			for _, workers := range []int{1, 4, 4} {
+			for _, run := range []struct {
+				workers int
+				compete bool
+			}{{1, false}, {4, false}, {4, true}} {
 				w, err := newFLACStreamWriter(cfg)
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer w.Abort()
+				first := w.workers[0]
+				dec, enc := first.dec, first.enc
+				// Force a sibling track to arrive and leave between waves,
+				// independent of concurrent tests and host limits.
+				if run.compete {
+					w.constrained = false
+				}
 				start := 0
-				for _, end := range []int{16, 24, 42} {
-					if err := w.WriteALACPackets(t.Context(), packets[start:end], start, workers); err != nil {
+				for wave, end := range []int{16, 24, 42} {
+					if run.compete {
+						active := [...]int{1, 2, 1}[wave]
+						err = w.writeWave(t.Context(), packets[start:end], start, active, run.workers)
+					} else {
+						err = w.WriteALACPackets(t.Context(), packets[start:end], start, run.workers)
+					}
+					if err != nil {
 						t.Fatal(err)
+					}
+					if want := [...]int{4, 1, 4}[wave]; run.compete && len(w.workers) != want {
+						t.Fatalf("wave %d: retained %d workers, want %d", wave, len(w.workers), want)
+					}
+					if w.workers[0] != first || first.dec != dec || first.enc != enc {
+						t.Fatalf("wave %d rebuilt the sequential codecs", wave)
 					}
 					start = end
 				}

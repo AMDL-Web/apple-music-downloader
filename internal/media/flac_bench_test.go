@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
@@ -84,6 +85,48 @@ func BenchmarkFLACStreamReplayGain(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// Four tracks share immutable input, but own their output files and encoders.
+// Repeat full waves so the scheduler sees both overlap and the last track.
+func BenchmarkConcurrentFLACStreams(b *testing.B) {
+	packets := make([][]byte, flacBatchChunkPackets)
+	for i := range packets {
+		packets[i] = buildTestALACEscapePacket(flacEncoderBlockSize, 24, i*flacEncoderBlockSize, false)
+	}
+	dir := b.TempDir()
+	var tracks [4]flacStreamConfig
+	for i := range tracks {
+		tracks[i] = flacStreamConfig{
+			dstPath:    filepath.Join(dir, fmt.Sprintf("track-%d.flac", i)),
+			alacParams: ammp4.ALACParams{MaxSamplesPerFrame: flacEncoderBlockSize, Channels: 2, SampleSize: 24, SampleRate: 48000},
+			sampleRate: 48000, compressionLevel: 5, measureReplayGain: true, estSeconds: 33,
+		}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		var wg sync.WaitGroup
+		for _, cfg := range tracks {
+			wg.Go(func() {
+				w, err := newFLACStreamWriter(cfg)
+				if err != nil {
+					b.Error(err)
+					return
+				}
+				defer w.Abort()
+				for i := range 3 {
+					if err := w.WriteALACPackets(b.Context(), packets, i*len(packets), 0); err != nil {
+						b.Error(err)
+						return
+					}
+				}
+				if res, err := w.Finalize(); err != nil || res.Loudness == nil {
+					b.Errorf("missing loudness or failed encode: %v", err)
+				}
+			})
+		}
+		wg.Wait()
 	}
 }
 
