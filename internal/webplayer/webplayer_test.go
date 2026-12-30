@@ -5,17 +5,24 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
+	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/activity"
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
+	"github.com/SyngUp/amcore-hiro-go/fairplay"
 	"github.com/SyngUp/amcore-hiro-go/hls"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 	"github.com/SyngUp/amcore-hiro-go/playback/stereo"
+	"github.com/SyngUp/amcore-hiro-go/schedule"
+	amwrapper "github.com/SyngUp/amcore-hiro-go/wrapper"
 
 	"amdl/internal/config"
 	"amdl/internal/media"
@@ -48,6 +55,23 @@ func TestOnlineQualityErrorMapping(t *testing.T) {
 	timeoutErr := classifyOnlineError(context.DeadlineExceeded)
 	if Category(timeoutErr) != "timeout" || StatusCode(timeoutErr) != http.StatusGatewayTimeout || !errors.Is(timeoutErr, context.DeadlineExceeded) {
 		t.Fatalf("deadline = %v, want 504 timeout preserving DeadlineExceeded", timeoutErr)
+	}
+	for _, tc := range []struct {
+		name     string
+		err      error
+		category string
+		status   int
+	}{
+		{"signIn", amcore.ErrSessionExpired, "account", http.StatusForbidden},
+		{"setup", amcore.ErrSubscriptionInactive, "account", http.StatusForbidden},
+		{"unavailable", amcore.ErrRegionalUnavailable, "quality", http.StatusNotAcceptable},
+		{"rateLimited", ampapi.RequestError{StatusCode: http.StatusTooManyRequests}, "rateLimited", http.StatusTooManyRequests},
+		{"network", io.ErrUnexpectedEOF, "network", http.StatusServiceUnavailable},
+	} {
+		got := classifyOnlineError(tc.err)
+		if Category(got) != tc.category || StatusCode(got) != tc.status {
+			t.Errorf("%s: classifyOnlineError = (%q, %d), want (%q, %d)", tc.name, Category(got), StatusCode(got), tc.category, tc.status)
+		}
 	}
 }
 
@@ -419,4 +443,200 @@ func TestNewOwnerHTTPClientEnforcesRedirectParity(t *testing.T) {
 			}
 		})
 	}
+}
+
+type countingKeyProvider struct {
+	mu    sync.Mutex
+	calls []string
+	fn    func(ctx context.Context, songID, keyURI string) (*fairplay.Key, error)
+}
+
+func (p *countingKeyProvider) Key(ctx context.Context, songID, keyURI string) (*fairplay.Key, error) {
+	p.mu.Lock()
+	p.calls = append(p.calls, songID)
+	p.mu.Unlock()
+	return p.fn(ctx, songID, keyURI)
+}
+
+func TestFetchSingleKeyPrefetchFallbackContract(t *testing.T) {
+	t.Parallel()
+	goodKey, err := fairplay.NewKey([]byte("0123456789abcdef"), []byte("fedcba9876543210"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("prefetch context skips songID fallback on PrefetchAdamID failure", func(t *testing.T) {
+		t.Parallel()
+		stub := &countingKeyProvider{
+			fn: func(_ context.Context, songID, _ string) (*fairplay.Key, error) {
+				if songID == amcore.PrefetchAdamID {
+					return nil, errors.New("prefetch key miss")
+				}
+				return goodKey, nil
+			},
+		}
+		if _, err := fetchSingleKey(schedule.WithPrefetch(t.Context()), stub, "987654", hls.PrefetchKey); err == nil {
+			t.Fatal("expected prefetch key failure")
+		}
+		if want := []string{amcore.PrefetchAdamID}; !reflect.DeepEqual(stub.calls, want) {
+			t.Fatalf("Key calls under WithPrefetch = %v, want %v", stub.calls, want)
+		}
+	})
+
+	t.Run("upstream cooldown skips songID fallback even in foreground", func(t *testing.T) {
+		t.Parallel()
+		stub := &countingKeyProvider{
+			fn: func(_ context.Context, songID, _ string) (*fairplay.Key, error) {
+				if songID == amcore.PrefetchAdamID {
+					return nil, ampapi.RequestError{StatusCode: http.StatusTooManyRequests, RetryAfter: 5 * time.Second}
+				}
+				return goodKey, nil
+			},
+		}
+		if _, err := fetchSingleKey(t.Context(), stub, "987654", hls.PrefetchKey); err == nil {
+			t.Fatal("expected cooldown error")
+		}
+		if want := []string{amcore.PrefetchAdamID}; !reflect.DeepEqual(stub.calls, want) {
+			t.Fatalf("Key calls on cooldown = %v, want %v", stub.calls, want)
+		}
+	})
+
+	t.Run("foreground request falls back to songID on PrefetchAdamID failure", func(t *testing.T) {
+		t.Parallel()
+		stub := &countingKeyProvider{
+			fn: func(_ context.Context, songID, _ string) (*fairplay.Key, error) {
+				if songID == amcore.PrefetchAdamID {
+					return nil, errors.New("prefetch key miss")
+				}
+				return goodKey, nil
+			},
+		}
+		got, err := fetchSingleKey(t.Context(), stub, "987654", hls.PrefetchKey)
+		if err != nil || got != goodKey {
+			t.Fatalf("foreground fallback = (%v, %v), want goodKey", got, err)
+		}
+		if want := []string{amcore.PrefetchAdamID, "987654"}; !reflect.DeepEqual(stub.calls, want) {
+			t.Fatalf("Key calls in foreground = %v, want %v", stub.calls, want)
+		}
+	})
+
+	t.Run("Resolve Ahead true avoids second key call on PrefetchKey failure", func(t *testing.T) {
+		t.Parallel()
+		aesKey := base64.RawStdEncoding.EncodeToString([]byte("0123456789abcdef"))
+		aesIV := base64.RawStdEncoding.EncodeToString([]byte("fedcba9876543210"))
+
+		var cdnURL string
+		cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/master.m3u8":
+				w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+				_, _ = w.Write([]byte(`#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio-alac-stereo-44100-16",NAME="Stereo",DEFAULT=YES,AUTOSELECT=YES,URI="` + cdnURL + `/media.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=900000,CODECS="alac",AUDIO="audio-alac-stereo-44100-16"
+` + cdnURL + `/media.m3u8
+`))
+			case "/media.m3u8":
+				w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+				_, _ = w.Write([]byte(`#EXTM3U
+#EXT-X-VERSION:7
+#EXT-X-TARGETDURATION:4
+#EXT-X-MAP:URI="` + cdnURL + `/track.m4a",BYTERANGE="128@0"
+#EXT-X-KEY:METHOD=SAMPLE-AES,URI="` + hls.PrefetchKey + `",KEYFORMAT="com.apple.streamingkeydelivery"
+#EXTINF:4.0,
+#EXT-X-BYTERANGE:1024@128
+` + cdnURL + `/track.m4a
+#EXT-X-ENDLIST
+`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer cdn.Close()
+		cdnURL = cdn.URL
+
+		var (
+			mu       sync.Mutex
+			keyCalls int
+		)
+		rw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/m3u8":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code": 0, "msg": "SUCCESS",
+					"data": map[string]any{"m3u8": cdnURL + "/master.m3u8"},
+				})
+			case "/key":
+				mu.Lock()
+				keyCalls++
+				call := keyCalls
+				mu.Unlock()
+				// First /key attempt of each Resolve fails non-retryably; a foreground
+				// fallback invokes /key a second time and succeeds.
+				if call == 1 {
+					w.WriteHeader(http.StatusBadRequest)
+					_ = json.NewEncoder(w).Encode(map[string]any{"code": 400, "msg": "prefetch unavailable"})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code": 0, "msg": "SUCCESS",
+					"data": map[string]any{"arch": "aes128cbc", "key": aesKey, "iv": aesIV},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer rw.Close()
+
+		pool, err := wrapper.Open(t.TempDir(), wrapper.OpenOptions{
+			KeyCacheDir: t.TempDir(),
+			Wrapper:     config.WrapperConfig{Enabled: true, Address: rw.URL},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Close()
+
+		svc := New(Config{Pool: pool})
+		defer svc.Close()
+
+		// Speculative Ahead resolve must not burn a second /key call on PrefetchAdamID failure.
+		if _, err := svc.Resolve(t.Context(), playerrpc.ResolveRequest{SongID: "123456", Storefront: "jp", Level: "lossless", Ahead: true}); err == nil {
+			t.Fatal("expected Ahead Resolve to fail when PrefetchAdamID fails")
+		}
+		mu.Lock()
+		aheadCalls := keyCalls
+		keyCalls = 0
+		mu.Unlock()
+		if aheadCalls != 1 {
+			t.Fatalf("Ahead Resolve /key calls = %d, want 1", aheadCalls)
+		}
+
+		// Foreground resolve falls back after the first PrefetchKey failure and succeeds on call 2.
+		res, err := svc.Resolve(t.Context(), playerrpc.ResolveRequest{SongID: "123456", Storefront: "jp", Level: "lossless", Ahead: false})
+		if err != nil || len(res.Keys) != 1 {
+			t.Fatalf("foreground Resolve = (%+v, %v), want 1 key", res, err)
+		}
+		mu.Lock()
+		fgCalls := keyCalls
+		mu.Unlock()
+		if fgCalls != 2 {
+			t.Fatalf("foreground Resolve /key calls = %d, want 2", fgCalls)
+		}
+	})
+
+	t.Run("wrapper 429 without Retry-After skips songID fallback", func(t *testing.T) {
+		t.Parallel()
+		stub := &countingKeyProvider{
+			fn: func(_ context.Context, _, _ string) (*fairplay.Key, error) {
+				return nil, &amwrapper.ReplyError{Endpoint: "/key", HTTPStatus: http.StatusTooManyRequests, Msg: "rate limited"}
+			},
+		}
+		if _, err := fetchSingleKey(t.Context(), stub, "song-429", hls.PrefetchKey); err == nil {
+			t.Fatal("expected 429 error")
+		}
+		if want := []string{amcore.PrefetchAdamID}; !reflect.DeepEqual(stub.calls, want) {
+			t.Fatalf("429 without Retry-After calls = %v, want %v (no songID fallback)", stub.calls, want)
+		}
+	})
 }

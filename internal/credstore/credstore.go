@@ -167,13 +167,12 @@ func openWithVault(opts OpenOptions) (*Store, error) {
 	kek, err := opts.Vault.Get(keyName)
 	if err == nil {
 		if len(kek) != kekSize {
-			clear(kek)
 			if opts.Logger != nil {
 				opts.Logger.Warn("credential vault returned key with unexpected length; degrading to file_0600", "length", len(kek))
 			}
 			return &Store{status: Status{Mode: ModeFile0600, DegradedReason: "vault_invalid_key"}}, nil
 		}
-		return newEncryptedStore(opts.Vault.Mode(), kek)
+		return newEncryptedStore(opts.Vault.Mode(), bytes.Clone(kek))
 	}
 
 	if !errors.Is(err, ErrSecretNotFound) {
@@ -189,7 +188,7 @@ func openWithVault(opts OpenOptions) (*Store, error) {
 		clear(newKEK)
 		return nil, fmt.Errorf("credstore: generate master key: %w", err)
 	}
-	createErr := opts.Vault.Create(keyName, newKEK)
+	createErr := opts.Vault.Create(keyName, bytes.Clone(newKEK))
 	if createErr == nil {
 		return newEncryptedStore(opts.Vault.Mode(), newKEK)
 	}
@@ -205,13 +204,12 @@ func openWithVault(opts OpenOptions) (*Store, error) {
 			return &Store{status: Status{Mode: ModeFile0600, DegradedReason: reason}}, nil
 		}
 		if len(kek) != kekSize {
-			clear(kek)
 			if opts.Logger != nil {
 				opts.Logger.Warn("credential vault re-read returned key with unexpected length; degrading to file_0600", "length", len(kek))
 			}
 			return &Store{status: Status{Mode: ModeFile0600, DegradedReason: "vault_invalid_key"}}, nil
 		}
-		return newEncryptedStore(opts.Vault.Mode(), kek)
+		return newEncryptedStore(opts.Vault.Mode(), bytes.Clone(kek))
 	}
 
 	reason := vaultDegradedReason(createErr)

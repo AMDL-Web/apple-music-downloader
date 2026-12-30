@@ -247,9 +247,14 @@ func mapSearchSong(doc *ampapi.Document, raw *ampapi.Resource) Song {
 	if a.ExtendedAssetURLs != nil {
 		enhHLS = a.ExtendedAssetURLs.EnhancedHLS
 	}
+	var kind URLType
+	if raw.Type == "music-videos" || raw.Type == "library-music-videos" {
+		kind = TypeVideo
+	}
 	artistsData := searchRelated(doc, raw, "artists")
 	s := Song{
 		ID:                 raw.ID,
+		Kind:               kind,
 		Name:               a.Name,
 		ArtistName:         a.ArtistName,
 		Artists:            resourceArtistNames(artistsData),

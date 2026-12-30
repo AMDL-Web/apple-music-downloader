@@ -91,9 +91,9 @@ func (a *App) ExportAccountBundle(selector, defaultName string, done func(savedN
 }
 
 // ImportAccountBundle opens a native file picker (allowing one .zip bundle or
-// multiple raw .json credential files) off the UI thread without holding a
-// backend borrow, unpacks and validates the files, and imports them in-process
-// after re-checking both backend generation and binding ID.
+// multiple raw .json/.sids credential files) off the UI thread without holding
+// a backend borrow, unpacks and validates the files, and imports them
+// in-process after re-checking both backend generation and binding ID.
 func (a *App) ImportAccountBundle(done func(res appui.AccountImportResult)) {
 	if done == nil {
 		return
@@ -116,8 +116,8 @@ func (a *App) ImportAccountBundle(done func(res appui.AccountImportResult)) {
 			Title:    title,
 			Multiple: true,
 			Filters: []mygo.FileFilter{{
-				Name:       "Account credentials (.zip, .json)",
-				Extensions: []string{"zip", "json"},
+				Name:       "Account credentials (.zip, .json, .sids)",
+				Extensions: []string{"zip", "json", "sids"},
 			}},
 		})
 		if err != nil {

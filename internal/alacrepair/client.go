@@ -559,48 +559,21 @@ func FormatAlacRepairedTag(ch *ammp4.ALACTrackChallenge, via string, repairedAt 
 	if ch == nil || len(ch.Frames) == 0 {
 		return ""
 	}
-	spf := int64(ch.Params.MaxSamplesPerFrame)
-	if spf <= 0 {
-		spf = 4096
+	frames0 := make([]int, len(ch.Frames))
+	for i, fr := range ch.Frames {
+		frames0[i] = fr.Pkt0
 	}
-	sr := int(ch.Params.SampleRate)
-	limit := min(len(ch.Frames), 50)
-	parts := make([]string, 0, limit)
-	for _, fr := range ch.Frames[:limit] {
-		if sr > 0 {
-			sec := float64(int64(fr.Pkt0)*spf) / float64(sr)
-			parts = append(parts, fmt.Sprintf("#%d@%.3f", fr.Pkt0, sec))
-		} else {
-			parts = append(parts, fmt.Sprintf("#%d", fr.Pkt0))
-		}
+	if tag := ammp4.FormatALACRepairedTag(frames0, ch.Params.MaxSamplesPerFrame, int(ch.Params.SampleRate), via, "amdl", repairedAt); tag != "" {
+		return tag
 	}
-	framesStr := strings.Join(parts, ",")
-	if len(ch.Frames) > limit {
-		framesStr += ",…"
-	}
-	fields := []string{
-		"result=repaired",
-		fmt.Sprintf("repaired=%d", len(ch.Frames)),
-		"frames=" + framesStr,
-		"verified=proof_sha256",
-	}
-	if cleanVia := sanitizeTagToken(via); cleanVia != "" {
-		fields = append(fields, "via="+cleanVia)
-	}
-	if !repairedAt.IsZero() {
-		fields = append(fields, "at="+repairedAt.UTC().Format("2006-01-02T15:04:05Z"))
-	}
-	fields = append(fields, "by=amdl")
-	return strings.Join(fields, "; ")
-}
-
-func sanitizeTagToken(s string) string {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return ""
-	}
-	r := strings.NewReplacer(";", "", "=", "", "\r", "", "\n", "", " ", "", "\t", "")
-	return strings.TrimSpace(r.Replace(s))
+	return (ammp4.ALACRepairedTag{
+		Result:   "repaired",
+		Repaired: len(ch.Frames),
+		Verified: "proof_sha256",
+		Via:      via,
+		At:       repairedAt,
+		By:       "amdl",
+	}).String()
 }
 
 // NormalizeISRC validates and canonicalizes a 12-character ISRC (stripping

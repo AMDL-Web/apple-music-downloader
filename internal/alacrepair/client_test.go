@@ -333,6 +333,9 @@ func TestEndpointHostAndFormatAlacRepairedTag(t *testing.T) {
 	if got != want {
 		t.Fatalf("FormatAlacRepairedTag(with via) =\n  %q\nwant:\n  %q", got, want)
 	}
+	if parsed, ok := ammp4.ParseALACRepairedTag(got); !ok || parsed.Via != "repair.amdl.dev" || parsed.Repaired != 1 || len(parsed.Frames0) != 1 || parsed.Frames0[0] != 246 {
+		t.Fatalf("ammp4.ParseALACRepairedTag(%q) = (%+v, %v)", got, parsed, ok)
+	}
 	gotNoVia := FormatAlacRepairedTag(ch, "", ts)
 	wantNoVia := "result=repaired; repaired=1; frames=#246@22.848; verified=proof_sha256; at=2026-12-25T21:20:36Z; by=amdl"
 	if gotNoVia != wantNoVia {

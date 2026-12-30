@@ -159,3 +159,37 @@ func TestRefreshLyricsSeparatesTagAndFile(t *testing.T) {
 		t.Fatalf("refresh wrote tag=%q and file=%q, want word timing only in tag and translation only in file", m.rewritten, file)
 	}
 }
+
+func TestRenderLyricsSelectsBCP47ScriptTrack(t *testing.T) {
+	t.Parallel()
+	const doc = `<tt xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Line">
+<head><metadata><iTunesMetadata>
+<translations>
+<translation xml:lang="zh-Hant"><text for="L1">繁體翻譯</text></translation>
+<translation xml:lang="zh-Hans"><text for="L1">简体翻译</text></translation>
+</translations>
+</iTunesMetadata></metadata></head>
+<body><div><p begin="1" end="2" itunes:key="L1">Hello</p></div></body></tt>`
+
+	cfg := config.Default().Download
+	cfg.EmbedLyrics = true
+	cfg.LyricsExtras = []string{"translation"}
+
+	for _, tc := range []struct {
+		lang string
+		want string
+		skip string
+	}{
+		{lang: "zh-Hans-CN", want: "简体翻译", skip: "繁體翻譯"},
+		{lang: "zh-Hans_CN", want: "简体翻译", skip: "繁體翻譯"},
+		{lang: "zh_Hant_TW", want: "繁體翻譯", skip: "简体翻译"},
+	} {
+		out, err := renderLyrics(doc, cfg, tc.lang)
+		if err != nil || !out.valid {
+			t.Fatalf("renderLyrics(%q) = (%+v, %v), want valid lyrics", tc.lang, out, err)
+		}
+		if !strings.Contains(out.embedded, tc.want) || strings.Contains(out.embedded, tc.skip) {
+			t.Fatalf("renderLyrics(%q) = %q, want %q and not %q", tc.lang, out.embedded, tc.want, tc.skip)
+		}
+	}
+}

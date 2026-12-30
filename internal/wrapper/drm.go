@@ -5,15 +5,14 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
+	"amdl/internal/appleurl"
+
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
-	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 	amwrapper "github.com/SyngUp/amcore-hiro-go/wrapper"
 )
 
@@ -29,25 +28,13 @@ const (
 // disallowed URL (non-HTTP(S), non-Apple host, or unsafe redirect).
 var ErrUnsafeRemoteURL = amwrapper.ErrUnsafeRemoteURL
 
-var (
-	drmIPv4Loopback = netip.MustParseAddr("127.0.0.1")
-	drmIPv6Loopback = netip.MustParseAddr("::1")
-)
-
-type drmGuardedTransport struct {
-	base *http.Transport
-}
-
-func (t *drmGuardedTransport) SSRFGuarded() bool { return true }
-
-func (t *drmGuardedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req == nil || req.URL == nil {
-		return nil, fmt.Errorf("%w: missing request URL", ErrUnsafeRemoteURL)
+func drmRemoteURLPolicy(requireAppleHost bool) appleurl.Policy {
+	return appleurl.Policy{
+		AllowedSuffixes:  appleurl.DRMHostSuffixes,
+		MaxRedirects:     maxDRMRedirects,
+		ErrUnsafe:        ErrUnsafeRemoteURL,
+		RequireAppleHost: requireAppleHost,
 	}
-	if _, err := validateAppleDRMURL(req.URL.String(), false); err != nil {
-		return nil, err
-	}
-	return t.base.RoundTrip(req)
 }
 
 var defaultDRMHTTPClient = newDefaultDRMHTTPClient()
@@ -67,188 +54,12 @@ func newDefaultDRMHTTPClient() *http.Client {
 		TLSHandshakeTimeout:   drmHTTPTLSHandshakeTimeout,
 		ResponseHeaderTimeout: drmHTTPResponseHeaderTimeout,
 	}
+	policy := drmRemoteURLPolicy(true)
 	return &http.Client{
 		Timeout:       drmHTTPTimeout,
-		Transport:     &drmGuardedTransport{base: tr},
-		CheckRedirect: checkDRMRedirect,
+		Transport:     appleurl.NewGuardedTransport(tr, policy),
+		CheckRedirect: policy.CheckRedirect,
 	}
-}
-
-func canonicalDRMHost(host string) string {
-	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-}
-
-func isExplicitLoopbackDRMHost(rawHost string) bool {
-	h := strings.ToLower(strings.TrimSpace(rawHost))
-	if h == "localhost" {
-		return true
-	}
-	addr, err := netip.ParseAddr(h)
-	if err != nil || !addr.IsValid() || addr.Zone() != "" || addr.Is4In6() {
-		return false
-	}
-	return addr == drmIPv4Loopback || addr == drmIPv6Loopback
-}
-
-func isValidPublicDRMHostname(host string) bool {
-	if host == "" || len(host) > 253 || !strings.Contains(host, ".") {
-		return false
-	}
-	labels := strings.Split(host, ".")
-	for _, label := range labels {
-		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
-			return false
-		}
-		for i := 0; i < len(label); i++ {
-			c := label[i]
-			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
-				return false
-			}
-		}
-	}
-	tld := labels[len(labels)-1]
-	if strings.HasPrefix(tld, "0x") {
-		return false
-	}
-	allDigits := true
-	for i := 0; i < len(tld); i++ {
-		if tld[i] < '0' || tld[i] > '9' {
-			allDigits = false
-			break
-		}
-	}
-	return !allDigits
-}
-
-func isAppleDRMCDNHost(host string) bool {
-	h := canonicalDRMHost(host)
-	if !isValidPublicDRMHostname(h) {
-		return false
-	}
-	for _, suffix := range []string{
-		".apple.com",
-		".cdn-apple.com",
-		".mzstatic.com",
-		".aaplimg.com",
-		".akamaized.net",
-		".akadns.net",
-		".icloud.com",
-		".shazam.com",
-	} {
-		if len(h) > len(suffix) && strings.HasSuffix(h, suffix) {
-			return true
-		}
-	}
-	return false
-}
-
-func validateDRMURLSyntax(rawURL string) (*url.URL, error) {
-	trimmed := strings.TrimSpace(rawURL)
-	if trimmed == "" || strings.ContainsFunc(trimmed, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
-		return nil, fmt.Errorf("%w: invalid URL syntax", ErrUnsafeRemoteURL)
-	}
-	u, err := url.Parse(trimmed)
-	if err != nil {
-		return nil, fmt.Errorf("%w: malformed URL", ErrUnsafeRemoteURL)
-	}
-	scheme := strings.ToLower(u.Scheme)
-	if (scheme != "http" && scheme != "https") || u.Opaque != "" || u.Host == "" || u.Hostname() == "" {
-		return nil, fmt.Errorf("%w: scheme must be http or https with a host", ErrUnsafeRemoteURL)
-	}
-	if u.User != nil {
-		return nil, fmt.Errorf("%w: embedded credentials are not allowed", ErrUnsafeRemoteURL)
-	}
-	if strings.Contains(u.Host, `\`) || strings.HasSuffix(u.Host, ":") {
-		return nil, fmt.Errorf("%w: invalid host or port", ErrUnsafeRemoteURL)
-	}
-	if port := u.Port(); port != "" {
-		n, err := strconv.Atoi(port)
-		if err != nil || n < 1 || n > 65535 {
-			return nil, fmt.Errorf("%w: invalid port", ErrUnsafeRemoteURL)
-		}
-	}
-	return u, nil
-}
-
-func validateAppleDRMURL(rawURL string, allowLoopback bool) (*url.URL, error) {
-	u, err := validateDRMURLSyntax(rawURL)
-	if err != nil {
-		return nil, err
-	}
-	rawHost := u.Hostname()
-	if allowLoopback && isExplicitLoopbackDRMHost(rawHost) {
-		return u, nil
-	}
-	host := canonicalDRMHost(rawHost)
-	if !isAppleDRMCDNHost(host) {
-		return nil, fmt.Errorf("%w: disallowed host %q", ErrUnsafeRemoteURL, host)
-	}
-	return u, nil
-}
-
-func effectiveDRMPort(u *url.URL) string {
-	if p := u.Port(); p != "" {
-		return p
-	}
-	if strings.EqualFold(u.Scheme, "https") {
-		return "443"
-	}
-	return "80"
-}
-
-func sameDRMOriginOrUpgrade(prev, next *url.URL) bool {
-	if canonicalDRMHost(prev.Hostname()) != canonicalDRMHost(next.Hostname()) {
-		return false
-	}
-	if effectiveDRMPort(prev) == effectiveDRMPort(next) {
-		return true
-	}
-	return strings.EqualFold(prev.Scheme, "http") && effectiveDRMPort(prev) == "80" &&
-		strings.EqualFold(next.Scheme, "https") && effectiveDRMPort(next) == "443"
-}
-
-func isStandardDRMPort(u *url.URL) bool {
-	p := u.Port()
-	return p == "" || p == "80" || p == "443"
-}
-
-func checkDRMRedirect(req *http.Request, via []*http.Request) error {
-	if len(via) >= maxDRMRedirects {
-		return fmt.Errorf("%w: too many redirects", ErrUnsafeRemoteURL)
-	}
-	if req == nil || req.URL == nil {
-		return fmt.Errorf("%w: missing redirect URL", ErrUnsafeRemoteURL)
-	}
-	if _, err := validateAppleDRMURL(req.URL.String(), false); err != nil {
-		return err
-	}
-	if len(via) == 0 || via[len(via)-1] == nil || via[len(via)-1].URL == nil {
-		return nil
-	}
-	prev := via[len(via)-1].URL
-	if strings.EqualFold(prev.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
-		return fmt.Errorf("%w: HTTPS to HTTP redirect downgrade blocked", ErrUnsafeRemoteURL)
-	}
-	if !sameDRMOriginOrUpgrade(prev, req.URL) {
-		if !isAppleDRMCDNHost(prev.Hostname()) || !isAppleDRMCDNHost(req.URL.Hostname()) || !isStandardDRMPort(req.URL) {
-			return fmt.Errorf("%w: cross-host redirect from %s to %s blocked", ErrUnsafeRemoteURL, prev.Host, req.URL.Host)
-		}
-	}
-	if canonicalDRMHost(prev.Hostname()) != canonicalDRMHost(req.URL.Hostname()) ||
-		effectiveDRMPort(prev) != effectiveDRMPort(req.URL) ||
-		!strings.EqualFold(prev.Scheme, req.URL.Scheme) {
-		for _, h := range []string{
-			"Authorization",
-			"Cookie",
-			"Proxy-Authorization",
-			"Media-User-Token",
-			"X-Apple-Music-User-Token",
-			"Referer",
-		} {
-			req.Header.Del(h)
-		}
-	}
-	return nil
 }
 
 // AllowsLoopbackRemoteURLs reports whether the active remote wrapper targets a
@@ -272,47 +83,29 @@ func (c *Client) AllowsLoopbackRemoteURLs() bool {
 	if err != nil {
 		return false
 	}
-	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
-	if host == "localhost" {
-		return true
-	}
-	ip, err := netip.ParseAddr(host)
-	return err == nil && ip.IsValid() && ip.Zone() == "" && ip.Unmap().IsLoopback()
+	return appleurl.IsExplicitLoopbackHost(u.Hostname())
 }
 
 func (c *Client) enforcesPublicRemoteURLs() bool {
-	if c == nil || c.httpClient == nil || c.httpClient == http.DefaultClient {
+	if c == nil {
 		return true
 	}
-	if g, ok := c.httpClient.Transport.(interface{ SSRFGuarded() bool }); ok && g.SSRFGuarded() {
-		return true
-	}
-	switch c.httpClient.Transport.(type) {
-	case *drmGuardedTransport, *cdnhttp.ProxyTransport, *cdnhttp.EdgeTransport:
-		return true
-	default:
-		return false
-	}
+	return appleurl.IsGuardedClient(c.httpClient)
 }
 
 func (c *Client) validateRemoteWebPlaybackVideo(vid ampapi.WebPlaybackVideo) error {
 	allowLoopback := c.AllowsLoopbackRemoteURLs()
-	check := validateDRMURLSyntax
-	if c.enforcesPublicRemoteURLs() {
-		check = func(raw string) (*url.URL, error) {
-			return validateAppleDRMURL(raw, allowLoopback)
-		}
-	}
-	if _, err := check(vid.HLSPlaylistURL); err != nil {
+	policy := drmRemoteURLPolicy(c.enforcesPublicRemoteURLs())
+	if _, err := policy.ValidateURL(vid.HLSPlaylistURL, allowLoopback); err != nil {
 		return fmt.Errorf("remote webPlayback m3u8: %w", err)
 	}
 	if strings.TrimSpace(vid.KeyServerURL) != "" {
-		if _, err := check(vid.KeyServerURL); err != nil {
+		if _, err := policy.ValidateURL(vid.KeyServerURL, allowLoopback); err != nil {
 			return fmt.Errorf("remote webPlayback keyServer: %w", err)
 		}
 	}
 	if strings.TrimSpace(vid.KeyCertURL) != "" {
-		if _, err := check(vid.KeyCertURL); err != nil {
+		if _, err := policy.ValidateURL(vid.KeyCertURL, allowLoopback); err != nil {
 			return fmt.Errorf("remote webPlayback keyCert: %w", err)
 		}
 	}

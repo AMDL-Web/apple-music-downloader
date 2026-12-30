@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
@@ -95,18 +96,6 @@ func (d *Downloader) fairPlayProviderFor(ctx context.Context) (fairPlayMVKeyProv
 func (d *Downloader) builtInFairPlayAvailableFor(ctx context.Context) bool {
 	_, ok := d.fairPlayProviderFor(ctx)
 	return ok
-}
-
-func fairPlayKeyAndIV(km *amcore.KeyMaterial) (key, iv []byte) {
-	if km == nil || km.Key == nil {
-		return nil, nil
-	}
-	key = km.Key.KeyBytes()
-	iv = km.Key.IVBytes()
-	if len(iv) == 0 && len(km.ContentIV) > 0 {
-		iv = append([]byte(nil), km.ContentIV...)
-	}
-	return key, iv
 }
 
 // SetDRM attaches the DRM credential pool and live license provider to d.
@@ -194,7 +183,10 @@ func acquireFairPlayKey(
 	if err != nil {
 		return nil, nil, err
 	}
-	k, iv := fairPlayKeyAndIV(km)
+	if km == nil || km.Key == nil {
+		return nil, nil, errors.New("fairplay returned empty key material")
+	}
+	k, iv := km.Key.KeyBytes(), km.Key.IVBytes()
 	if len(k) == 0 {
 		return nil, nil, errors.New("fairplay returned empty key material")
 	}
@@ -765,64 +757,54 @@ func isRetryableHLSSegmentErr(err error) bool {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
-	if errors.Is(err, errTransferStalled) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+	if errors.Is(err, errTransferStalled) || errors.Is(err, hls.ErrVideoStalled) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
+	}
+	var hlsStatusErr *hls.HTTPStatusError
+	if errors.As(err, &hlsStatusErr) {
+		return hlsStatusErr.Retryable()
+	}
+	var cdnHTTPErr *cdnhttp.HTTPError
+	if errors.As(err, &cdnHTTPErr) {
+		return cdnHTTPErr.Retryable()
 	}
 	var ne net.Error
 	if errors.As(err, &ne) {
 		return true
 	}
-	msg := err.Error()
-	switch {
-	case strings.Contains(msg, "HTTP 400"), strings.Contains(msg, "HTTP 401"),
-		strings.Contains(msg, "HTTP 403"), strings.Contains(msg, "HTTP 404"),
-		strings.Contains(msg, "HTTP 410"):
-		return false
-	case strings.Contains(msg, "HTTP 429"), strings.Contains(msg, "HTTP 5"),
-		strings.Contains(msg, "incomplete "), strings.Contains(msg, "connection reset"),
-		strings.Contains(msg, "broken pipe"):
+	if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) {
 		return true
 	}
-	return false
+	msg := err.Error()
+	return strings.Contains(msg, "connection reset") || strings.Contains(msg, "broken pipe")
 }
 
-type stallResetWriter struct {
+type hlsProgressWriter struct {
 	w          io.Writer
-	timer      *time.Timer
-	timeout    time.Duration
-	lastReset  time.Time
 	onBytes    func(int64)
 	pendingOut int64
 	reported   int64
 }
 
-func (s *stallResetWriter) Write(p []byte) (int, error) {
-	n, err := s.w.Write(p)
-	if n > 0 {
-		if s.timer != nil && s.timeout > 0 {
-			now := time.Now()
-			if now.Sub(s.lastReset) >= 250*time.Millisecond {
-				s.timer.Reset(s.timeout)
-				s.lastReset = now
-			}
-		}
-		if s.onBytes != nil {
-			s.pendingOut += int64(n)
-			if s.pendingOut >= hlsProgressStepBytes {
-				s.onBytes(s.pendingOut)
-				s.reported += s.pendingOut
-				s.pendingOut = 0
-			}
+func (p *hlsProgressWriter) Write(b []byte) (int, error) {
+	n, err := p.w.Write(b)
+	if n > 0 && p.onBytes != nil {
+		p.pendingOut += int64(n)
+		if p.pendingOut >= hlsProgressStepBytes {
+			p.onBytes(p.pendingOut)
+			p.reported += p.pendingOut
+			p.pendingOut = 0
 		}
 	}
 	return n, err
 }
 
-func (s *stallResetWriter) flushPending() {
-	if s.onBytes != nil && s.pendingOut > 0 {
-		s.onBytes(s.pendingOut)
-		s.reported += s.pendingOut
-		s.pendingOut = 0
+func (p *hlsProgressWriter) flushPending() {
+	if p.onBytes != nil && p.pendingOut > 0 {
+		p.onBytes(p.pendingOut)
+		p.reported += p.pendingOut
+		p.pendingOut = 0
 	}
 }
 
@@ -881,32 +863,20 @@ func streamHLSSegmentWithRetry(
 		if attempt > 0 {
 			baseCtx = cdnhttp.WithHedgeDial(ctx, "")
 		}
-		attemptCtx, cancelAttempt := context.WithCancelCause(baseCtx)
-		var stallTimer *time.Timer
-		if stallTimeout > 0 {
-			stallTimer = time.AfterFunc(stallTimeout, func() {
-				cancelAttempt(errTransferStalled)
-			})
-		}
 		cw := &countingWriter{w: dst}
-		sw := &stallResetWriter{
-			w:         cw,
-			timer:     stallTimer,
-			timeout:   stallTimeout,
-			lastReset: time.Now(),
-			onBytes:   onBytes,
+		pw := &hlsProgressWriter{
+			w:       cw,
+			onBytes: onBytes,
 		}
-		serr := hls.StreamResource(attemptCtx, hc, segURL, br, sw)
-		if stallTimer != nil {
-			stallTimer.Stop()
-		}
-		cause := context.Cause(attemptCtx)
-		cancelAttempt(nil)
-		if serr != nil && errors.Is(cause, errTransferStalled) && ctx.Err() == nil {
-			serr = errTransferStalled
+		serr := hls.StreamResourceWithOptions(baseCtx, segURL, br, pw, hls.ResourceOptions{
+			HTTPClient:   hc,
+			StallTimeout: stallTimeout,
+		})
+		if serr != nil && errors.Is(serr, hls.ErrVideoStalled) && ctx.Err() == nil {
+			serr = fmt.Errorf("%w: %w", errTransferStalled, serr)
 		}
 		if serr == nil {
-			sw.flushPending()
+			pw.flushPending()
 			if ferr := finishDst(true); ferr != nil {
 				return 0, ferr
 			}
@@ -915,17 +885,17 @@ func streamHLSSegmentWithRetry(
 		_ = finishDst(false)
 		// Roll back only bytes already reported from this failed attempt so
 		// unreported bytes never inflate progress or bandwidth accounting.
-		sw.pendingOut = 0
-		if onBytes != nil && sw.reported > 0 {
-			onBytes(-sw.reported)
-			sw.reported = 0
+		pw.pendingOut = 0
+		if onBytes != nil && pw.reported > 0 {
+			onBytes(-pw.reported)
+			pw.reported = 0
 		}
 		lastErr = serr
 		if !isRetryableHLSSegmentErr(serr) || ctx.Err() != nil {
 			return 0, serr
 		}
 		if onRetry != nil {
-			onRetry(errors.Is(serr, errTransferStalled))
+			onRetry(errors.Is(serr, errTransferStalled) || errors.Is(serr, hls.ErrVideoStalled))
 		}
 	}
 	return 0, lastErr
@@ -1443,18 +1413,10 @@ func (d *Downloader) hlsHTTPClient() *http.Client {
 }
 
 func hlsVideoTierLabel(effectiveHeight int) string {
-	switch {
-	case effectiveHeight >= 2160:
-		return "2160p"
-	case effectiveHeight >= 1080:
-		return "1080p"
-	case effectiveHeight >= 720:
-		return "720p"
-	case effectiveHeight >= 480:
-		return "480p"
-	default:
-		return "sd"
+	if tier := hls.VideoQualityTier(0, effectiveHeight); tier != "" {
+		return tier
 	}
+	return "sd"
 }
 
 func hlsVideoCodecLabel(codecs string) string {

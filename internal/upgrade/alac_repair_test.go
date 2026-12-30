@@ -1634,6 +1634,38 @@ func TestALACRepairToolStealthMarkClearOfflineReconciliationAndNegativeCases(t *
 	})
 }
 
+func TestParseDiskAlacRepairedViaDelegatesToSDK(t *testing.T) {
+	t.Parallel()
+	if found, via := parseDiskAlacRepairedVia(ammp4.TrackTags{
+		Custom: map[string]string{
+			"AlacRepaired": "result=repaired; repaired=1; frames=#246@22.848; verified=proof_sha256; via=repair.amdl.dev; by=amdl",
+		},
+	}); !found || via != "repair.amdl.dev" {
+		t.Fatalf("canonical Custom = (%v, %q), want (true, repair.amdl.dev)", found, via)
+	}
+	if found, via := parseDiskAlacRepairedVia(ammp4.TrackTags{
+		Custom: map[string]string{
+			"ALACREPAIRED": "result=repaired; repaired=2; frames=#1@0.093,#2@0.186; verified=proof_sha256; VIA=repair.example.com",
+		},
+	}); !found || via != "repair.example.com" {
+		t.Fatalf("case-insensitive Custom = (%v, %q), want (true, repair.example.com)", found, via)
+	}
+	if found, via := parseDiskAlacRepairedVia(ammp4.TrackTags{
+		MultiCustom: map[string][]string{
+			"AlacRepaired": {"not-a-tag", "result=repaired; repaired=1; verified=proof_sha256"},
+		},
+	}); !found || via != "" {
+		t.Fatalf("MultiCustom without via = (%v, %q), want (true, \"\")", found, via)
+	}
+	if found, via := parseDiskAlacRepairedVia(ammp4.TrackTags{
+		Custom: map[string]string{
+			"AlacRepaired": "result=damaged; noEnd=1; bad=#1@0.093:noEnd",
+		},
+	}); found || via != "" {
+		t.Fatalf("damaged value in AlacRepaired = (%v, %q), want (false, \"\")", found, via)
+	}
+}
+
 func buildTestALACEscapePkt(sampleBits, channels int, left, right []int32, corruptTail4 []byte) []byte {
 	n := len(left)
 	totalBits := 3 + 4 + 12 + 1 + 2 + 1 + n*channels*sampleBits + 3
