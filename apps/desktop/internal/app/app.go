@@ -30,6 +30,7 @@ import (
 	"amdl/apps/desktop/internal/shellcache"
 	"amdl/apps/desktop/internal/store"
 	appui "amdl/apps/desktop/internal/ui"
+	wallpaperui "amdl/apps/desktop/internal/ui/wallpaper"
 	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/buildinfo"
@@ -420,8 +421,14 @@ func (a *App) initView() error {
 	if !a.opts.BrowserConsole && a.demo == nil && runtime.GOOS != "js" {
 		a.cliStatus = cliinstall.Check()
 	}
+	if runtime.GOOS != "js" && a.demo == nil && dirs.Cache != "" {
+		a.view.InitWallpaperCache(wallpaperui.NewCache().WithDisk(filepath.Join(dirs.Cache, "wallpaper")), a.shellScope)
+	} else {
+		a.view.InitWallpaperCache(wallpaperui.NewCache(), a.shellScope)
+	}
 	a.view.Opaque = a.opaque()
 	a.appearance = appearanceOf(a.view)
+	a.prewarmActiveWallpaper()
 	a.applyInitialScreen()
 	return nil
 }
@@ -1143,9 +1150,6 @@ func (a *App) showWindow() {
 // in standalone mode.
 func (a *App) connect() {
 	initial := a.store.Client() == nil && a.gen == 0
-	if !initial {
-		a.disconnectPlayer()
-	}
 	a.gen++
 	gen := a.gen
 	a.startErr = ""
@@ -1156,12 +1160,18 @@ func (a *App) connect() {
 	a.shellScope = nextScope
 	if !initial {
 		if scopeChanged {
+			a.disconnectPlayer()
+			a.switchPlayerScope(nextScope)
+			if a.view != nil {
+				a.view.SetWallpaperScope(nextScope)
+			}
 			var nextSnap *shellcache.ScopeSnapshot
 			if snap, ok := a.shellCache.GetScope(nextScope); ok {
 				nextSnap = &snap
 			}
 			a.store.ConnectWithShell(nil, nextSnap)
 		} else {
+			a.rebindDisconnectPlayer()
 			a.store.Connect(nil)
 		}
 	}

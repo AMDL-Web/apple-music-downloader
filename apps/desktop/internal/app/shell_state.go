@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
+
 	"amdl/apps/desktop/internal/shellcache"
 	"amdl/apps/desktop/internal/updater"
 )
@@ -129,4 +131,23 @@ func (a *App) saveShellCache() {
 	if err := shellcache.Save(a.dirs.Data, a.shellCache); err != nil && a.log != nil {
 		a.log.Warn("shell state not saved", "error", err)
 	}
+}
+
+func (a *App) prewarmActiveWallpaper() {
+	if a.view == nil || a.demo != nil || runtime.GOOS == "js" {
+		return
+	}
+	dark := mygo.Theme.IsDark()
+	switch a.settings.Theme {
+	case "dark":
+		dark = true
+	case "light":
+		dark = false
+	}
+	if a.opts.Theme == "dark" {
+		dark = true
+	} else if a.opts.Theme == "light" {
+		dark = false
+	}
+	a.view.PrewarmActiveWallpaper(dark)
 }

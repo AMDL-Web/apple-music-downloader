@@ -104,6 +104,7 @@ func (a View) Layer() {
 		targetMemo := ui.NewMemo(func() wallTarget {
 			_ = a.RevThemes().Get()
 			_ = a.RevThemeDraft().Get()
+			_ = a.RevConn().Get()
 			th := a.ActiveThemeDef()
 			dark := a.IsDark(c)
 			if !uitheme.ThemeHasWallpaperFor(th, dark) {
@@ -114,7 +115,7 @@ func (a View) Layer() {
 			switch mode {
 			case "image":
 				u := a.WallpaperURLForSide(th, dark)
-				return wallTarget{mode: mode, url: u, key: u}
+				return wallTarget{mode: mode, url: u, key: StableImageKey(a.WallpaperScope(), u)}
 			case "album":
 				u := a.CurrentWallpaperCoverTpl()
 				k := u
@@ -242,17 +243,18 @@ func (a View) Layer() {
 					fetchFn = cl.FetchThemeAssetBytes
 				}
 				u := initTarget.url
-				ent, cachedErr := a.WallpaperCache().GetEntry(u, fetchFn, u, initBlur <= 0, func() {
+				cacheKey := initTarget.key
+				ent, cachedErr := a.WallpaperCache().GetEntry(cacheKey, fetchFn, u, initBlur <= 0, func() {
 					c.Post(func() {
 						if !alive {
 							return
 						}
 						cur := ui.Untrack(targetMemo.Get)
-						if cur.mode == "image" && cur.url == u {
-							ready, errText := a.WallpaperCache().GetCached(u)
+						if cur.mode == "image" && cur.key == cacheKey {
+							ready, errText := a.WallpaperCache().GetCached(cacheKey)
 							if a.WallpaperCache().HasImage(ready) {
 								if a.WallpaperCache().EntryFullErr(ready) != "" && blurMemo.Peek() <= 0 && a.WallpaperCache().EntryBitmap(ready) == nil {
-									a.SetWallpaperErr(u, locales.SettingsThemeWallpaperLoadFailed())
+									a.SetWallpaperErr(cur.url, locales.SettingsThemeWallpaperLoadFailed())
 								} else {
 									a.SetWallpaperErr("", "")
 								}
@@ -262,7 +264,7 @@ func (a View) Layer() {
 								if clearWallpaper != nil {
 									clearWallpaper()
 								}
-								a.SetWallpaperErr(u, locales.SettingsThemeWallpaperLoadFailed())
+								a.SetWallpaperErr(cur.url, locales.SettingsThemeWallpaperLoadFailed())
 							}
 						}
 						a.BumpSignal(a.RevWallpaper())
@@ -904,8 +906,8 @@ func (a View) Layer() {
 			if prevTarget.mode != t.mode || prevTarget.key != t.key || prevTarget.url != t.url {
 				switch prevTarget.mode {
 				case "image":
-					if prevTarget.url != "" {
-						a.WallpaperCache().ClearError(prevTarget.url)
+					if prevTarget.key != "" && prevTarget.key != t.key {
+						a.WallpaperCache().ClearError(prevTarget.key)
 					}
 				case "album":
 					if prevTarget.key != "" {
@@ -914,8 +916,8 @@ func (a View) Layer() {
 				}
 				switch t.mode {
 				case "image":
-					if t.url != "" {
-						a.WallpaperCache().ClearError(t.url)
+					if t.key != "" {
+						a.WallpaperCache().ClearError(t.key)
 					}
 				case "album":
 					if t.key != "" {
@@ -943,18 +945,19 @@ func (a View) Layer() {
 					fetchFn = cl.FetchThemeAssetBytes
 				}
 				u := t.url
+				cacheKey := t.key
 				needFull := blurMemo.Peek() <= 0
-				ent, cachedErr := a.WallpaperCache().GetEntry(u, fetchFn, u, needFull, func() {
+				ent, cachedErr := a.WallpaperCache().GetEntry(cacheKey, fetchFn, u, needFull, func() {
 					c.Post(func() {
 						if !alive {
 							return
 						}
 						cur := ui.Untrack(targetMemo.Get)
-						if cur.mode == "image" && cur.url == u {
-							ready, errText := a.WallpaperCache().GetCached(u)
+						if cur.mode == "image" && cur.key == cacheKey {
+							ready, errText := a.WallpaperCache().GetCached(cacheKey)
 							if a.WallpaperCache().HasImage(ready) {
 								if a.WallpaperCache().EntryFullErr(ready) != "" && blurMemo.Peek() <= 0 && a.WallpaperCache().EntryBitmap(ready) == nil {
-									a.SetWallpaperErr(u, locales.SettingsThemeWallpaperLoadFailed())
+									a.SetWallpaperErr(cur.url, locales.SettingsThemeWallpaperLoadFailed())
 								} else {
 									a.SetWallpaperErr("", "")
 								}
@@ -962,7 +965,7 @@ func (a View) Layer() {
 								present(wallID{mode: cur.mode, key: cur.key}, "", a.WallpaperCache().entryImage(ready), ready, false)
 							} else if errText != "" {
 								clearWallpaper()
-								a.SetWallpaperErr(u, locales.SettingsThemeWallpaperLoadFailed())
+								a.SetWallpaperErr(cur.url, locales.SettingsThemeWallpaperLoadFailed())
 							}
 						}
 						a.BumpSignal(a.RevWallpaper())

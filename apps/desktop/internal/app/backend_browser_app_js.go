@@ -58,6 +58,7 @@ func (a *App) startLocal(gen int, old *ownBackend) {
 			a.starting = false
 			if err != nil {
 				a.startErr = err.Error()
+				a.clearPendingDormant()
 				a.log.Error("browser worker backend did not start", "error", err)
 				return
 			}

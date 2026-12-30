@@ -509,6 +509,7 @@ type App struct {
 	panelH float32
 	// wallpapers caches decoded custom background image bitmaps.
 	wallpapers         *wallpaperCache
+	wallpaperScope     string
 	wallpaperPresented presentedWallpaper
 	wallpaperErrURL    string
 	wallpaperErrMsg    string

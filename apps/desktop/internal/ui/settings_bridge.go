@@ -339,6 +339,8 @@ func (h settingsHost) WallpaperErrFor(targetURL string) string {
 	return h.App.wallpaperErrFor(targetURL)
 }
 
+func (h settingsHost) WallpaperScope() string { return h.App.wallpaperScope }
+
 func (h settingsHost) Wallpapers() *wallpaperCache { return h.App.wallpapers }
 
 func (h settingsHost) WatchScroll(key string, st *ui.ScrollState) { h.App.watchScroll(key, st) }

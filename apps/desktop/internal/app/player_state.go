@@ -28,6 +28,7 @@ type playerStateStore struct {
 	playerLifecycleHooks
 	mu             sync.Mutex
 	dataDir        string
+	scope          string
 	latest         listening.Snapshot
 	latestAt       time.Time
 	latestPlaying  bool
@@ -89,13 +90,15 @@ func (a *App) loadInitialPlayerState() {
 	if !a.canPersistPlayer() {
 		return
 	}
+	scope := a.currentShellScope()
 	s := &a.player.state
 	s.mu.Lock()
 	s.dataDir = a.dirs.Data
+	s.scope = scope
 	s.stopped = false
 	s.mu.Unlock()
 
-	raw := loadPlayerStateRaw(a.dirs.Data)
+	raw := loadScopedPlayerStateRaw(a.dirs.Data, scope, true)
 	if snap, ok := listening.UnmarshalSnapshot(raw); ok {
 		if snap.Volume != nil {
 			a.setPlayerVolume(*snap.Volume)
@@ -103,14 +106,79 @@ func (a *App) loadInitialPlayerState() {
 		s.saveMu.Lock()
 		s.lastSaved = string(raw)
 		s.saveMu.Unlock()
+		_, _, idx, st, hasQ := snap.Normalized()
 		s.mu.Lock()
 		s.latest = snap
 		s.latestAt = time.Now()
 		s.latestPlaying = false
+		s.latestID = st.ID
+		s.latestIndex = idx
+		s.latestShuffle = st.Shuffle
+		s.latestRepeat = st.Repeat
+		s.latestHasQueue = hasQ
 		s.hasLatest = true
 		s.mu.Unlock()
 	}
 	s.install(a.flushOnLifecycle)
+}
+
+// switchPlayerScope isolates persisted and in-memory playback queues when
+// switching to a different backend target: flushes the outgoing target first,
+// clears memory and pending timers, and loads only the new target's own scope
+// (never adopting an unscoped legacy file across a target switch).
+func (a *App) switchPlayerScope(nextScope string) {
+	if !a.canPersistPlayer() {
+		return
+	}
+	s := &a.player.state
+	s.mu.Lock()
+	if s.saveTimer != nil {
+		s.saveTimer.Stop()
+		s.saveTimer = nil
+	}
+	s.mu.Unlock()
+	a.flushPlayerStateNow()
+
+	s.saveMu.Lock()
+	s.mu.Lock()
+	s.dataDir = a.dirs.Data
+	s.scope = nextScope
+	s.latest = listening.Snapshot{}
+	s.latestAt = time.Time{}
+	s.latestPlaying = false
+	s.latestID = ""
+	s.latestIndex = 0
+	s.latestShuffle = false
+	s.latestRepeat = 0
+	s.latestEnded = false
+	s.latestHasQueue = false
+	s.hasLatest = false
+	s.lastWrite = time.Time{}
+	s.lastSaved = ""
+	s.mu.Unlock()
+	s.saveMu.Unlock()
+
+	raw := loadScopedPlayerStateRaw(a.dirs.Data, nextScope, false)
+	if snap, ok := listening.UnmarshalSnapshot(raw); ok {
+		if snap.Volume != nil {
+			a.setPlayerVolume(*snap.Volume)
+		}
+		s.saveMu.Lock()
+		s.lastSaved = string(raw)
+		s.saveMu.Unlock()
+		_, _, idx, st, hasQ := snap.Normalized()
+		s.mu.Lock()
+		s.latest = snap
+		s.latestAt = time.Now()
+		s.latestPlaying = false
+		s.latestID = st.ID
+		s.latestIndex = idx
+		s.latestShuffle = st.Shuffle
+		s.latestRepeat = st.Repeat
+		s.latestHasQueue = hasQ
+		s.hasLatest = true
+		s.mu.Unlock()
+	}
 }
 
 func (a *App) restorePlayerIfReady() {
@@ -401,11 +469,15 @@ func (a *App) flushPlayerStateNow() {
 		return
 	}
 	dataDir := s.dataDir
+	scope := s.scope
 	snap := s.latest
 	playing := s.latestPlaying
 	at := s.latestAt
 	s.mu.Unlock()
 
+	if scope != "" {
+		snap.Scope = scope
+	}
 	if playing && len(snap.Tracks) > 0 {
 		if dt := time.Since(at); dt > 0 {
 			snap = snap.AdvancePosition(min(dt, 500*time.Millisecond))
@@ -425,7 +497,7 @@ func (a *App) flushPlayerStateNow() {
 		s.mu.Unlock()
 		return
 	}
-	if err := savePlayerStateRaw(dataDir, raw); err != nil {
+	if err := saveScopedPlayerStateRaw(dataDir, scope, raw); err != nil {
 		if a.log != nil {
 			a.log.Warn("save player state", "error", err)
 		}

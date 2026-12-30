@@ -924,11 +924,17 @@ func (a View) themeStudio(c *ui.Context) {
 								bg := ed.EnsureBackground()
 								u := strings.TrimSpace(ed.BgURLSig.Peek())
 								if a.Wallpapers() != nil {
+									scope := a.WallpaperScope()
 									if bg.ImageURL != "" {
 										a.Wallpapers().ClearError(bg.ImageURL)
+										a.Wallpapers().ClearError(wallpaperui.StableImageKey(scope, bg.ImageURL))
+									}
+									if bg.AssetID != "" {
+										a.Wallpapers().ClearError(wallpaperui.StableImageKey(scope, bg.AssetID))
 									}
 									if u != "" {
 										a.Wallpapers().ClearError(u)
+										a.Wallpapers().ClearError(wallpaperui.StableImageKey(scope, u))
 										if strings.HasPrefix(u, "/api/v1/themes/assets/") && a.Store() != nil && a.Store().Client() != nil {
 											a.Wallpapers().ClearError(strings.TrimRight(a.Store().Client().Base(), "/") + u)
 										}
@@ -1197,7 +1203,10 @@ func (a View) ChooseAndUploadWallpaper(c *ui.Context) {
 			if a.Wallpapers() == nil {
 				a.SetWallpaperCache(wallpaperui.NewCache())
 			}
-			a.Wallpapers().GetEntryFromBytes(a.Store().ThemeAssetURL(meta.AssetID), data, uitheme.ThemeBackgroundBlurFor(&ed.Draft, targetDark) <= 0, func() {
+			assetURL := a.Store().ThemeAssetURL(meta.AssetID)
+			stableKey := wallpaperui.StableImageKey(a.WallpaperScope(), assetURL)
+			a.Wallpapers().PutDisk(meta.AssetID, data)
+			a.Wallpapers().GetEntryFromBytes(stableKey, data, uitheme.ThemeBackgroundBlurFor(&ed.Draft, targetDark) <= 0, func() {
 				c.Post(func() { uikit.BumpSignal(a.RevWallpaper()) })
 			})
 			uikit.BumpSignal(a.RevThemeDraft())

@@ -4,8 +4,11 @@ package app
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"syscall/js"
+
+	"amdl/apps/desktop/internal/listening"
 )
 
 const (
@@ -20,20 +23,28 @@ type playerLifecycleHooks struct {
 
 func playerStateMaxBytes() int { return browserPlayerStateMaxBytes }
 
-func loadPlayerStateRaw(_ string) []byte {
+func browserPlayerStateKeyFor(scope string) string {
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		return browserPlayerStateKey
+	}
+	return browserPlayerStateKey + ":" + scope
+}
+
+func readBrowserStorageKey(key string) []byte {
 	defer func() { _ = recover() }()
 	storage := js.Global().Get("localStorage")
 	if storage.IsUndefined() || storage.IsNull() {
 		return nil
 	}
-	v := storage.Call("getItem", browserPlayerStateKey)
+	v := storage.Call("getItem", key)
 	if v.Type() != js.TypeString {
 		return nil
 	}
 	return []byte(v.String())
 }
 
-func savePlayerStateRaw(_ string, data []byte) (err error) {
+func writeBrowserStorageKey(key string, data []byte) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = errors.New("browser storage unavailable")
@@ -43,8 +54,49 @@ func savePlayerStateRaw(_ string, data []byte) (err error) {
 	if storage.IsUndefined() || storage.IsNull() {
 		return nil
 	}
-	storage.Call("setItem", browserPlayerStateKey, string(data))
+	storage.Call("setItem", key, string(data))
 	return nil
+}
+
+func loadPlayerStateRaw(_ string) []byte {
+	return readBrowserStorageKey(browserPlayerStateKey)
+}
+
+func loadScopedPlayerStateRaw(_ string, scope string, allowLegacyFallback bool) []byte {
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		return loadPlayerStateRaw("")
+	}
+	if raw := readBrowserStorageKey(browserPlayerStateKeyFor(scope)); len(raw) > 0 {
+		return raw
+	}
+	if !allowLegacyFallback {
+		return nil
+	}
+	raw := loadPlayerStateRaw("")
+	if len(raw) == 0 {
+		return nil
+	}
+	snap, ok := listening.UnmarshalSnapshot(raw)
+	if !ok {
+		return nil
+	}
+	if snap.Scope != "" && snap.Scope != scope {
+		return nil
+	}
+	return raw
+}
+
+func savePlayerStateRaw(_ string, data []byte) error {
+	return writeBrowserStorageKey(browserPlayerStateKey, data)
+}
+
+func saveScopedPlayerStateRaw(_ string, scope string, data []byte) error {
+	scope = strings.TrimSpace(scope)
+	if scope == "" {
+		return savePlayerStateRaw("", data)
+	}
+	return writeBrowserStorageKey(browserPlayerStateKeyFor(scope), data)
 }
 
 func (h *playerLifecycleHooks) install(flush func()) {

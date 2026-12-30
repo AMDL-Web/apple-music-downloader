@@ -153,6 +153,7 @@ func (a *App) startLocal(gen int, old *ownBackend) {
 			a.starting = false
 			if err != nil {
 				a.startErr = err.Error()
+				a.clearPendingDormant()
 				a.log.Error("this computer's backend did not start", "error", err)
 				if a.store != nil {
 					a.store.FailPendingDirectSubmits(err)
