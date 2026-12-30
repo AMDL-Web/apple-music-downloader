@@ -414,10 +414,11 @@ func (a *App) convertAlbums(running func() bool) {
 const (
 	convertRowHeight  = 46
 	convertSongHeight = 34
-	convertOpenWidth  = 30
+	convertOpenWidth  = 28
 )
 
-// convertRow is an album, or a song of one that is open.
+// convertRow is an album, or a song of one that is open. An album's box
+// chooses it and the rest of its row opens it; a song's whole row chooses it.
 func (a *App) convertRow(key string, running func() bool) {
 	s, rev := &a.convert, a.sig.revConvert
 	ref, ok := s.rows[key]
@@ -425,10 +426,10 @@ func (a *App) convertRow(key string, running func() bool) {
 		return
 	}
 	al, song := s.albums[ref.album], ref.track >= 0
-	label, height, indent := uikit.JoinParts([]string{al.Title, al.Group}), float32(convertRowHeight), float32(10)
+	label := uikit.JoinParts([]string{al.Title, al.Group})
 	if song {
 		name := filepath.Base(key)
-		label, height, indent = strings.TrimSuffix(name, filepath.Ext(name)), convertSongHeight, 38
+		label = strings.TrimSuffix(name, filepath.Ext(name))
 	}
 	on := ui.NewSignal(s.checked(key))
 	ui.Watch(func() ui.CheckState {
@@ -441,57 +442,67 @@ func (a *App) convertRow(key string, running func() bool) {
 			bumpSignal(rev)
 		}
 	})
-	ui.Row().Style(style.Padding(0, uikit.HeroPad-10), style.Align(style.Center)).Children(func() {
-		row := ui.CheckboxStateBase(on).Label(label).Disabled(running).Style(
-			style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Height(height), style.Padding(0, 10, 0, indent), style.Gap(12), style.Align(style.Center),
-			style.Radius(radiusControl), style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Wash)),
-		)
-		row.Children(func() {
-			convertBox(on)
-			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-				if song {
-					ui.Text(label).TooltipTruncated().Style(style.FontSize(13), style.SingleLine(true), style.Ellipsis("…"))
-					return
-				}
-				ui.Text(al.Title).TooltipTruncated().Style(style.FontSize(13), style.FontWeight(550), style.SingleLine(true), style.Ellipsis("…"))
-				if al.Group != "" {
-					ui.Text(al.Group).TooltipTruncated().Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
-				}
-			})
-			ui.Text(func() string {
-				_ = rev.Get()
-				var size int64
-				tracks := s.tracks(key)
-				for _, tr := range tracks {
-					size += tr.Size
-				}
-				if song {
-					return format.Bytes(size)
-				}
-				return uikit.JoinParts([]string{locales.ConvertSongs(len(tracks)), format.Bytes(size)})
-			}).Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.NoShrink(true))
-		})
-		if song {
-			ui.Box().Style(style.Width(convertOpenWidth), style.NoShrink(true)) // keeps sizes in one column
-			return
-		}
-		open := func() bool {
+	size := func() {
+		ui.Text(func() string {
 			_ = rev.Get()
-			return s.open[key]
-		}
-		ui.ButtonBase().Label(uikit.JoinParts([]string{locales.ConvertSongs(len(al.Tracks)), label})).Expanded(open).Style(
-			style.Width(convertOpenWidth), style.Height(convertOpenWidth), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center),
-			style.Radius(radiusControl), style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Wash)),
-		).OnClick(func() {
-			s.open[key] = !s.open[key]
-			bumpSignal(rev)
-		}).Children(func() {
-			ui.Icon(icChevron).Style(style.FontSize(14), style.TextColor(adaptiveInk.Muted), style.Dynamic(func() style.Attr {
-				if open() {
-					return style.Rotate(180)
-				}
-				return style.Rotate(0)
-			}))
+			var size int64
+			tracks := s.tracks(key)
+			for _, tr := range tracks {
+				size += tr.Size
+			}
+			if song {
+				return format.Bytes(size)
+			}
+			return uikit.JoinParts([]string{locales.ConvertSongs(len(tracks)), format.Bytes(size)})
+		}).Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.NoShrink(true))
+	}
+	if song {
+		ui.Box().Style(style.Padding(0, uikit.HeroPad-10)).Children(func() {
+			ui.CheckboxStateBase(on).Label(label).Disabled(running).Style(
+				style.Width(style.Fill), style.Height(convertSongHeight), style.Padding(0, 0, 0, 38), style.Gap(12), style.Align(style.Center),
+				style.Radius(radiusControl), style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Wash)),
+			).Children(func() {
+				convertBox(on)
+				ui.Text(label).TooltipTruncated().Style(style.FontSize(13), style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+				size()
+				ui.Box().Style(style.Width(convertOpenWidth), style.NoShrink(true)) // keeps sizes in one column
+			})
+		})
+		return
+	}
+	open := func() bool {
+		_ = rev.Get()
+		return s.open[key]
+	}
+	ui.Box().Style(style.Padding(0, uikit.HeroPad-10)).Children(func() {
+		ui.Row().Style(style.Width(style.Fill), style.Height(convertRowHeight), style.Radius(radiusControl), style.Hover(style.Background(adaptiveInk.Wash))).Children(func() {
+			ui.CheckboxStateBase(on).Label(label).Disabled(running).Style(
+				style.Width(38), style.Height(style.Fill), style.NoShrink(true), style.Padding(0, 12, 0, 10), style.Align(style.Center),
+				style.Radius(radiusControl), style.Cursor(style.CursorPointer),
+			).Children(func() { convertBox(on) })
+			ui.ButtonBase().Label(uikit.JoinParts([]string{locales.ConvertSongs(len(al.Tracks)), label})).Expanded(open).Style(
+				style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Height(style.Fill), style.Gap(12), style.Align(style.Center),
+				style.Radius(radiusControl), style.Cursor(style.CursorPointer),
+			).OnClick(func() {
+				s.open[key] = !s.open[key]
+				bumpSignal(rev)
+			}).Children(func() {
+				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+					ui.Text(al.Title).TooltipTruncated().Style(style.FontSize(13), style.FontWeight(550), style.SingleLine(true), style.Ellipsis("…"))
+					if al.Group != "" {
+						ui.Text(al.Group).TooltipTruncated().Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
+					}
+				})
+				size()
+				ui.Box().Style(style.Width(convertOpenWidth), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+					ui.Icon(icChevron).Style(style.FontSize(14), style.TextColor(adaptiveInk.Muted), style.Dynamic(func() style.Attr {
+						if open() {
+							return style.Rotate(180)
+						}
+						return style.Rotate(0)
+					}))
+				})
+			})
 		})
 	})
 }

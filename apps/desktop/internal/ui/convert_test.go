@@ -137,6 +137,18 @@ func TestConvertTakesSingleSongsOfAnAlbum(t *testing.T) {
 	if tracks, size := a.convertSelection(); len(tracks) != 1 || tracks[0].Rel != "Chico Buarque/Construção/02. Construção 2.m4a" || size != 20<<20 {
 		t.Fatalf("chose %+v, %d bytes", tracks, size)
 	}
+	// The album's title opens and closes it, and chooses nothing.
+	title, ok := tt.Find("Construção")
+	if !ok {
+		t.Fatal("no album title")
+	}
+	tt.ClickAt(title.Center())
+	tt.Frame()
+	if _, shown := tt.AccessByRole(ui.RoleCheckBox, "02. Construção 2"); shown || chosen() != 1 {
+		t.Fatalf("title clicked: songs shown %v, %d chosen", shown, chosen())
+	}
+	tt.ClickAt(title.Center())
+	tt.Frame()
 	if got := state(album); got != "mixed" {
 		t.Fatalf("album with one song chosen is %s", got)
 	}
