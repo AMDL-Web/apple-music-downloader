@@ -27,6 +27,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/amhelper"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
+	"github.com/SyngUp/amcore-hiro-go/schedule"
 	amwrapper "github.com/SyngUp/amcore-hiro-go/wrapper"
 )
 
@@ -2137,7 +2138,7 @@ func (c *Client) PrefetchKeys(ctx context.Context, adamID string, keys []string)
 	if rc, ok := c.routeRemote(ctx); ok {
 		return mapError(rc.PrefetchKeys(ctx, adamID, keys))
 	}
-	return c.PrepareKeys(ampapi.WithPriority(ctx, ampapi.BackgroundPriority), adamID, keys)
+	return c.PrepareKeys(schedule.WithPrefetch(ctx), adamID, keys)
 }
 
 // PrefetchKeysAsync fires non-blocking background FairPlay key warming directly

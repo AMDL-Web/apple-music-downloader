@@ -98,18 +98,6 @@ func (d *Downloader) builtInFairPlayAvailableFor(ctx context.Context) bool {
 	return ok
 }
 
-func fairPlayKeyAndIV(km *amcore.KeyMaterial) (key, iv []byte) {
-	if km == nil || km.Key == nil {
-		return nil, nil
-	}
-	key = km.Key.KeyBytes()
-	iv = km.Key.IVBytes()
-	if len(iv) == 0 && len(km.ContentIV) > 0 {
-		iv = append([]byte(nil), km.ContentIV...)
-	}
-	return key, iv
-}
-
 // SetDRM attaches the DRM credential pool and live license provider to d.
 func (d *Downloader) SetDRM(store *drm.Store, live drm.LiveProvider) {
 	if d == nil {
@@ -195,7 +183,10 @@ func acquireFairPlayKey(
 	if err != nil {
 		return nil, nil, err
 	}
-	k, iv := fairPlayKeyAndIV(km)
+	if km == nil || km.Key == nil {
+		return nil, nil, errors.New("fairplay returned empty key material")
+	}
+	k, iv := km.Key.KeyBytes(), km.Key.IVBytes()
 	if len(k) == 0 {
 		return nil, nil, errors.New("fairplay returned empty key material")
 	}
@@ -1422,18 +1413,10 @@ func (d *Downloader) hlsHTTPClient() *http.Client {
 }
 
 func hlsVideoTierLabel(effectiveHeight int) string {
-	switch {
-	case effectiveHeight >= 2160:
-		return "2160p"
-	case effectiveHeight >= 1080:
-		return "1080p"
-	case effectiveHeight >= 720:
-		return "720p"
-	case effectiveHeight >= 480:
-		return "480p"
-	default:
-		return "sd"
+	if tier := hls.VideoQualityTier(0, effectiveHeight); tier != "" {
+		return tier
 	}
+	return "sd"
 }
 
 func hlsVideoCodecLabel(codecs string) string {
