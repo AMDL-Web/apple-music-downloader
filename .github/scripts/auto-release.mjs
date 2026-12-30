@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { lintReleaseNotesContent } from './lint-release-notes.mjs';
 
 export const VERSION_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+export const STRICT_RELEASE_TAG_RE = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.(0|[1-9]\d*))?$/;
 export const SUBJECT_RE = /^release:\s+(v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\s+\(#(\d+)\))?$/;
 export const MERGE_PR_RE = /^Merge pull request #(\d+) from /;
 export const DEFAULT_ALLOWED_ACTORS = ['LYJW131'];
@@ -171,6 +172,71 @@ function findMatchingMergedPR(pulls, sha, expectedNumber = null) {
   return merged[0] || null;
 }
 
+function compareSemver(aRaw, bRaw) {
+  const parse = (raw) => {
+    const v = String(raw || '').trim().replace(/^v/, '').split('+', 1)[0];
+    const [core, pre = ''] = v.split('-', 2);
+    const parts = core.split('.');
+    if (parts.length !== 3 || parts.some((p) => !/^\d+$/.test(p))) return null;
+    return {
+      major: Number.parseInt(parts[0], 10),
+      minor: Number.parseInt(parts[1], 10),
+      patch: Number.parseInt(parts[2], 10),
+      pre,
+    };
+  };
+  const a = parse(aRaw);
+  const b = parse(bRaw);
+  if (!a || !b) return String(aRaw).localeCompare(String(bRaw));
+  if (a.major !== b.major) return a.major - b.major;
+  if (a.minor !== b.minor) return a.minor - b.minor;
+  if (a.patch !== b.patch) return a.patch - b.patch;
+  if (!a.pre && !b.pre) return 0;
+  if (!a.pre) return 1;
+  if (!b.pre) return -1;
+  const ap = a.pre.split('.');
+  const bp = b.pre.split('.');
+  const n = Math.max(ap.length, bp.length);
+  for (let i = 0; i < n; i++) {
+    const x = ap[i] ?? '';
+    const y = bp[i] ?? '';
+    if (x === y) continue;
+    if (x === '') return -1;
+    if (y === '') return 1;
+    const xi = /^\d+$/.test(x) ? Number.parseInt(x, 10) : null;
+    const yi = /^\d+$/.test(y) ? Number.parseInt(y, 10) : null;
+    if (xi !== null && yi !== null) return xi - yi;
+    if (xi !== null) return -1;
+    if (yi !== null) return 1;
+    return x < y ? -1 : 1;
+  }
+  return 0;
+}
+
+export function assertMonotonicReleaseVersion(version, existingTags = []) {
+  const v = String(version || '').trim();
+  if (!STRICT_RELEASE_TAG_RE.test(v)) {
+    throw new Error(
+      `Invalid release version "${v}": expected vX.Y.Z or vX.Y.Z-rc.N (no leading zeros or arbitrary prerelease labels).`
+    );
+  }
+  const semverTags = existingTags
+    .map((t) => String(t || '').trim())
+    .filter((t) => VERSION_RE.test(t));
+  let highest = '';
+  for (const tag of semverTags) {
+    if (!highest || compareSemver(tag, highest) > 0) {
+      highest = tag;
+    }
+  }
+  if (highest && compareSemver(v, highest) <= 0) {
+    throw new Error(
+      `Refusing to release ${v}: version must be strictly greater than the highest existing release tag ${highest}.`
+    );
+  }
+  return { version: v, highestExisting: highest };
+}
+
 export function resolveAutoRelease({
   sha,
   headCommitMessage,
@@ -181,6 +247,7 @@ export function resolveAutoRelease({
   fetchPull = null,
   fetchPullsForCommit = null,
   tagExists = () => false,
+  listTags = null,
   readNotes = defaultReadNotes,
 }) {
   if (forced) {
@@ -258,6 +325,7 @@ export function resolveAutoRelease({
   if (tagExists(version)) {
     throw new Error(`Tag ${version} already exists; refusing duplicate auto-release.`);
   }
+  assertMonotonicReleaseVersion(version, listTags ? listTags() : []);
 
   checkReleaseNotesPolicy({ version, notesDir, readNotes });
 
@@ -302,6 +370,25 @@ function gitTagExists(version) {
   }
 }
 
+function listRemoteReleaseTags() {
+  const stdout = execFileSync('git', ['ls-remote', '--tags', '--refs', 'origin', 'refs/tags/v*'], {
+    encoding: 'utf8',
+    timeout: 20000,
+    maxBuffer: 4 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const tags = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const tab = line.indexOf('\t');
+    if (tab === -1) continue;
+    const ref = line.slice(tab + 1).trim();
+    if (ref.startsWith('refs/tags/')) {
+      tags.push(ref.slice('refs/tags/'.length));
+    }
+  }
+  return tags;
+}
+
 function formatOutputs(res) {
   if (!res.shouldRelease) {
     return 'should_release=false\nforce_full_ci=false\n';
@@ -330,6 +417,23 @@ function isMainModule(metaUrl) {
 }
 
 if (isMainModule(import.meta.url)) {
+  const args = process.argv.slice(2);
+  if (args[0] === '--check-version') {
+    const version = args[1] ?? '';
+    try {
+      const { highestExisting } = assertMonotonicReleaseVersion(version, listRemoteReleaseTags());
+      console.log(
+        highestExisting
+          ? `Verified monotonic release version ${version} (> ${highestExisting}).`
+          : `Verified release version ${version} (no prior tags).`
+      );
+      process.exit(0);
+    } catch (err) {
+      console.error(`::error::${err.message}`);
+      process.exit(1);
+    }
+  }
+
   const repo = process.env.GITHUB_REPOSITORY;
   const sha = process.env.GITHUB_SHA;
   const eventPath = process.env.GITHUB_EVENT_PATH;
@@ -349,6 +453,7 @@ if (isMainModule(import.meta.url)) {
       fetchPull: repo ? (num) => ghApiJson(`repos/${repo}/pulls/${num}`) : null,
       fetchPullsForCommit: repo ? (commitSha) => ghApiJson(`repos/${repo}/commits/${commitSha}/pulls`) : null,
       tagExists: gitTagExists,
+      listTags: listRemoteReleaseTags,
     });
     const out = formatOutputs(res);
     if (process.env.GITHUB_OUTPUT) {

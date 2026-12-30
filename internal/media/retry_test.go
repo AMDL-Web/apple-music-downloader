@@ -168,6 +168,69 @@ func TestTrackFetchRetryBudget(t *testing.T) {
 	}
 }
 
+type interruptedDownload struct {
+	mediaBackend
+	interrupted bool
+}
+
+func (b *interruptedDownload) fetch(ctx context.Context, req fetchRequest, progress transferProgress) (encryptedMedia, error) {
+	if !b.interrupted {
+		b.interrupted = true
+		progress(23, 100)
+		return encryptedMedia{}, context.DeadlineExceeded
+	}
+	return b.mediaBackend.fetch(ctx, req, progress)
+}
+
+func TestDownloadRecoverySnapshotIncludesHeldProgress(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"audio", "video"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				cfg := simulateConfig(t)
+				cfg.Download.MaxAttempts = 2
+				cfg.Download.ProgressEventIntervalMS = 5000
+				cfg.Download.EmbedCover = false
+				d := newTestDownloader(&Downloader{cfg: cfg, logger: discardLogger()})
+				rep := &recordingReporter{}
+				run := newOutputRun(d, rep, false)
+				run.song = applemusic.Song{ID: "s1", Name: "Song"}
+				run.media = &interruptedDownload{mediaBackend: run.media}
+				ctx := t.Context()
+				var err error
+				want := "AAC download 100%"
+				if kind == "video" {
+					defer run.releaseMVPathClaim()
+					err = run.runMusicVideo(ctx, run.stageSetter(ctx))
+					want = "H264 download 100%"
+				} else {
+					err = run.runCodecs(ctx, []string{"aac"}, run.stageSetter(ctx))
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i, ev := range rep.events {
+					if ev.Type != domain.EventOperationRecovered {
+						continue
+					}
+					if i == 0 || rep.events[i-1].Type != domain.EventItemProgress {
+						t.Fatal("missing final progress before recovery")
+					}
+					last := itemProgressSnapshot(t, rep.events[i-1])
+					got := itemProgressSnapshot(t, ev)
+					if last.Progress.Download != 1 || last.Progress.DownloadBytes <= 0 || last.StatusMessage != want ||
+						got.Attempt != 2 || got.StatusMessage != last.StatusMessage || got.Progress != last.Progress {
+						t.Fatalf("progress %q %+v, recovered %q %+v on attempt %d", last.StatusMessage, last.Progress, got.StatusMessage, got.Progress, got.Attempt)
+					}
+					return
+				}
+				t.Fatal("missing download recovery")
+			})
+		})
+	}
+}
+
 func TestRegionalUnavailableStopsCodecFallbackAndMarksRightsRestricted(t *testing.T) {
 	t.Parallel()
 	cfg := simulateConfig(t)
@@ -314,7 +377,7 @@ func TestTrackFetchSplitsSelectAndDownloadRetryCapsOnFinalAttempt(t *testing.T) 
 		"owner-1",
 		t.TempDir()+"/out.m4a",
 		&keys,
-		run.stageSetter(t.Context()),
+		run.stageSetter(t.Context()), nil,
 	)
 	gotKeyCap := <-keyCapCh
 	if gotKeyCap != 0 || fetchCap != 1 {

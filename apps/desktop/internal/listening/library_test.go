@@ -15,7 +15,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SyngUp/amcore-hiro-go/amhelper"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
+	"github.com/SyngUp/amcore-hiro-go/amsdk"
+	"github.com/SyngUp/amcore-hiro-go/cdnhttp/stream"
 	"github.com/SyngUp/amcore-hiro-go/lyrics"
 	"github.com/SyngUp/amcore-hiro-go/playback"
 
@@ -203,5 +206,56 @@ func TestBoundStreamPreservesRangeAndShortAudio(t *testing.T) {
 	close(next)
 	if last, err := io.ReadAll(res.Body); err != nil || string(last) != "!" {
 		t.Fatalf("last byte %q: %v", last, err)
+	}
+}
+
+type stubIndexedReadCloser struct {
+	io.ReadCloser
+	index *stream.Index
+}
+
+func (b *stubIndexedReadCloser) PlaybackIndex() *stream.Index { return b.index }
+
+type stubRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f stubRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type stubSDKHost struct{ rt http.RoundTripper }
+
+func (h stubSDKHost) Base() string                                      { return "http://" + amhelper.InProcessHost + "/test" }
+func (h stubSDKHost) WrapTransport(http.RoundTripper) http.RoundTripper { return h.rt }
+func (h stubSDKHost) Close() error                                      { return nil }
+
+func TestBoundStreamPreservesSessionPlaybackIndex(t *testing.T) {
+	t.Parallel()
+	want := &stream.Index{}
+	sess, err := amsdk.NewSession(amsdk.SessionConfig{
+		Playback: playback.Config{
+			MediaUserToken: func(context.Context, bool) (string, error) { return "test", nil },
+		},
+		Start: func(amhelper.Config) (amsdk.Host, error) {
+			return stubSDKHost{rt: stubRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       &stubIndexedReadCloser{ReadCloser: io.NopCloser(strings.NewReader("ok")), index: want},
+					Request:    r,
+				}, nil
+			})}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	st := bindStream(&playback.Stream{URL: sess.BaseURL() + "/song/1.m4a"}, sess.HTTPClient())
+	res, err := st.Open(t.Context(), http.Header{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	indexed, ok := res.Body.(interface{ PlaybackIndex() *stream.Index })
+	if !ok || indexed.PlaybackIndex() != want {
+		t.Fatalf("bindStream lost session PlaybackIndex: ok=%v", ok)
 	}
 }

@@ -296,7 +296,7 @@ func acquirePermitSpan(ctx context.Context, logger *slog.Logger, sem *limits.Sem
 // holds the in-flight permit. The caller must release the result after
 // the codec attempt finishes, including commit and retries.
 func (d *Downloader) downloadSelectedEnhancedMedia(ctx context.Context, selected selectedDownloadMedia, codec, owner, outPath string, keys *keyPrefetch, set publishStage) (selectedDownloadMedia, error) {
-	return d.downloadSelectedEnhancedMediaWithBackend(ctx, d.backend(), selected, codec, owner, outPath, keys, set)
+	return d.downloadSelectedEnhancedMediaWithBackend(ctx, d.backend(), selected, codec, owner, outPath, keys, set, nil)
 }
 
 type controlContextKey struct{}
@@ -317,17 +317,8 @@ func controlPlaneContext(ctx context.Context) context.Context {
 	return ctx
 }
 
-func (d *Downloader) downloadSelectedEnhancedMediaWithBackend(ctx context.Context, backend mediaBackend, selected selectedDownloadMedia, codec, owner, outPath string, keys *keyPrefetch, set publishStage) (selectedDownloadMedia, error) {
+func (d *Downloader) downloadSelectedEnhancedMediaWithBackend(ctx context.Context, backend mediaBackend, selected selectedDownloadMedia, codec, owner, outPath string, keys *keyPrefetch, set publishStage, meter transferProgress) (selectedDownloadMedia, error) {
 	codecName := strings.ToUpper(codec)
-	var cdnWatch *cdnActivityWatchdog
-	onProgress := func(done, total int64) {
-		cdnWatch.noteBytes(done)
-		if total <= 0 {
-			return // Content-Length unknown; the meter stays at 0
-		}
-		p := clampFrac(float64(done) / float64(total))
-		set(domain.ItemDownloading, fmt.Sprintf("%s download %.0f%%", codecName, p*100), downloadProgress(done, p))
-	}
 	waitDownload := func() { set(domain.ItemWaitingDownload, "waiting for download slot", nil) }
 	pressure := d.diskController()
 	releaseInFlight, err := acquirePermitSpan(ctx, d.logger, d.inFlightLimit, "wait_inflight", waitDownload)
@@ -342,7 +333,13 @@ func (d *Downloader) downloadSelectedEnhancedMediaWithBackend(ctx context.Contex
 	}
 	noteTransferStarted(ctx)
 	set(domain.ItemDownloading, fmt.Sprintf("Downloading %s encrypted media", codecName), startDownload)
-	cdnWatch = d.startCDNWatchdog(ctx, codecName)
+	cdnWatch := d.startCDNWatchdog(ctx, codecName)
+	onProgress := func(done, total int64) {
+		cdnWatch.noteBytes(done)
+		if meter != nil {
+			meter(done, total)
+		}
+	}
 	dlSpan := logging.BeginPerfSpan(ctx, d.logger, "cdn_download", "codec", codec)
 	media, err := func() (encryptedMedia, error) {
 		defer cdnWatch.stop()

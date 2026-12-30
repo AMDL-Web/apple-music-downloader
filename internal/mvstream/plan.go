@@ -39,6 +39,18 @@ func TrackDuration(t Track) time.Duration {
 	return fmp4.TrackDuration(toFMP4Track(t))
 }
 
+// ToFMP4Plan converts an RPC VideoPlan into an amcore-hiro-go/hls/fmp4.Plan.
+func ToFMP4Plan(p *Plan) *fmp4.Plan {
+	if p == nil {
+		return nil
+	}
+	return &fmp4.Plan{
+		Video:     toFMP4Track(p.Video),
+		Audio:     toFMP4Track(p.Audio),
+		Bandwidth: p.Bandwidth,
+	}
+}
+
 func fromFMP4Piece(p fmp4.Piece) Piece {
 	out := Piece{URL: p.URL, Duration: p.Duration}
 	if p.Range != nil {

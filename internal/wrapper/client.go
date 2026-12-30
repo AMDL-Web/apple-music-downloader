@@ -27,6 +27,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/amhelper"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
+	"github.com/SyngUp/amcore-hiro-go/schedule"
 	amwrapper "github.com/SyngUp/amcore-hiro-go/wrapper"
 )
 
@@ -1871,33 +1872,14 @@ func (c *Client) ImportAccountFiles(ctx context.Context, files amcore.AccountFil
 	return info, nil
 }
 
-// ResolveWrapperDir resolves a user-chosen Wrapper or Native Lite folder to
-// the directory containing ANDROID_ID (supporting direct session/data folders
-// as well as parent wrapper roots containing data/ or rootfs/data/).
-func ResolveWrapperDir(dir string) string {
-	trimmed := strings.TrimSpace(dir)
-	if trimmed == "" {
-		return ""
-	}
-	if info, err := os.Stat(filepath.Join(trimmed, "ANDROID_ID")); err == nil && info.Mode().IsRegular() {
-		return trimmed
-	}
-	for _, sub := range []string{"data", filepath.Join("rootfs", "data")} {
-		cand := filepath.Join(trimmed, sub)
-		if info, err := os.Stat(filepath.Join(cand, "ANDROID_ID")); err == nil && info.Mode().IsRegular() {
-			return cand
-		}
-	}
-	return trimmed
-}
-
 // ImportWrapperDir reads and imports a legacy Wrapper or Native Lite data
-// directory in-process via amcore.Manager.ImportWrapperDir.
+// directory in-process via amcore.Manager.ImportWrapperDir (which
+// automatically descends into data/ and rootfs/data/ subdirectories).
 func (c *Client) ImportWrapperDir(ctx context.Context, srcDir string, overwrite bool) (amcore.WrapperImportResult, error) {
 	if c == nil || c.mgr == nil {
 		return amcore.WrapperImportResult{}, ErrUnavailable
 	}
-	res, err := c.mgr.ImportWrapperDir(ctx, ResolveWrapperDir(srcDir), overwrite)
+	res, err := c.mgr.ImportWrapperDir(ctx, strings.TrimSpace(srcDir), overwrite)
 	if err != nil {
 		return amcore.WrapperImportResult{}, mapError(err)
 	}
@@ -2156,7 +2138,7 @@ func (c *Client) PrefetchKeys(ctx context.Context, adamID string, keys []string)
 	if rc, ok := c.routeRemote(ctx); ok {
 		return mapError(rc.PrefetchKeys(ctx, adamID, keys))
 	}
-	return c.PrepareKeys(ampapi.WithPriority(ctx, ampapi.BackgroundPriority), adamID, keys)
+	return c.PrepareKeys(schedule.WithPrefetch(ctx), adamID, keys)
 }
 
 // PrefetchKeysAsync fires non-blocking background FairPlay key warming directly
@@ -2363,8 +2345,6 @@ func mapError(err error) error {
 		return fmt.Errorf("%w: %w", ErrWrapperResponse, err)
 	case errors.Is(err, amwrapper.ErrUnauthorized):
 		return fmt.Errorf("%w: %v", ErrUnauthorized, err)
-	case errors.Is(err, amwrapper.ErrUnsafeRemoteURL):
-		return fmt.Errorf("%w: %v", ErrUnsafeRemoteURL, err)
 	case errors.Is(err, amwrapper.ErrWrapperResponse):
 		return fmt.Errorf("%w: %v", ErrWrapperResponse, err)
 	case isSessionExpiredError(err):

@@ -156,7 +156,7 @@ func TestSegmentConfigNilDisablesSegmentationAndZeroStallDisablesTimer(t *testin
 		t.Fatalf("zero stall mapped to %v, want negative to disable cdnhttp stall timer", opts.StallTimeout)
 	}
 
-	pool := newSegmentPool(4)
+	_, pool := newDownloadPools(4, 4, false)
 	cfg := defaultSegmentConfig(pool)
 	opts2 := cfg.toSegmentedOptions(http.DefaultClient, 15*time.Second)
 	if opts2.PerTrack != defaultPerTrackSegments || opts2.StallTimeout != 15*time.Second || opts2.ByteBudget != pool.memBudget {

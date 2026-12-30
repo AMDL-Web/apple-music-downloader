@@ -197,10 +197,10 @@ jobs:
           SOURCE_SHA: ${{ github.sha }}
         run: |
           set -eu
-          PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
+          PATTERN='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?$'
           VERSION="$INPUT_VERSION"
           if [[ ! "$VERSION" =~ $PATTERN ]]; then
-            echo "::error::Version input \"$VERSION\" is not vX.Y.Z (an optional suffix like -rc.1 is allowed)."
+            echo "::error::Version input \"$VERSION\" must match vX.Y.Z or vX.Y.Z-rc.N."
             exit 1
           fi
           case "$VERSION" in
@@ -253,19 +253,15 @@ jobs:
           fetch-depth: 0
           ref: ${{ github.sha }}
 
-      - name: Fail if tag already exists
-        env:
-          VERSION: ${{ steps.meta.outputs.version }}
-        run: |
-          if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null 2>&1; then
-            echo "::error::Tag $VERSION already exists; release cancelled. To republish the image, run Docker Publish by hand."
-            exit 1
-          fi
-
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '26'
+
+      - name: Enforce strict monotonic release version
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: node .github/scripts/auto-release.mjs --check-version "$VERSION"
 
       - name: Check whether signed updates are configured
         id: signing

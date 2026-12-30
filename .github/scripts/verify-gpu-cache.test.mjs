@@ -1153,7 +1153,7 @@ test('ui-preview.sh isolates per-run builds/GO flags; probes handle shims, wrapp
   assert.equal(p1.code, 0, p1.err); assert.equal(p2.code, 0, p2.err);
   assert.equal(existsSync(join(xdg, 'amdl-preview')), false);
   const calls = readFileSync(logF, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-  assert.ok(calls.every((c) => c.tag === 'new' && c.a.includes('-tags=t1')));
+  assert.ok(calls.every((c) => c.tag === 'new' && c.a.includes('-tags=t1,mygo_nowebview')));
   assert.equal(git(root, ['worktree', 'list', '--porcelain']).split('\n').filter((l) => l.startsWith('worktree ')).length, 1);
 
   // 2. argv0 symlink shim & thin wrapper tracking in probeLocalToolsEnv.

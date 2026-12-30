@@ -78,6 +78,17 @@ export function pngSize(buf) {
   return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
 }
 
+/**
+ * Environment for headless Chromium invocations.
+ * Isolates XDG_CONFIG_HOME so Linux Chromium launchers (e.g. Arch's
+ * chromium-launcher reading ~/.config/chromium-flags.conf) do not inject
+ * interactive flags like --remote-debugging-port that prevent headless
+ * --screenshot / --dump-dom runs from exiting.
+ */
+export function headlessChromeEnv(configDir, baseEnv = process.env) {
+  return { ...baseEnv, XDG_CONFIG_HOME: configDir };
+}
+
 export function renderOg(out, { chrome = findChrome() } = {}) {
   const content = JSON.parse(fs.readFileSync(path.join(here, 'content', 'en.json'), 'utf8'));
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'amdl-og-'));
@@ -100,7 +111,7 @@ export function renderOg(out, { chrome = findChrome() } = {}) {
         `--screenshot=${png}`,
         pathToFileURL(page).href,
       ],
-      { encoding: 'utf8', timeout: 60_000 },
+      { encoding: 'utf8', timeout: 60_000, env: headlessChromeEnv(path.join(tmp, 'xdg-config')) },
     );
     if (run.error) throw run.error;
     if (run.status !== 0 || !fs.existsSync(png)) throw new Error(`Chrome did not draw the card (exit ${run.status}):\n${run.stderr}`);

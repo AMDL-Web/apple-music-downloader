@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -34,6 +36,9 @@ const (
 	// parallel FLAC encoding worker so goroutine dispatch stays negligible.
 	flacMinPacketsPerWorker = 4
 
+	// Each parallel slice needs its own encoder workspace and wave buffers.
+	maxFLACIntraTrackWorkers = 8
+
 	// flacBatchChunkPackets caps how many ALAC packets transcodeALACToFLAC reads
 	// and dispatches per parallel wave so memory stays bounded (~4-8 MiB/wave)
 	// even on 24-bit/192 kHz Hi-Res tracks.
@@ -46,9 +51,9 @@ const (
 	maxFLACInPlacePaddingBytes = 256 << 10
 )
 
-// activeFLACCompute tracks concurrent FLAC encoding streams so parallel worker
-// fan-out shares CPU cores adaptively without oversubscription.
-var activeFLACCompute atomic.Int32
+// Count open streams, including the gaps between downloaded fragments.
+// Staggered arrivals must not give every track the full parallel budget.
+var activeFLACStreams atomic.Int32
 
 var flacBufWriterPool = sync.Pool{
 	New: func() any { return bufio.NewWriterSize(nil, progressiveMuxWriteBufSize) },
@@ -69,6 +74,13 @@ func releaseFLACBufWriter(bw *bufio.Writer) {
 }
 
 func resolveFLACMaxWorkers(requested int) int {
+	if requested <= 0 {
+		requested = maxFLACIntraTrackWorkers
+	}
+	return resolveALACMaxWorkers(requested)
+}
+
+func resolveALACMaxWorkers(requested int) int {
 	procs := runtime.GOMAXPROCS(0)
 	if procs < 1 {
 		procs = 1
@@ -79,9 +91,19 @@ func resolveFLACMaxWorkers(requested int) int {
 	return procs
 }
 
+func resolveFLACWorkerCount(active, maxW, packetCount int, constrained bool) int {
+	// Concurrent tracks already supply parallelism. A single worker streams
+	// directly to disk without buffering a whole wave of PCM and FLAC frames.
+	if active > 1 || constrained || maxW <= 1 || packetCount < 2*flacMinPacketsPerWorker {
+		return 1
+	}
+	return min(maxW, packetCount/flacMinPacketsPerWorker)
+}
+
 var (
-	flacCRC8Table  [256]uint8
-	flacCRC16Table [256]uint16
+	flacCRC8Table   [256]uint8
+	flacCRC16Table  [256]uint16
+	flacCRC16Powers [bits.UintSize]flacCRC16Matrix
 )
 
 func init() {
@@ -106,6 +128,38 @@ func init() {
 		}
 		flacCRC16Table[i] = c16
 	}
+
+	// Column j is the CRC of basis vector j after appending one zero
+	// byte. Repeated squaring gives the operators for 2^k zero bytes.
+	for j := range 16 {
+		c := uint16(1) << j
+		flacCRC16Powers[0][j] = c<<8 ^ flacCRC16Table[c>>8]
+	}
+	for k := 1; k < len(flacCRC16Powers); k++ {
+		prev := &flacCRC16Powers[k-1]
+		for j, col := range prev {
+			flacCRC16Powers[k][j] = prev.apply(col)
+		}
+	}
+}
+
+type flacCRC16Matrix [16]uint16
+
+func (m *flacCRC16Matrix) apply(c uint16) uint16 {
+	var result uint16
+	for c != 0 {
+		result ^= m[bits.TrailingZeros16(c)]
+		c &= c - 1
+	}
+	return result
+}
+
+func advanceFLACCRC16(c uint16, n int) uint16 {
+	for n != 0 {
+		c = flacCRC16Powers[bits.TrailingZeros(uint(n))].apply(c)
+		n &= n - 1
+	}
+	return c
 }
 
 func flacCRC8(p []byte) uint8 {
@@ -213,7 +267,12 @@ func rewriteFLACFrameNumber(frame []byte, oldNum, newNum uint64, dst []byte) ([]
 	dst[newExtEnd] = flacCRC8(dst[:newExtEnd])
 	bodyLen := len(frame) - 2 - (extEnd + 1)
 	copy(dst[newExtEnd+1:newExtEnd+1+bodyLen], frame[extEnd+1:len(frame)-2])
-	crc16 := flacCRC16(dst[:outLen-2])
+	// The encoder already checksummed the frame (RFC 9639 §9.3). With
+	// zero initial CRC the unchanged body cancels by linearity, even
+	// when the two headers (including their CRC-8s) differ in length.
+	oldCRC := binary.BigEndian.Uint16(frame[len(frame)-2:])
+	delta := flacCRC16(frame[:extEnd+1]) ^ flacCRC16(dst[:newExtEnd+1])
+	crc16 := oldCRC ^ advanceFLACCRC16(delta, bodyLen)
 	binary.BigEndian.PutUint16(dst[outLen-2:outLen], crc16)
 	return dst, nil
 }
@@ -377,11 +436,12 @@ type flacEncodedFrame struct {
 }
 
 type flacWorkerResult struct {
-	dec            *ammp4.ALACDecoder
-	enc            *flacpcm.FrameEncoder
-	encFrameNum    uint64
-	rewriteScratch []byte
+	dec         *ammp4.ALACDecoder
+	enc         *flacpcm.FrameEncoder
+	encFrameNum uint64
+	key         flacEncoderKey
 
+	planar      [2][]int32 // ordered ReplayGain input for workers after the first
 	pcmBuf      []byte
 	encodedLen  int // prefix of pcmBuf already encoded into frameBuf
 	tailPCM     []byte
@@ -393,16 +453,14 @@ type flacWorkerResult struct {
 }
 
 type flacStreamWriter struct {
+	flacEncoderKey
 	dstPath          string
 	alacParams       ammp4.ALACParams
-	sampleRate       int
-	bitDepth         int
-	channels         int
 	bytesPerSample   int
 	frameLen         int
 	chanOrder        []int
-	compressionLevel int
 	syncOnClose      bool
+	constrained      bool
 	coverSkippedSize int
 
 	dstFile      *os.File
@@ -426,21 +484,15 @@ type flacStreamWriter struct {
 	maxFrame       int
 	carry          []byte
 
-	// Reusable sequential-path encoder/decoder + buffers.
-	seqDec         *ammp4.ALACDecoder
-	seqEnc         *flacpcm.FrameEncoder
-	seqEncFrameNum uint64
-	seqPCMBuf      []byte
-	seqJoinBuf     []byte
-	rewriteScratch []byte
-
-	// Reusable per-worker result slice for parallel waves.
-	workerResults []flacWorkerResult
+	// Worker zero also handles sequential input and irregular wave fallback.
+	// Retain spare workers across small waves until another track needs them.
+	workers    []*flacWorkerResult
+	seqJoinBuf []byte
 
 	closed bool
 }
 
-func newFLACStreamWriter(cfg flacStreamConfig) (*flacStreamWriter, error) {
+func newFLACStreamWriter(cfg flacStreamConfig) (writer *flacStreamWriter, err error) {
 	if cfg.sampleRate <= 0 {
 		return nil, errors.New("source ALAC track reports no sample rate")
 	}
@@ -458,20 +510,16 @@ func newFLACStreamWriter(cfg flacStreamConfig) (*flacStreamWriter, error) {
 	}
 
 	// Validate decoder & encoder configuration upfront before touching disk.
-	seqDec, err := ammp4.NewALACDecoder(cfg.alacParams)
+	key := flacEncoderKey{cfg.sampleRate, bitDepth, channels, level}
+	first, err := acquireFLACWorker(cfg.alacParams, key)
 	if err != nil {
-		return nil, fmt.Errorf("init ALAC decoder: %w", err)
+		return nil, err
 	}
-	seqEnc, err := flacpcm.NewFrameEncoder(flacpcm.Config{
-		SampleRate:       cfg.sampleRate,
-		BitDepth:         bitDepth,
-		Channels:         channels,
-		CompressionLevel: level,
-		SkipMD5:          true,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("init FLAC frame encoder: %w", err)
-	}
+	defer func() {
+		if writer == nil {
+			releaseFLACWorker(first)
+		}
+	}()
 
 	var (
 		picPayload       []byte
@@ -568,17 +616,15 @@ func newFLACStreamWriter(cfg flacStreamConfig) (*flacStreamWriter, error) {
 			meter = m
 		}
 	}
-	return &flacStreamWriter{
+	writer = &flacStreamWriter{
 		dstPath:          cfg.dstPath,
 		alacParams:       cfg.alacParams,
-		sampleRate:       cfg.sampleRate,
-		bitDepth:         bitDepth,
-		channels:         channels,
+		flacEncoderKey:   key,
 		bytesPerSample:   bytesPerSample,
 		frameLen:         bytesPerSample * channels,
 		chanOrder:        chanOrder,
-		compressionLevel: level,
 		syncOnClose:      cfg.syncOnClose,
+		constrained:      limits.ConstrainedMemory(),
 		coverSkippedSize: coverSkippedSize,
 		dstFile:          dstFile,
 		bw:               bw,
@@ -587,9 +633,10 @@ func newFLACStreamWriter(cfg flacStreamConfig) (*flacStreamWriter, error) {
 		seekInterval:     seekInterval,
 		md5:              md5.New(),
 		loudness:         meter,
-		seqDec:           seqDec,
-		seqEnc:           seqEnc,
-	}, nil
+		workers:          []*flacWorkerResult{first},
+	}
+	activeFLACStreams.Add(1)
+	return writer, nil
 }
 
 func (w *flacStreamWriter) emitEncodedFrame(frame []byte, blockSize int, final bool) error {
@@ -621,7 +668,22 @@ func (w *flacStreamWriter) emitEncodedFrame(frame []byte, blockSize int, final b
 	return nil
 }
 
-// writePCMSequential feeds interleaved LE PCM through w.carry and w.seqEnc in
+// Sequential writes have no pending parallel frames. Reuse worker zero's
+// output buffer for renumbering, including the final short block.
+func (w *flacStreamWriter) emitSequentialFrame(frame []byte, blockSize int, localNum uint64, final bool) error {
+	if localNum != w.frameNum {
+		worker := w.workers[0]
+		out, err := rewriteFLACFrameNumber(frame, localNum, w.frameNum, worker.frameBuf)
+		if err != nil {
+			return err
+		}
+		worker.frameBuf = out[:0]
+		frame = out
+	}
+	return w.emitEncodedFrame(frame, blockSize, final)
+}
+
+// writePCMSequential feeds interleaved LE PCM through w.carry and worker zero in
 // exact flacEncoderBlockSize chunks, leaving any trailing < blockBytes in w.carry.
 func (w *flacStreamWriter) writePCMSequential(p []byte) error {
 	if len(p) == 0 {
@@ -630,25 +692,10 @@ func (w *flacStreamWriter) writePCMSequential(p []byte) error {
 	blockBytes := flacEncoderBlockSize * w.frameLen
 	emitBlock := func(chunk []byte) error {
 		w.md5.Write(chunk)
-		w.loudness.WriteInterleavedLE(chunk)
-		var emitErr error
-		_, err := w.seqEnc.Write(chunk, func(frame []byte, blockSize int) error {
-			localNum := w.seqEncFrameNum
-			w.seqEncFrameNum++
-			out, rerr := rewriteFLACFrameNumber(frame, localNum, w.frameNum, w.rewriteScratch)
-			if rerr != nil {
-				emitErr = rerr
-				return rerr
-			}
-			if cap(out) > cap(w.rewriteScratch) && localNum != w.frameNum {
-				w.rewriteScratch = out[:0]
-			}
-			return w.emitEncodedFrame(out, blockSize, false)
+		worker := w.workers[0]
+		return worker.writeBlock(chunk, func(frame []byte, blockSize int) error {
+			return w.emitSequentialFrame(frame, blockSize, worker.encFrameNum, false)
 		})
-		if err != nil {
-			return err
-		}
-		return emitErr
 	}
 
 	if len(w.carry) > 0 {
@@ -680,14 +727,27 @@ func (w *flacStreamWriter) writePCMSequential(p []byte) error {
 }
 
 // WriteALACPackets decodes a contiguous slice of ALAC packets and encodes them
-// into FLAC frames. When multiple CPU cores are idle (tracked via
-// activeDirectCompute) and the batch is large enough, ALAC decode + FLAC frame
-// encode + frame-number/CRC rewrite run in parallel across workers while
-// keeping output byte-for-byte identical to single-threaded encoding.
+// into FLAC frames. Recheck competing tracks at each wave boundary so the
+// last track can resume parallel encoding as soon as the others finish.
 func (w *flacStreamWriter) WriteALACPackets(ctx context.Context, packets [][]byte, baseSampleIdx, requestedWorkers int) error {
-	if len(packets) == 0 {
-		return nil
+	if w.closed {
+		return errors.New("flac stream writer already closed")
 	}
+	maxW := resolveFLACMaxWorkers(requestedWorkers)
+	// Progressive input can deliver a whole fragment at once. Bound it
+	// like the file path, including any planar buffers needed for metering.
+	for len(packets) > 0 {
+		n := min(len(packets), flacBatchChunkPackets)
+		if err := w.writeWave(ctx, packets[:n], baseSampleIdx, activeFLACStreams.Load, maxW); err != nil {
+			return err
+		}
+		baseSampleIdx += n
+		packets = packets[n:]
+	}
+	return nil
+}
+
+func (w *flacStreamWriter) writeWave(ctx context.Context, packets [][]byte, baseSampleIdx int, streamCount func() int32, maxW int) error {
 	// Compact out any zero-length packets so parallel packet indices map 1:1
 	// to expected 4096-sample FLAC frame numbers.
 	hasEmpty := false
@@ -710,38 +770,50 @@ func (w *flacStreamWriter) WriteALACPackets(ctx context.Context, packets [][]byt
 		}
 	}
 
-	active := int(activeFLACCompute.Add(1))
-	defer activeFLACCompute.Add(-1)
-
-	maxW := resolveFLACMaxWorkers(requestedWorkers)
-	numWorkers := 1
-	if len(w.carry) == 0 && maxW > 1 && len(packets) >= flacMinPacketsPerWorker*2 {
-		budget := maxW
-		if active > 1 {
-			budget = max(1, maxW/active)
+	active := int(streamCount())
+	numWorkers := resolveFLACWorkerCount(active, maxW, len(packets), w.constrained)
+	if len(w.carry) > 0 {
+		numWorkers = 1
+	}
+	for len(w.workers) < numWorkers {
+		worker, err := acquireFLACWorker(w.alacParams, w.flacEncoderKey)
+		if err != nil {
+			return err
 		}
-		numWorkers = min(budget, len(packets)/flacMinPacketsPerWorker)
-		if numWorkers < 1 {
+		w.workers = append(w.workers, worker)
+		// Other streams can finish opening while we allocate codec
+		// workspaces. Stop before reserving a wave of PCM and frame data.
+		active = int(streamCount())
+		if active > 1 {
 			numWorkers = 1
+			break
 		}
 	}
+	if active > 1 && len(w.workers) > 1 {
+		// A stream that started alone may now be part of a batch. Return
+		// its idle codecs and large wave buffers instead of pinning them.
+		w.releaseWorkersFrom(1)
+	}
 
-	if numWorkers <= 1 {
+	if numWorkers == 1 {
+		worker := w.workers[0]
 		for i, pkt := range packets {
 			if i&31 == 0 && ctx != nil {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
 			}
-			chans, n, err := decodeALACPacketWithFallback(w.seqDec, w.alacParams, pkt)
+			chans, n, err := decodeALACPacketWithFallback(worker.dec, w.alacParams, pkt)
 			if err != nil {
+				worker.err = err
 				return fmt.Errorf("decode ALAC sample %d: %w", baseSampleIdx+i, err)
 			}
+			w.loudness.WritePlanar(chans, n)
 			needBytes := n * w.frameLen
-			if cap(w.seqPCMBuf) < needBytes {
-				w.seqPCMBuf = make([]byte, needBytes)
+			if cap(worker.pcmBuf) < needBytes {
+				worker.pcmBuf = make([]byte, needBytes)
 			}
-			pcmBytes := w.seqPCMBuf[:needBytes]
+			pcmBytes := worker.pcmBuf[:needBytes]
 			packInterleavedLE(pcmBytes, chans, w.chanOrder, n, w.bytesPerSample)
 			if err := w.writePCMSequential(pcmBytes); err != nil {
 				return fmt.Errorf("encode FLAC frames at ALAC sample %d: %w", baseSampleIdx+i, err)
@@ -750,22 +822,8 @@ func (w *flacStreamWriter) WriteALACPackets(ctx context.Context, packets [][]byt
 		return nil
 	}
 
-	if cap(w.workerResults) < numWorkers {
-		grown := make([]flacWorkerResult, numWorkers)
-		copy(grown, w.workerResults)
-		w.workerResults = grown
-	} else {
-		w.workerResults = w.workerResults[:numWorkers]
-	}
-	for i := range w.workerResults {
-		w.workerResults[i].pcmBuf = w.workerResults[i].pcmBuf[:0]
-		w.workerResults[i].encodedLen = 0
-		w.workerResults[i].tailPCM = nil
-		w.workerResults[i].frameBuf = w.workerResults[i].frameBuf[:0]
-		w.workerResults[i].frames = w.workerResults[i].frames[:0]
-		w.workerResults[i].irregular = false
-		w.workerResults[i].err = nil
-		w.workerResults[i].failedIndex = 0
+	for _, worker := range w.workers[:numWorkers] {
+		worker.resetWave()
 	}
 
 	startFrameNum := w.frameNum
@@ -774,7 +832,7 @@ func (w *flacStreamWriter) WriteALACPackets(ctx context.Context, packets [][]byt
 
 	runWorker := func(worker, start, end int) {
 		isLastWorker := worker == numWorkers-1
-		w.encodeWorkerSlice(ctx, &w.workerResults[worker], packets, start, end, isLastWorker, startFrameNum+uint64(start))
+		w.encodeWorkerSlice(ctx, w.workers[worker], packets, start, end, isLastWorker, startFrameNum+uint64(start))
 	}
 
 	var wg sync.WaitGroup
@@ -795,25 +853,37 @@ func (w *flacStreamWriter) WriteALACPackets(ctx context.Context, packets [][]byt
 	if rem > 0 {
 		end0++
 	}
-	runWorker(0, 0, end0)
-	wg.Wait()
+	// The owner must join its workers even if its own encode panics and
+	// the outer track recovery calls Abort.
+	func() {
+		defer wg.Wait()
+		runWorker(0, 0, end0)
+	}()
 
 	anyIrregular := false
 	for i := range numWorkers {
-		if w.workerResults[i].err != nil {
+		if w.workers[i].err != nil {
 			if ctx != nil && ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return fmt.Errorf("decode ALAC sample %d: %w", baseSampleIdx+w.workerResults[i].failedIndex, w.workerResults[i].err)
+			return fmt.Errorf("decode ALAC sample %d: %w", baseSampleIdx+w.workers[i].failedIndex, w.workers[i].err)
 		}
-		if w.workerResults[i].irregular {
+		if w.workers[i].irregular {
 			anyIrregular = true
 		}
 	}
 
+	// Worker zero fed the meter in place. Append later slices in sample
+	// order, including any short/irregular packets, exactly once before
+	// either the normal merge or the sequential re-encode.
+	if w.loudness != nil {
+		for _, worker := range w.workers[1:numWorkers] {
+			w.loudness.WritePlanar(worker.planar[:], len(worker.planar[0]))
+		}
+	}
 	if anyIrregular {
 		for i := range numWorkers {
-			if err := w.writePCMSequential(w.workerResults[i].pcmBuf); err != nil {
+			if err := w.writePCMSequential(w.workers[i].pcmBuf); err != nil {
 				return fmt.Errorf("encode FLAC frames: %w", err)
 			}
 		}
@@ -821,10 +891,9 @@ func (w *flacStreamWriter) WriteALACPackets(ctx context.Context, packets [][]byt
 	}
 
 	for i := range numWorkers {
-		res := &w.workerResults[i]
+		res := w.workers[i]
 		if res.encodedLen > 0 {
 			w.md5.Write(res.pcmBuf[:res.encodedLen])
-			w.loudness.WriteInterleavedLE(res.pcmBuf[:res.encodedLen])
 		}
 		for _, fr := range res.frames {
 			if err := w.emitEncodedFrame(res.frameBuf[fr.offset:fr.offset+fr.length], fr.blockSize, false); err != nil {
@@ -832,7 +901,7 @@ func (w *flacStreamWriter) WriteALACPackets(ctx context.Context, packets [][]byt
 			}
 		}
 	}
-	if tail := w.workerResults[numWorkers-1].tailPCM; len(tail) > 0 {
+	if tail := w.workers[numWorkers-1].tailPCM; len(tail) > 0 {
 		if err := w.writePCMSequential(tail); err != nil {
 			return fmt.Errorf("encode trailing FLAC PCM: %w", err)
 		}
@@ -848,33 +917,7 @@ func (w *flacStreamWriter) encodeWorkerSlice(
 	isLastWorker bool,
 	baseFrameNum uint64,
 ) {
-	if res.dec == nil {
-		dec, err := ammp4.NewALACDecoder(w.alacParams)
-		if err != nil {
-			res.err = err
-			res.failedIndex = start
-			return
-		}
-		res.dec = dec
-	}
-	if res.enc == nil {
-		enc, err := flacpcm.NewFrameEncoder(flacpcm.Config{
-			SampleRate:       w.sampleRate,
-			BitDepth:         w.bitDepth,
-			Channels:         w.channels,
-			CompressionLevel: w.compressionLevel,
-			SkipMD5:          true,
-		})
-		if err != nil {
-			res.err = err
-			res.failedIndex = start
-			return
-		}
-		res.enc = enc
-	}
 	dec := res.dec
-	enc := res.enc
-
 	var (
 		waveFrameIdx uint64
 		pktCount     = end - start
@@ -882,6 +925,17 @@ func (w *flacStreamWriter) encodeWorkerSlice(
 	blockBytes := flacEncoderBlockSize * w.frameLen
 	if cap(res.pcmBuf) < pktCount*blockBytes {
 		res.pcmBuf = make([]byte, 0, pktCount*blockBytes)
+	}
+	// Reserve verbatim PCM plus room for frame and subframe headers.
+	if size := pktCount * (blockBytes + 64); cap(res.frameBuf) < size {
+		res.frameBuf = make([]byte, 0, size)
+	}
+	if w.loudness != nil && start != 0 {
+		for ch := range w.channels {
+			if size := pktCount * flacEncoderBlockSize; cap(res.planar[ch]) < size {
+				res.planar[ch] = make([]int32, 0, size)
+			}
+		}
 	}
 	if cap(res.frames) < pktCount {
 		res.frames = make([]flacEncodedFrame, 0, pktCount)
@@ -901,6 +955,16 @@ func (w *flacStreamWriter) encodeWorkerSlice(
 			res.failedIndex = i
 			return
 		}
+		if w.loudness != nil {
+			if start == 0 {
+				w.loudness.WritePlanar(chans, n)
+			} else {
+				// DecodePacket reuses its channel views on the next packet.
+				for ch := range w.channels {
+					res.planar[ch] = append(res.planar[ch], chans[ch][:n]...)
+				}
+			}
+		}
 		needBytes := n * w.frameLen
 		pcmStart := len(res.pcmBuf)
 		if cap(res.pcmBuf) < pcmStart+needBytes {
@@ -918,23 +982,23 @@ func (w *flacStreamWriter) encodeWorkerSlice(
 		}
 		if n == flacEncoderBlockSize {
 			targetFrameNum := baseFrameNum + waveFrameIdx
-			var emitErr error
-			_, err := enc.Write(pktPCM, func(frame []byte, blockSize int) error {
-				localFrameNum := res.encFrameNum
-				res.encFrameNum++
-				out, rerr := rewriteFLACFrameNumber(frame, localFrameNum, targetFrameNum, res.rewriteScratch)
-				if rerr != nil {
-					emitErr = rerr
-					return rerr
-				}
-				if cap(out) > cap(res.rewriteScratch) && localFrameNum != targetFrameNum {
-					res.rewriteScratch = out[:0]
-				}
+			err := res.writeBlock(pktPCM, func(frame []byte, blockSize int) error {
 				off := len(res.frameBuf)
-				res.frameBuf = append(res.frameBuf, out...)
+				// Write the rewritten frame directly into the wave output. An
+				// unchanged frame aliases go-flac's scratch and must be copied.
+				if res.encFrameNum == targetFrameNum {
+					res.frameBuf = append(res.frameBuf, frame...)
+				} else {
+					res.frameBuf = slices.Grow(res.frameBuf, len(frame)+6)
+					out, err := rewriteFLACFrameNumber(frame, res.encFrameNum, targetFrameNum, res.frameBuf[off:])
+					if err != nil {
+						return err
+					}
+					res.frameBuf = res.frameBuf[:off+len(out)]
+				}
 				res.frames = append(res.frames, flacEncodedFrame{
 					offset:    off,
-					length:    len(out),
+					length:    len(res.frameBuf) - off,
 					blockSize: blockSize,
 				})
 				waveFrameIdx++
@@ -942,11 +1006,6 @@ func (w *flacStreamWriter) encodeWorkerSlice(
 			})
 			if err != nil {
 				res.err = err
-				res.failedIndex = i
-				return
-			}
-			if emitErr != nil {
-				res.err = emitErr
 				res.failedIndex = i
 				return
 			}
@@ -967,28 +1026,19 @@ func (w *flacStreamWriter) Finalize() (flacTranscodeResult, error) {
 	if w.closed {
 		return flacTranscodeResult{}, errors.New("flac stream writer already closed")
 	}
+	defer w.Abort()
 	if len(w.carry) > 0 {
 		if len(w.carry)%w.frameLen != 0 {
 			return flacTranscodeResult{}, fmt.Errorf("flac: %d trailing PCM bytes not aligned to sample size %d", len(w.carry), w.frameLen)
 		}
-		tailEnc, err := flacpcm.NewFrameEncoder(flacpcm.Config{
-			SampleRate:       w.sampleRate,
-			BitDepth:         w.bitDepth,
-			Channels:         w.channels,
-			CompressionLevel: w.compressionLevel,
-			SkipMD5:          true,
-		})
+		// A short final block must never enter the incremental pool.
+		tailEnc, err := w.flacEncoderKey.newEncoder()
 		if err != nil {
 			return flacTranscodeResult{}, fmt.Errorf("init final FLAC frame encoder: %w", err)
 		}
 		w.md5.Write(w.carry)
-		w.loudness.WriteInterleavedLE(w.carry)
 		if err := tailEnc.EncodeInterleaved(w.carry, func(frame []byte, blockSize int) error {
-			out, rerr := rewriteFLACFrameNumber(frame, 0, w.frameNum, w.rewriteScratch)
-			if rerr != nil {
-				return rerr
-			}
-			return w.emitEncodedFrame(out, blockSize, true)
+			return w.emitSequentialFrame(frame, blockSize, 0, true)
 		}); err != nil {
 			return flacTranscodeResult{}, fmt.Errorf("finalize FLAC stream: %w", err)
 		}
@@ -1024,11 +1074,8 @@ func (w *flacStreamWriter) Finalize() (flacTranscodeResult, error) {
 			return flacTranscodeResult{}, fmt.Errorf("sync FLAC file: %w", err)
 		}
 	}
-	releaseFLACBufWriter(w.bw)
-	w.bw = nil
 	err := w.dstFile.Close()
 	w.dstFile = nil
-	w.closed = true
 	if err != nil {
 		return flacTranscodeResult{}, fmt.Errorf("close FLAC file: %w", err)
 	}
@@ -1052,6 +1099,7 @@ func (w *flacStreamWriter) Abort() {
 	if w == nil || w.closed {
 		return
 	}
+	w.closed = true
 	if w.bw != nil {
 		releaseFLACBufWriter(w.bw)
 		w.bw = nil
@@ -1060,7 +1108,16 @@ func (w *flacStreamWriter) Abort() {
 		_ = w.dstFile.Close()
 		w.dstFile = nil
 	}
-	w.closed = true
+	activeFLACStreams.Add(-1)
+	w.releaseWorkersFrom(0)
+	w.workers = nil
+}
+
+func (w *flacStreamWriter) releaseWorkersFrom(start int) {
+	for _, worker := range w.workers[start:] {
+		releaseFLACWorker(worker)
+	}
+	w.workers = slices.Delete(w.workers, start, len(w.workers))
 }
 
 // writeFLACMetadata writes PICTURE (optional) and VORBIS_COMMENT metadata into

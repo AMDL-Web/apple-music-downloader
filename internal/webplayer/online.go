@@ -18,6 +18,7 @@ import (
 	"github.com/SyngUp/amcore-hiro-go/fairplay"
 	"github.com/SyngUp/amcore-hiro-go/hls"
 	"github.com/SyngUp/amcore-hiro-go/playback"
+	"github.com/SyngUp/amcore-hiro-go/schedule"
 
 	"amdl/internal/browsernet"
 	"amdl/internal/media"
@@ -220,6 +221,9 @@ func (s *Service) resolveUploadOnline(ctx context.Context, owner *playbackOwner,
 }
 
 func (s *Service) resolveOnline(ctx context.Context, owner *playbackOwner, storefront, songID string, req playerrpc.ResolveRequest) (playerrpc.ResolveResult, error) {
+	if req.Ahead {
+		ctx = schedule.WithPrefetch(ctx)
+	}
 	if ampapi.IsLibrarySongID(songID) {
 		return s.resolveUploadOnline(ctx, owner, songID, req)
 	}
@@ -394,13 +398,40 @@ func fetchFairPlayKeys(ctx context.Context, binding *wrapper.PlaybackBinding, so
 	return out, nil
 }
 
-func fetchSingleKey(ctx context.Context, binding *wrapper.PlaybackBinding, songID, keyURI string) (*fairplay.Key, error) {
+type fairPlayKeyProvider interface {
+	Key(ctx context.Context, songID, keyURI string) (*fairplay.Key, error)
+}
+
+func isUpstreamCooldownError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var reqErr ampapi.RequestError
+	if errors.As(err, &reqErr) && (reqErr.StatusCode == http.StatusTooManyRequests || reqErr.RetryAfter > 0) {
+		return true
+	}
+	var delayed interface{ RetryDelay() time.Duration }
+	if errors.As(err, &delayed) && delayed.RetryDelay() > 0 {
+		return true
+	}
+	var limited interface{ RateLimited() bool }
+	if errors.As(err, &limited) && limited.RateLimited() {
+		return true
+	}
+	return false
+}
+
+func fetchSingleKey(ctx context.Context, binding fairPlayKeyProvider, songID, keyURI string) (*fairplay.Key, error) {
 	reqAdam := songID
 	if keyURI == hls.PrefetchKey {
 		reqAdam = amcore.PrefetchAdamID
 	}
 	k, err := binding.Key(ctx, reqAdam, keyURI)
 	if err == nil || reqAdam != amcore.PrefetchAdamID || ctx.Err() != nil {
+		return k, err
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		isUpstreamCooldownError(err) || schedule.EffectiveMaxRetries(ctx, 1) <= 0 {
 		return k, err
 	}
 	return binding.Key(ctx, songID, keyURI)

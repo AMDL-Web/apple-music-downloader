@@ -637,7 +637,7 @@ func transcodeALACToFLACWithOptions(
 			start := batchStarts[j]
 			batchPkts = append(batchPkts, batchData[start:start+sz])
 		}
-		err := writer.WriteALACPackets(ctx, batchPkts, batchBase, config.MaxParallelDecrypts)
+		err := writer.WriteALACPackets(ctx, batchPkts, batchBase, 0)
 		batchData = batchData[:0]
 		batchStarts = batchStarts[:0]
 		batchLens = batchLens[:0]

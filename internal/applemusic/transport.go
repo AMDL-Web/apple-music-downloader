@@ -3,6 +3,7 @@ package applemusic
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"amdl/internal/limits"
@@ -26,35 +27,53 @@ func IsUserTokenRejected(err error) bool {
 // IsRateLimited reports whether err, or an error it wraps, is Apple answering
 // 429 Too Many Requests, along with any Retry-After delay Apple sent.
 func IsRateLimited(err error) (time.Duration, bool) {
-	var reqErr *ampapi.RequestError
-	if errors.As(err, &reqErr) && reqErr.StatusCode == http.StatusTooManyRequests {
-		return reqErr.RetryAfter, true
-	}
-	var marker interface {
-		RateLimited() bool
-		RetryDelay() time.Duration
-	}
-	if errors.As(err, &marker) && marker.RateLimited() {
-		return marker.RetryDelay(), true
-	}
-	return 0, false
+	return ampapi.IsRateLimited(err)
 }
 
-// cleanAMPAPIError clears parsed upstream Title/Detail suffixes on
-// *ampapi.RequestError so Error() keeps the concise sentence format persisted
-// in jobs and matched by console UI helpers (for example
-// "Apple Music has no album 123 in storefront us (404)"), while preserving the
-// bounded raw response excerpt on UpstreamBody() for structured logs.
+type conciseAMPError struct {
+	err error
+}
+
+func (e conciseAMPError) Error() string {
+	var reqErr ampapi.RequestError
+	if !errors.As(e.err, &reqErr) || (reqErr.Detail == "" && reqErr.Title == "") {
+		return e.err.Error()
+	}
+	orig := reqErr.Error()
+	reqErr.Detail = ""
+	reqErr.Title = ""
+	concise := reqErr.Error()
+	full := e.err.Error()
+	if full == orig {
+		return concise
+	}
+	if replaced := strings.Replace(full, orig, concise, 1); replaced != full {
+		return replaced
+	}
+	return full
+}
+
+func (e conciseAMPError) Unwrap() error { return e.err }
+
+// cleanAMPAPIError wraps errors carrying an *ampapi.RequestError with parsed
+// upstream Title/Detail suffixes so Error() keeps the concise sentence format
+// persisted in jobs and matched by console UI helpers (for example
+// "Apple Music has no album 123 in storefront us (404)"), without mutating the
+// underlying RequestError and while preserving UpstreamBody(), errors.Is, and
+// errors.As.
 func cleanAMPAPIError(err error) error {
 	if err == nil {
 		return nil
 	}
-	var reqErr *ampapi.RequestError
-	if errors.As(err, &reqErr) && reqErr != nil {
-		reqErr.Detail = ""
-		reqErr.Title = ""
+	var already conciseAMPError
+	if errors.As(err, &already) {
+		return err
 	}
-	return err
+	var reqErr ampapi.RequestError
+	if !errors.As(err, &reqErr) || (reqErr.Detail == "" && reqErr.Title == "") {
+		return err
+	}
+	return conciseAMPError{err: err}
 }
 
 func defaultRetryDelay(header http.Header) time.Duration {

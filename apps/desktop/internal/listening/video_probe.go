@@ -52,7 +52,7 @@ func probeLocalVideoFile(path string, fileSize int64) (localVideoProbe, bool) {
 		h = info.Height
 	}
 	out := localVideoProbe{
-		Quality:    videoTierFromDimensions(w, h),
+		Quality:    hls.VideoQualityTier(w, h),
 		Width:      w,
 		Height:     h,
 		VideoCodec: strings.TrimSpace(info.Codec),
@@ -62,22 +62,4 @@ func probeLocalVideoFile(path string, fileSize int64) (localVideoProbe, bool) {
 		Duration:   info.Duration,
 	}
 	return out, out.Quality != "" || out.VideoCodec != ""
-}
-
-func videoTierFromDimensions(w, h int) string {
-	eff := hls.VideoVariant{Width: w, Height: h}.EffectiveHeight()
-	switch {
-	case eff >= 2160:
-		return "2160p"
-	case eff >= 1080:
-		return "1080p"
-	case eff >= 720:
-		return "720p"
-	case eff >= 480:
-		return "480p"
-	case eff > 0:
-		return "sd"
-	default:
-		return ""
-	}
 }

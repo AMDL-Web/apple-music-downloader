@@ -3450,6 +3450,7 @@
   "updaterErrNoManifest": "No auto-update manifest found for this release (HTTP 404). Open Releases to check manually.",
   "updaterErrMainNoManifest": "No Main update manifest is available for this platform (HTTP 404). Try again later.",
   "updaterErrRateLimit": "GitHub rate limit reached (HTTP 429). Try again later or open Releases.",
+  "updaterErrServerRateLimit": "Update server rate limit reached (HTTP 429). Try again later.",
   "updaterErrRefused": "Update request was refused by GitHub (HTTP 403). Try again later or open Releases.",
   "updaterErrServerUnavailable": "Update server is temporarily unavailable. Try again later.",
   "updaterErrStalled": "Download stalled because the connection stopped sending data. Try again.",

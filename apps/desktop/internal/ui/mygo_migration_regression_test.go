@@ -19,8 +19,9 @@ import (
 
 // TestMyGoMigrationNoDiagnosticsOrIdleFrameLoops checks that walking every
 // top-level screen (including Setup and tray Panel) emits zero MyGo reactive
-// diagnostics (Untracked, OwnedWrites, StaticEffects, StoreWrites) and stops
-// requesting frames once animations settle (no leaked sizeWatch or effect loops).
+// diagnostics (Untracked, OwnedWrites, StaticEffects, StoreWrites,
+// DisposedMemos) and stops requesting frames once animations settle (no leaked
+// sizeWatch or effect loops).
 func TestMyGoMigrationNoDiagnosticsOrIdleFrameLoops(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -42,18 +43,7 @@ func testMyGoMigrationNoDiagnosticsOrIdleFrameLoops(t *testing.T) {
 		t.Helper()
 		tt.Advance(2 * time.Second)
 		tt.Frame()
-		if u := tt.Untracked(); len(u) > 0 {
-			t.Errorf("[%s] Untracked diagnostics (%d): %v", label, len(u), u)
-		}
-		if w := tt.OwnedWrites(); len(w) > 0 {
-			t.Errorf("[%s] OwnedWrites diagnostics (%d): %v", label, len(w), w)
-		}
-		if e := tt.StaticEffects(); len(e) > 0 {
-			t.Errorf("[%s] StaticEffects diagnostics (%d): %v", label, len(e), e)
-		}
-		if sw := tt.StoreWrites(); len(sw) > 0 {
-			t.Errorf("[%s] StoreWrites diagnostics (%d): %v", label, len(sw), sw)
-		}
+		assertZeroDiagnostics(t, tt, label)
 		if expectIdle && (tt.FrameRequested() || tt.Animating()) {
 			t.Errorf("[%s] still animating after settle (FrameRequested=%v Animating=%v)",
 				label, tt.FrameRequested(), tt.Animating())
@@ -114,10 +104,7 @@ func testMyGoMigrationNoDiagnosticsOrIdleFrameLoops(t *testing.T) {
 	stt.Frame()
 	stt.Advance(time.Second)
 	stt.Frame()
-	if len(stt.Untracked()) > 0 || len(stt.OwnedWrites()) > 0 || len(stt.StaticEffects()) > 0 || len(stt.StoreWrites()) > 0 {
-		t.Errorf("[setup] diagnostics: untracked=%v owned=%v static=%v store=%v",
-			stt.Untracked(), stt.OwnedWrites(), stt.StaticEffects(), stt.StoreWrites())
-	}
+	assertZeroDiagnostics(t, stt, "setup")
 	if stt.FrameRequested() || stt.Animating() {
 		t.Errorf("[setup] still animating at rest (FrameRequested=%v Animating=%v)",
 			stt.FrameRequested(), stt.Animating())
@@ -128,10 +115,7 @@ func testMyGoMigrationNoDiagnosticsOrIdleFrameLoops(t *testing.T) {
 	ptt.Frame()
 	ptt.Advance(time.Second)
 	ptt.Frame()
-	if len(ptt.Untracked()) > 0 || len(ptt.OwnedWrites()) > 0 || len(ptt.StaticEffects()) > 0 || len(ptt.StoreWrites()) > 0 {
-		t.Errorf("[panel] diagnostics: untracked=%v owned=%v static=%v store=%v",
-			ptt.Untracked(), ptt.OwnedWrites(), ptt.StaticEffects(), ptt.StoreWrites())
-	}
+	assertZeroDiagnostics(t, ptt, "panel")
 	if ptt.FrameRequested() || ptt.Animating() {
 		t.Errorf("[panel] still animating at rest (FrameRequested=%v Animating=%v)",
 			ptt.FrameRequested(), ptt.Animating())

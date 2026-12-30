@@ -18,7 +18,7 @@ const eventItemProgress = domain.EventItemProgress
 // progressGate coalesces one item's item_progress feed down to at most one
 // event per download.progress_event_interval_ms.
 //
-// The percent-rounding gate in set() bounds an item to ~101 emissions per meter
+// The percent-rounding gate on trackRun bounds an item to ~101 emissions per meter
 // per attempt, but puts no floor on their spacing: a track that transfers in a
 // few seconds fires all ~101 in those few seconds, and a 20-track album at
 // max_parallel_downloads runs dozens of those meters at once. Each emission is
@@ -75,24 +75,16 @@ func progressEventInterval(cfg config.Config) time.Duration {
 	return time.Duration(cfg.Download.ProgressEventIntervalMS) * time.Millisecond
 }
 
-// allow reports whether a progress-only update may go out now. The first
-// update of an item always passes, so a meter starts moving without waiting
-// out an interval.
-func (g *progressGate) allow() bool {
+// allowOrHold decides and records a suppressed update under one lock, so
+// a concurrent flush cannot miss the decision. The first update always passes.
+func (g *progressGate) allowOrHold() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.interval <= 0 || g.lastEmit.IsZero() {
+	if g.interval <= 0 || g.lastEmit.IsZero() || g.now().Sub(g.lastEmit) >= g.interval {
 		return true
 	}
-	return g.now().Sub(g.lastEmit) >= g.interval
-}
-
-// hold records that a progress update was suppressed, so the value is still
-// published if nothing supersedes it.
-func (g *progressGate) hold() {
-	g.mu.Lock()
 	g.held = true
-	g.mu.Unlock()
+	return false
 }
 
 // emitted is called by the emit function once an item_progress has actually

@@ -185,13 +185,13 @@ type githubAsset struct {
 	BrowserDownloadURL string `json:"browser_download_url"`
 }
 
-// RC builds can be published out of SemVer order. A publication timestamp
-// selects a candidate, while commit ancestry determines eligibility.
+// Releases strictly advance SemVer on main, so SemVer order is authoritative
+// with publication timestamp only as a tiebreaker.
 func newerRelease(date time.Time, tag string, other time.Time, otherTag string) bool {
-	if !date.Equal(other) {
-		return date.After(other)
+	if c := CompareVersions(tag, otherTag); c != 0 {
+		return c > 0
 	}
-	return CompareVersions(tag, otherTag) > 0
+	return date.After(other)
 }
 
 type githubRelease struct {
@@ -505,8 +505,10 @@ func checkGitHubReleaseFromWeb(ctx context.Context, hc *http.Client, downloadBas
 			if relURL == "" {
 				relURL = ReleaseURL(repo, ver)
 			}
+			notes := fetchWebManifestNotes(ctx, &webClient, manifestURL)
 			return &Release{
 				Version:    ver,
+				Notes:      notes,
 				Date:       entry.Updated,
 				ReleaseURL: relURL,
 			}, nil
@@ -522,14 +524,52 @@ func checkGitHubReleaseFromWeb(ctx context.Context, hc *http.Client, downloadBas
 	if !IsDevVersion(current) && CompareVersions(ver, current) <= 0 {
 		return nil, nil
 	}
-	exists, err := assetExists(ctx, &noRedirectClient, tagAssetURL(downloadBase, repo, latestTag, manifestName))
+	manifestURL := tagAssetURL(downloadBase, repo, latestTag, manifestName)
+	exists, err := assetExists(ctx, &noRedirectClient, manifestURL)
 	if err != nil || !exists {
 		return nil, err
 	}
+	notes := fetchWebManifestNotes(ctx, &webClient, manifestURL)
 	return &Release{
 		Version:    ver,
+		Notes:      notes,
 		ReleaseURL: ReleaseURL(repo, ver),
 	}, nil
+}
+
+// fetchWebManifestNotes best-effort reads structured release notes from a
+// GitHub Release's static update-<target>.json asset (served from github.com
+// CDN without touching api.github.com).
+func fetchWebManifestNotes(ctx context.Context, hc *http.Client, manifestURL string) string {
+	if hc == nil || strings.TrimSpace(manifestURL) == "" {
+		return ""
+	}
+	u, err := url.Parse(manifestURL)
+	if err != nil || requireHTTPSOrLoopback(u) != nil {
+		return ""
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, manifestURL, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", mygoUserAgent())
+	resp, err := hc.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	var payload struct {
+		Notes string `json:"notes"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxManifestSize)).Decode(&payload); err != nil {
+		return ""
+	}
+	return payload.Notes
 }
 
 // githubUpdateSource implements mygo.UpdateSource so signed prerelease checks

@@ -1230,6 +1230,7 @@
   "updaterErrNoManifest": "找不到此版本的自動更新清單（HTTP 404），請開啟發行頁面手動檢查。",
   "updaterErrMainNoManifest": "目前平台尚無 Main 更新清單（HTTP 404），請稍後再試。",
   "updaterErrRateLimit": "已達 GitHub 請求速率限制（HTTP 429），請稍後再試或開啟發行頁面。",
+  "updaterErrServerRateLimit": "已達更新伺服器請求速率限制（HTTP 429），請稍後再試。",
   "updaterErrRefused": "GitHub 拒絕了更新請求（HTTP 403），請稍後再試或開啟發行頁面。",
   "updaterErrServerUnavailable": "更新伺服器暫時無法使用，請稍後再試。",
   "updaterErrStalled": "連線停止傳輸資料導致下載停滯，請重試。",

@@ -14,7 +14,9 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -24,6 +26,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
@@ -2778,4 +2781,187 @@ func TestDownloadHLSAVPairConcurrentProgressBytesNeverRegress(t *testing.T) {
 	if calls == 0 || prevBytes == 0 {
 		t.Fatalf("expected progress updates, got calls=%d bytes=%d", calls, prevBytes)
 	}
+}
+
+func TestIsRetryableHLSSegmentErrUsesTypedErrors(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "hls 429", err: &hls.HTTPStatusError{StatusCode: http.StatusTooManyRequests, RetryAfter: 3 * time.Second}, want: true},
+		{name: "hls 503", err: &hls.HTTPStatusError{StatusCode: http.StatusServiceUnavailable}, want: true},
+		{name: "hls 408", err: &hls.HTTPStatusError{StatusCode: http.StatusRequestTimeout}, want: true},
+		{name: "hls 400", err: &hls.HTTPStatusError{StatusCode: http.StatusBadRequest}, want: false},
+		{name: "hls 403", err: &hls.HTTPStatusError{StatusCode: http.StatusForbidden}, want: false},
+		{name: "hls 404", err: &hls.HTTPStatusError{StatusCode: http.StatusNotFound}, want: false},
+		{name: "hls 410", err: &hls.HTTPStatusError{StatusCode: http.StatusGone}, want: false},
+		{name: "cdn 429", err: &cdnhttp.HTTPError{StatusCode: http.StatusTooManyRequests}, want: true},
+		{name: "cdn 502", err: &cdnhttp.HTTPError{StatusCode: http.StatusBadGateway}, want: true},
+		{name: "cdn 403", err: &cdnhttp.HTTPError{StatusCode: http.StatusForbidden}, want: false},
+		{name: "unexpected eof", err: fmt.Errorf("short read: %w", io.ErrUnexpectedEOF), want: true},
+		{name: "video stalled", err: fmt.Errorf("segment stalled: %w", hls.ErrVideoStalled), want: true},
+		{name: "transfer stalled", err: errTransferStalled, want: true},
+		{name: "canceled", err: context.Canceled, want: false},
+		{name: "deadline", err: context.DeadlineExceeded, want: false},
+		// Plain text errors must not trigger HTTP or incomplete-read string matching.
+		{name: "untyped HTTP 429 string", err: errors.New("HTTP 429"), want: false},
+		{name: "untyped incomplete string", err: errors.New("incomplete payload"), want: false},
+	}
+	for _, tc := range cases {
+		if got := isRetryableHLSSegmentErr(tc.err); got != tc.want {
+			t.Errorf("%s: isRetryableHLSSegmentErr(%v) = %v, want %v", tc.name, tc.err, got, tc.want)
+		}
+	}
+}
+
+func TestStreamHLSSegmentWithRetryHonors429RetryAfterShortReadAndStall(t *testing.T) {
+	t.Parallel()
+	const secretURL = "https://mvod.itunes.apple.com/seg1.m4s?accessKey=secret-hls-token"
+
+	t.Run("429 Retry-After delay honored", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var hits atomic.Int32
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if hits.Add(1) == 1 {
+					return &http.Response{
+						StatusCode: http.StatusTooManyRequests,
+						Status:     "429 Too Many Requests",
+						Header:     http.Header{"Retry-After": {"2"}},
+						Body:       io.NopCloser(strings.NewReader("slow down")),
+						Request:    req,
+					}, nil
+				}
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Status:        "200 OK",
+					ContentLength: 5,
+					Body:          io.NopCloser(strings.NewReader("hello")),
+					Request:       req,
+				}, nil
+			})}
+
+			var out bytes.Buffer
+			start := time.Now()
+			n, err := streamHLSSegmentWithRetry(t.Context(), client, secretURL, nil, 0, 2, nil, nil, func() (io.Writer, func(bool) error, error) {
+				out.Reset()
+				return &out, func(bool) error { return nil }, nil
+			})
+			if err != nil {
+				t.Fatalf("streamHLSSegmentWithRetry(429): %v", err)
+			}
+			if n != 5 || out.String() != "hello" || hits.Load() != 2 {
+				t.Fatalf("got n=%d body=%q hits=%d, want 5/hello/2", n, out.String(), hits.Load())
+			}
+			if elapsed := time.Since(start); elapsed < 2*time.Second {
+				t.Fatalf("retry waited %v, want >= 2s from Retry-After header", elapsed)
+			}
+		})
+	})
+
+	t.Run("short read retries via io.ErrUnexpectedEOF", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var hits atomic.Int32
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if hits.Add(1) == 1 {
+					return &http.Response{
+						StatusCode:    http.StatusOK,
+						Status:        "200 OK",
+						ContentLength: 10,
+						Body:          io.NopCloser(strings.NewReader("part")),
+						Request:       req,
+					}, nil
+				}
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Status:        "200 OK",
+					ContentLength: 10,
+					Body:          io.NopCloser(strings.NewReader("0123456789")),
+					Request:       req,
+				}, nil
+			})}
+
+			var out bytes.Buffer
+			n, err := streamHLSSegmentWithRetry(t.Context(), client, secretURL, nil, 0, 2, nil, nil, func() (io.Writer, func(bool) error, error) {
+				out.Reset()
+				return &out, func(bool) error { return nil }, nil
+			})
+			if err != nil || n != 10 || out.String() != "0123456789" || hits.Load() != 2 {
+				t.Fatalf("short-read retry = (n=%d, body=%q, hits=%d, err=%v)", n, out.String(), hits.Load(), err)
+			}
+		})
+	})
+
+	t.Run("stall timeout triggers ErrVideoStalled and retries", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			var hits atomic.Int32
+			client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if hits.Add(1) == 1 {
+					return &http.Response{
+						StatusCode:    http.StatusOK,
+						Status:        "200 OK",
+						ContentLength: 10,
+						Body:          &stallBody{ctx: req.Context(), first: []byte("ab")},
+						Request:       req,
+					}, nil
+				}
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Status:        "200 OK",
+					ContentLength: 10,
+					Body:          io.NopCloser(strings.NewReader("0123456789")),
+					Request:       req,
+				}, nil
+			})}
+
+			var stalledRetries int
+			var out bytes.Buffer
+			n, err := streamHLSSegmentWithRetry(t.Context(), client, secretURL, nil, 100*time.Millisecond, 2, nil, func(stalled bool) {
+				if stalled {
+					stalledRetries++
+				}
+			}, func() (io.Writer, func(bool) error, error) {
+				out.Reset()
+				return &out, func(bool) error { return nil }, nil
+			})
+			if err != nil || n != 10 || out.String() != "0123456789" || stalledRetries != 1 {
+				t.Fatalf("stall retry = (n=%d, body=%q, stalledRetries=%d, err=%v)", n, out.String(), stalledRetries, err)
+			}
+		})
+	})
+
+	t.Run("403 stops immediately with redacted HTTPStatusError", func(t *testing.T) {
+		t.Parallel()
+		var hits atomic.Int32
+		client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			hits.Add(1)
+			return &http.Response{
+				StatusCode: http.StatusForbidden,
+				Status:     "403 Forbidden",
+				Header:     http.Header{"Retry-After": {"5"}},
+				Body:       io.NopCloser(strings.NewReader("denied")),
+				Request:    req,
+			}, nil
+		})}
+
+		var out bytes.Buffer
+		_, err := streamHLSSegmentWithRetry(t.Context(), client, secretURL, nil, 0, 3, nil, nil, func() (io.Writer, func(bool) error, error) {
+			out.Reset()
+			return &out, func(bool) error { return nil }, nil
+		})
+		if err == nil || hits.Load() != 1 {
+			t.Fatalf("403 attempts=%d err=%v, want 1 attempt error", hits.Load(), err)
+		}
+		var hlsErr *hls.HTTPStatusError
+		if !errors.As(err, &hlsErr) || hlsErr.StatusCode != http.StatusForbidden || hlsErr.RetryDelay() != 5*time.Second {
+			t.Fatalf("err = %T (%v), want *hls.HTTPStatusError 403 with 5s RetryDelay", err, err)
+		}
+		if strings.Contains(err.Error(), "secret-hls-token") {
+			t.Fatalf("error leaked signed query string: %v", err)
+		}
+	})
 }

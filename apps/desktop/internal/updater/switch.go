@@ -3,10 +3,6 @@ package updater
 import (
 	"context"
 	"errors"
-	"fmt"
-	"net/http"
-	"net/url"
-	"strings"
 	"time"
 
 	"amdl/apps/desktop/locales"
@@ -15,45 +11,19 @@ import (
 var ErrOlderChannel = errors.New("target channel is behind the running build")
 var errUnknownCommit = errors.New("could not verify the target revision")
 
-// A Main build embeds the commit in the version. Releases have stable Git
-// tags, even when the release's target_commitish names a moving branch.
-func revision(version string) (string, error) {
-	if sha, ok := ParseMainVersion(version); ok {
-		return sha, nil
-	}
-	if IsDevVersion(version) || strings.ContainsAny(version, "/\\?#%") || strings.Contains(version, "..") {
-		return "", errUnknownCommit
-	}
-	return DisplayVersion(version), nil
-}
-
-func compareBuilds(ctx context.Context, hc *http.Client, api, repo, current, target string) error {
-	base, err := revision(current)
-	if err != nil {
-		return err
-	}
-	head, err := revision(target)
-	if err != nil {
-		return err
-	}
-	if base == head {
-		return nil
-	}
-	endpoint := fmt.Sprintf("%s/repos/%s/compare/%s...%s?per_page=1", api, repo, url.PathEscape(base), url.PathEscape(head))
-	var result struct {
-		Status string `json:"status"`
-	}
-	if err := getGitHubJSON(ctx, hc, endpoint, &result); err != nil {
-		return err
-	}
-	switch result.Status {
-	case "identical", "ahead":
-		return nil
-	case "behind":
-		return ErrOlderChannel
-	default:
+// compareReleaseOrder orders target against current purely by SemVer.
+// Releases strictly advance SemVer on main and Main snapshots are anchored
+// between published releases (vX.Y.Z < vX.Y.(Z+1)-main.N < vX.Y.(Z+1)-rc.1
+// < vX.Y.(Z+1)-rc.1.main.M < vX.Y.(Z+1)-rc.2 < vX.Y.(Z+1)), so SemVer is a
+// total order across Stable, RC, and Main with zero api.github.com calls.
+func compareReleaseOrder(current, target string) error {
+	if IsDevVersion(current) || IsDevVersion(target) {
 		return errUnknownCommit
 	}
+	if CompareVersions(target, current) < 0 {
+		return ErrOlderChannel
+	}
+	return nil
 }
 
 func (ch Channel) Label() string {

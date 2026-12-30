@@ -476,6 +476,7 @@ jobs:
             else
               make cover GO_TEST_RERUN="$GO_TEST_RERUN"
             fi
+            make check-access
           else
             make "$MATRIX_TARGET" RACE_SHARD="$RACE_SHARD" GO_TEST_RERUN="$GO_TEST_RERUN"
           fi

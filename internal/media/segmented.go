@@ -47,8 +47,18 @@ func (p *segmentPool) controller() *bandwidthGate {
 	return p.bandwidth
 }
 
-func newSegmentPool(maxParallel int) *segmentPool {
-	return newSegmentPoolFor(maxParallel, limits.ConstrainedMemory())
+// Size primary transfers and speculative Range work together at startup.
+// On small hosts, extra connections compete for the same CPU and page cache
+// as the main transfers. The user's setting remains an upper bound.
+func newDownloadPools(configured, procs int, lowMemory bool) (*limits.Semaphore, *segmentPool) {
+	parallel := max(1, configured)
+	switch {
+	case lowMemory || procs <= 1:
+		parallel = min(parallel, 4)
+	case procs == 2:
+		parallel = min(parallel, 6)
+	}
+	return limits.NewSemaphore(parallel), newSegmentPoolFor(parallel, lowMemory || procs <= 2)
 }
 
 func newSegmentPoolFor(maxParallel int, constrained bool) *segmentPool {

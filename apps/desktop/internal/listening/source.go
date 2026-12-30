@@ -1,12 +1,10 @@
 package listening
 
 import (
-	"context"
 	"errors"
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 
 	"github.com/SyngUp/amcore-hiro-go/player"
@@ -31,7 +29,6 @@ type source struct {
 	*player.Cache
 	files        map[string][]string
 	fileBitrates map[string]int
-	bitrates     sync.Map // bitrateKey -> encoded bits/s, scoped to this queue
 	override     atomic.Pointer[streamOverride]
 	// preference is the transient quality selected for this playback session.
 	// It never changes AudioPreferences and is cleared when a new session starts.
@@ -52,17 +49,6 @@ func newAudioCache(dir string, limit int64) *player.Cache {
 		return nil
 	}
 	return player.NewCache(dir, limit)
-}
-
-// SignalPath identifies the active rendition but does not expose StreamInfo's
-// encoded bitrate. Keep that fact at the two AudioStore entry points. A
-// successor or a fallback can be prepared before the current track ends.
-type bitrateKey struct{ song, quality string }
-
-func (s *source) Download(ctx context.Context, id, ask string, info *player.StreamInfo, opts player.DownloadOptions) *player.Download {
-	song := id[strings.LastIndexByte(id, '/')+1:]
-	s.bitrates.Store(bitrateKey{song, info.Quality}, info.BitRate)
-	return s.Cache.Download(ctx, id, ask, info, opts)
 }
 
 func (s *source) Lookup(id, ask string) (*player.Download, *player.StreamInfo, bool) {
@@ -102,8 +88,9 @@ func (s *source) lookup(id, ask string, ov *streamOverride) (*player.Download, *
 				path := files[ov.sw.LocalIndex]
 				if dl, info := openLocal(path); dl != nil {
 					info.Quality = localQuality + "/" + strconv.Itoa(ov.sw.LocalIndex)
-					info.BitRate = s.fileBitrates[path]
-					s.bitrates.Store(bitrateKey{song, info.Quality}, info.BitRate)
+					if br := s.fileBitrates[path]; br > 0 {
+						info.BitRate = br
+					}
 					return dl, info, true
 				}
 			}
@@ -117,17 +104,14 @@ func (s *source) lookup(id, ask string, ov *streamOverride) (*player.Download, *
 				// SignalPath retains the quality key of this specific handle.
 				// Keep a repeated song opening a different file independent.
 				info.Quality = localQuality + "/" + strconv.Itoa(i)
-				info.BitRate = s.fileBitrates[path]
-				s.bitrates.Store(bitrateKey{song, info.Quality}, info.BitRate)
+				if br := s.fileBitrates[path]; br > 0 {
+					info.BitRate = br
+				}
 				return dl, info, true
 			}
 		}
 	}
-	dl, info, ok := s.Cache.Lookup(id, ask)
-	if ok && info != nil {
-		s.bitrates.Store(bitrateKey{song, info.Quality}, info.BitRate)
-	}
-	return dl, info, ok
+	return s.Cache.Lookup(id, ask)
 }
 
 func openLocal(path string) (*player.Download, *player.StreamInfo) {

@@ -336,6 +336,7 @@ func (r *trackRun) downloadUploadedFile(ctx context.Context, assetURL, tempDir s
 		}
 	}()
 
+	meter := r.downloadMeter(ctx, "downloading uploaded audio")
 	total := resp.ContentLength
 	var written int64
 	buf := make([]byte, 64<<10)
@@ -346,10 +347,7 @@ func (r *trackRun) downloadUploadedFile(ctx context.Context, assetURL, tempDir s
 				return "", 0, wrapLocalStorageError(fmt.Errorf("write uploaded audio: %w", werr))
 			}
 			written += int64(n)
-			if total > 0 {
-				frac := float64(written) / float64(total)
-				set(domain.ItemDownloading, fmt.Sprintf("downloading uploaded audio %.0f%%", clampFrac(frac)*100), downloadProgress(written, frac))
-			}
+			meter(written, total)
 		}
 		if rerr == io.EOF {
 			break

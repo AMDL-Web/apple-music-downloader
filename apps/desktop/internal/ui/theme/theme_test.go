@@ -53,3 +53,30 @@ func TestTranslucentTextAndTransparentBackdrop(t *testing.T) {
 		t.Errorf("transparent backdrop turned visible: light=%v deep=%v", light, deep)
 	}
 }
+
+func TestThemeFromTokensMenuHighlightDecoupledFromAccent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		tok  *Tokens
+	}{
+		{"dark", &DarkTokens},
+		{"light", &LightTokens},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			th := ThemeFromTokens(tc.tok, 0.34)
+			if !th.MenuHighlight.IsSet() || !th.MenuHighlightText.IsSet() {
+				t.Fatalf("MenuHighlight/MenuHighlightText not set: bg=%v fg=%v", th.MenuHighlight, th.MenuHighlightText)
+			}
+			if th.MenuHighlight != th.SurfaceHover || th.MenuHighlight == th.Accent {
+				t.Errorf("MenuHighlight = %v, want SurfaceHover (%v) distinct from Accent (%v)", th.MenuHighlight, th.SurfaceHover, th.Accent)
+			}
+			if th.MenuHighlightText != th.Text {
+				t.Errorf("MenuHighlightText = %v, want Text (%v)", th.MenuHighlightText, th.Text)
+			}
+			if r := Contrast(th.MenuHighlightText, th.MenuHighlight); r < 4.5 {
+				t.Errorf("MenuHighlightText/MenuHighlight contrast = %.2f < 4.5", r)
+			}
+		})
+	}
+}

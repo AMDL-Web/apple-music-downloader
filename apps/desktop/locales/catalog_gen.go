@@ -14785,6 +14785,18 @@ func (msgs Messages) UpdaterErrRateLimit() string {
 	return Catalog.Format(msgs.locale, "updaterErrRateLimit", nil)
 }
 
+// UpdaterErrServerRateLimit says "Update server rate limit reached (HTTP 429). Try again later."
+// in the language the app shows.
+func UpdaterErrServerRateLimit() string {
+	return Catalog.Say("updaterErrServerRateLimit", nil)
+}
+
+// UpdaterErrServerRateLimit says "Update server rate limit reached (HTTP 429). Try again later."
+// in the language of msgs.
+func (msgs Messages) UpdaterErrServerRateLimit() string {
+	return Catalog.Format(msgs.locale, "updaterErrServerRateLimit", nil)
+}
+
 // UpdaterErrRefused says "Update request was refused by GitHub (HTTP 403). Try again later or open Releases."
 // in the language the app shows.
 func UpdaterErrRefused() string {

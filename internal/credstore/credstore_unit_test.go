@@ -405,3 +405,98 @@ func TestSharedVaultScopeSerializesAcrossDistinctStateDirs(t *testing.T) {
 		}
 	}
 }
+
+// aliasingVault stores and returns the exact backing slices without cloning,
+// catching any in-place clear() or mutation by credstore.Open.
+type aliasingVault struct {
+	mu    sync.Mutex
+	mode  ProtectionMode
+	items map[string][]byte
+}
+
+func (v *aliasingVault) Mode() ProtectionMode { return v.mode }
+
+func (v *aliasingVault) Get(key string) ([]byte, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	b, ok := v.items[key]
+	if !ok {
+		return nil, ErrSecretNotFound
+	}
+	return b, nil
+}
+
+func (v *aliasingVault) Create(key string, value []byte) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if _, exists := v.items[key]; exists {
+		return ErrAlreadyExists
+	}
+	v.items[key] = value
+	return nil
+}
+
+func (v *aliasingVault) Delete(key string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	delete(v.items, key)
+	return nil
+}
+
+func TestOpenDoesNotMutateAliasedVaultSlice(t *testing.T) {
+	t.Parallel()
+	vault := &aliasingVault{mode: ModeLinuxSecretService, items: map[string][]byte{}}
+
+	// 1. Create path: newEncryptedStore must not zero the slice retained by Vault.Create.
+	dir := t.TempDir()
+	s1, err := Open(OpenOptions{StateDir: dir, Vault: vault})
+	if err != nil {
+		t.Fatalf("Open(create): %v", err)
+	}
+	storedAfterCreate := vault.items[DefaultKeyName]
+	if len(storedAfterCreate) != kekSize || bytes.Equal(storedAfterCreate, make([]byte, kekSize)) {
+		t.Fatalf("vault slice after Create was zeroed or corrupt: %x", storedAfterCreate)
+	}
+	wantKEK := bytes.Clone(storedAfterCreate)
+
+	sealed, err := s1.Codec().Seal(account.PurposeSession, []byte(`{"dsid":"99"}`))
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	if err := s1.Close(); err != nil {
+		t.Fatalf("Close s1: %v", err)
+	}
+	if !bytes.Equal(vault.items[DefaultKeyName], wantKEK) {
+		t.Fatal("Close mutated vault-owned KEK slice")
+	}
+
+	// 2. Existing Get path: Open must not zero the aliased slice returned by Vault.Get.
+	s2, err := Open(OpenOptions{StateDir: dir, Vault: vault})
+	if err != nil {
+		t.Fatalf("Open(get): %v", err)
+	}
+	defer s2.Close()
+	if !bytes.Equal(vault.items[DefaultKeyName], wantKEK) {
+		t.Fatal("Open(get) mutated/zeroed vault-owned KEK slice")
+	}
+	if s2.kid != deriveKID(wantKEK) {
+		t.Fatalf("reopened KID = %q, want %q", s2.kid, deriveKID(wantKEK))
+	}
+	plain, err := s2.Codec().Open(account.PurposeSession, sealed)
+	if err != nil || string(plain) != `{"dsid":"99"}` {
+		t.Fatalf("reopened decrypt = (%q, %v), want original plaintext", plain, err)
+	}
+
+	// 3. Invalid-length Get path: must not zero the vault's slice either.
+	badSlice := []byte("too-short-secret")
+	badCopy := bytes.Clone(badSlice)
+	badVault := &aliasingVault{mode: ModeLinuxSecretService, items: map[string][]byte{DefaultKeyName: badSlice}}
+	sBad, err := Open(OpenOptions{StateDir: t.TempDir(), Vault: badVault})
+	if err != nil {
+		t.Fatalf("Open(invalid len): %v", err)
+	}
+	defer sBad.Close()
+	if !bytes.Equal(badVault.items[DefaultKeyName], badCopy) {
+		t.Fatal("Open(invalid len) mutated vault-owned slice")
+	}
+}

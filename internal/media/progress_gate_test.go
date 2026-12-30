@@ -3,8 +3,10 @@ package media
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -31,19 +33,19 @@ func TestProgressGateAllowsFirstUpdateThenEnforcesInterval(t *testing.T) {
 	t.Parallel()
 	gate, clock := newTestGate(&recordingReporter{}, 500*time.Millisecond)
 
-	if !gate.allow() {
+	if !gate.allowOrHold() {
 		t.Fatal("the first meter update must never be withheld")
 	}
 	gate.emitted()
-	if gate.allow() {
+	if gate.allowOrHold() {
 		t.Fatal("a meter update inside the interval must be withheld")
 	}
 	clock.advance(499 * time.Millisecond)
-	if gate.allow() {
+	if gate.allowOrHold() {
 		t.Fatal("499ms into a 500ms interval must still be withheld")
 	}
 	clock.advance(time.Millisecond)
-	if !gate.allow() {
+	if !gate.allowOrHold() {
 		t.Fatal("the interval elapsed; the meter update must be allowed")
 	}
 }
@@ -62,7 +64,9 @@ func TestProgressGateFlushesHeldUpdateAheadOfTerminalEvent(t *testing.T) {
 	}
 
 	gate.emitted() // an earlier publish starts the interval
-	gate.hold()    // a later meter move is withheld
+	if gate.allowOrHold() {
+		t.Fatal("later meter move was not withheld")
+	}
 
 	if err := gate.Event(context.Background(), domain.Event{
 		ItemID: "item-1", Type: "item_completed", Message: "done",
@@ -304,4 +308,164 @@ func TestCoalescingNeverSwallowsWaitingTransitions(t *testing.T) {
 			t.Fatalf("phases[%d] = %q, want %q (all: %v)", i, phases[i], want[i], phases)
 		}
 	}
+}
+
+func TestDownloadMeterFlushesLatestBytesAndRoundedTail(t *testing.T) {
+	t.Parallel()
+	base := &recordingReporter{}
+	gate, clock := newTestGate(base, time.Second)
+	run := &trackRun{gate: gate, base: base}
+	gate.emit = run.publish
+	ctx := t.Context()
+	set := run.stageSetter(ctx)
+	set(domain.ItemDownloading, "start", startDownload)
+	meter := run.downloadMeter(ctx, "ALAC download")
+	meter(10, 0)
+	meter(125, 1000)
+	meter(126, 1000)
+	if run.item.StatusMessage != "start" {
+		t.Fatalf("held meter replaced the live message with %q", run.item.StatusMessage)
+	}
+	if len(base.events) != 1 {
+		t.Fatal("unexpected publish inside interval")
+	}
+	clock.advance(time.Second)
+	meter(127, 1000) // same rounded percent as the held callback
+	if len(base.events) != 2 {
+		t.Fatal("missed first callback after gate reopened")
+	}
+	check := func(done int64, message string) {
+		t.Helper()
+		got := itemProgressSnapshot(t, base.events[len(base.events)-1])
+		if got.Progress.DownloadBytes != done || got.Progress.Download != float64(done)/1000 || got.StatusMessage != message {
+			t.Fatalf("snapshot %+v %q, want %d bytes, %q", got.Progress, got.StatusMessage, done, message)
+		}
+	}
+	check(127, "ALAC download 13%")
+	meter(995, 1000)
+	meter(999, 1000)
+	gate.flush(ctx)
+	check(999, "ALAC download 100%")
+	meter(1000, 1000)
+	gate.flush(ctx)
+	check(1000, "ALAC download 100%")
+	gate.flush(ctx)
+	if len(base.events) != 4 {
+		t.Fatalf("unexpected %d events", len(base.events))
+	}
+	set(domain.ItemDownloading, "retry", startDownload)
+	meter(12, 1000)
+	set(domain.ItemDecrypting, "decrypting", startDecrypt)
+	gate.flush(ctx)
+	if got := itemProgressSnapshot(t, base.events[len(base.events)-1]); got.StatusMessage != "decrypting" || got.Progress.DownloadBytes != 12 {
+		t.Fatalf("stale progress after retry: %+v", got)
+	}
+}
+
+func TestDownloadMeterConcurrentWatchdog(t *testing.T) {
+	t.Parallel()
+	base := &recordingReporter{}
+	gate, _ := newTestGate(base, time.Hour)
+	run := &trackRun{gate: gate, base: base}
+	gate.emit = run.publish
+	ctx := t.Context()
+	run.stageSetter(ctx)(domain.ItemDownloading, "start", startDownload)
+	meter := run.downloadMeter(ctx, "ALAC download")
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for done := int64(1); done <= 2000; done++ {
+			meter(done, 2000)
+		}
+	})
+	wg.Go(func() {
+		for range 10 {
+			run.setWaitNotice(ctx, &domain.WaitNotice{Code: domain.WaitCDNStalled})
+			run.setWaitNotice(ctx, nil)
+		}
+	})
+	wg.Wait()
+	gate.flush(ctx)
+	var last int64
+	for _, ev := range base.events {
+		p := itemProgressSnapshot(t, ev).Progress
+		if p.DownloadBytes < last || p.Download != float64(p.DownloadBytes)/2000 {
+			t.Fatalf("progress %+v after %d bytes", p, last)
+		}
+		last = p.DownloadBytes
+	}
+	if last != 2000 {
+		t.Fatalf("last = %d", last)
+	}
+}
+
+func BenchmarkDownloadMeterHeld(b *testing.B) {
+	for _, mode := range []string{"eager", "gated"} {
+		b.Run(mode, func(b *testing.B) {
+			base := &recordingReporter{}
+			gate, _ := newTestGate(base, time.Hour)
+			run := &trackRun{base: base, gate: gate}
+			set := run.stageSetter(b.Context())
+			set(domain.ItemDownloading, "start", startDownload)
+			progress := run.downloadMeter(b.Context(), "ALAC download")
+			if mode == "eager" {
+				progress = func(done, total int64) {
+					p := clampFrac(float64(done) / float64(total))
+					set(domain.ItemDownloading, fmt.Sprintf("%s download %.0f%%", "ALAC", p*100), downloadProgress(done, p))
+				}
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				progress(1234, 10000)
+			}
+		})
+	}
+}
+
+type slowProgressBackend struct{ mediaBackend }
+
+func (slowProgressBackend) fetch(_ context.Context, _ fetchRequest, progress transferProgress) (encryptedMedia, error) {
+	// Keep the watchdog alive across unknown lengths and fractional updates
+	// that all round to 0%, then stall once and deliver the final byte.
+	for i := int64(1); i <= 8; i++ {
+		time.Sleep(600 * time.Millisecond)
+		if i <= 4 {
+			progress(i, 0)
+		} else {
+			progress(i, 10000)
+		}
+	}
+	time.Sleep(1100 * time.Millisecond)
+	progress(10000, 10000)
+	return encryptedMedia{size: 10000}, nil
+}
+
+func TestGatedDownloadStillFeedsCDNWatchdog(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		d := newTestDownloader(&Downloader{cfg: simulateConfig(t), slowStage: slowStageThresholds{CDNTTFB: time.Second, CDNStall: time.Second}})
+		base := &recordingReporter{}
+		gate, _ := newTestGate(base, time.Hour)
+		run := &trackRun{base: base, gate: gate}
+		gate.emit = run.publish
+		var notices []domain.WaitCode
+		ctx := withWaitNoticeSink(t.Context(), func(n *domain.WaitNotice) {
+			if n != nil {
+				notices = append(notices, n.Code)
+			}
+			run.setWaitNotice(t.Context(), n)
+		})
+		m, err := d.downloadSelectedEnhancedMediaWithBackend(ctx, slowProgressBackend{}, selectedDownloadMedia{}, "alac", "job", "out", &keyPrefetch{}, run.stageSetter(ctx), run.downloadMeter(ctx, "ALAC download"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.release()
+		gate.flush(ctx)
+		if len(notices) != 1 || notices[0] != domain.WaitCDNStalled {
+			t.Fatalf("unexpected notices: %v", notices)
+		}
+		got := itemProgressSnapshot(t, base.events[len(base.events)-1])
+		if got.WaitNotice != nil || got.Progress.DownloadBytes != 10000 {
+			t.Fatalf("stale final snapshot: %+v", got)
+		}
+	})
 }

@@ -24,6 +24,7 @@ import (
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
 	"github.com/SyngUp/amcore-hiro-go/ampapi"
+	"github.com/SyngUp/amcore-hiro-go/schedule"
 )
 
 type noopDecrypter struct{}
@@ -766,5 +767,39 @@ func TestLocalPlaybackAccountForPrefersAccountAndStorefront(t *testing.T) {
 	now = now.Add(deviceLimitCooldown)
 	if got, until := c.LocalPlaybackAccountFor("", "jp"); got != "jp-main" || !until.IsZero() {
 		t.Fatalf("recovered jp: got=%q until=%v, want jp-main", got, until)
+	}
+}
+
+func TestPrefetchKeysSetsBackgroundPriorityAndZeroRetries(t *testing.T) {
+	t.Parallel()
+	var (
+		gotPriority int64
+		hasPriority bool
+		gotRetries  int
+		hasRetries  bool
+		called      bool
+	)
+	c := &Client{
+		localAccountsFn: func() []amcore.AccountInfo {
+			return []amcore.AccountInfo{{ID: "acct-1", Region: "us", Ready: true}}
+		},
+		nativeKeyFn: func(ctx context.Context, _, _ string) (SampleDecrypter, error) {
+			called = true
+			gotPriority, hasPriority = schedule.PriorityFromContext(ctx)
+			gotRetries, hasRetries = schedule.MaxRetriesFromContext(ctx)
+			return noopDecrypter{}, nil
+		},
+	}
+	if err := c.PrefetchKeys(amcore.WithAccount(t.Context(), "us"), "song-1", []string{"skd://k1"}); err != nil {
+		t.Fatalf("PrefetchKeys: %v", err)
+	}
+	if !called {
+		t.Fatal("PrefetchKeys did not invoke nativeKeyFn")
+	}
+	if !hasPriority || gotPriority != schedule.BackgroundPriority {
+		t.Fatalf("priority = (%d, %v), want (%d, true)", gotPriority, hasPriority, schedule.BackgroundPriority)
+	}
+	if !hasRetries || gotRetries != 0 {
+		t.Fatalf("maxRetries = (%d, %v), want (0, true)", gotRetries, hasRetries)
 	}
 }

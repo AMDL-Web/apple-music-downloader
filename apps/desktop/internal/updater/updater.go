@@ -140,34 +140,99 @@ const (
 	checkTimeout         = 30 * time.Second
 )
 
-// SystemDeps returns Deps backed by mygo.Updater, GitHub Releases, and the
-// signed Main update feed.
+type systemDepsConfig struct {
+	transport      http.RoundTripper
+	mainFeedBase   string
+	githubAPI      string
+	githubBase     string
+	repo           string
+	goos           string
+	goarch         string
+	now            func() time.Time
+	enabled        func() bool
+	currentVersion func() string
+	buildInfo      func() buildinfo.Info
+	setSource      func(mygo.UpdateSource, bool)
+	checkSource    func(ctx context.Context, src mygo.UpdateSource, pre bool, accept func(string) (bool, error)) (*mygo.Update, error)
+	relaunch       func()
+}
+
+// SystemDeps returns Deps backed by mygo.Updater, GitHub Releases static web
+// feeds (without routine api.github.com calls), and the signed Main feed.
 func SystemDeps() Deps {
-	tr := newUpdateTransport()
+	return newSystemDeps(systemDepsConfig{})
+}
+
+func newSystemDeps(cfg systemDepsConfig) Deps {
+	tr := cfg.transport
+	if tr == nil {
+		tr = newUpdateTransport()
+	}
+	if cfg.mainFeedBase == "" {
+		cfg.mainFeedBase = DefaultMainFeedBase
+	}
+	if cfg.githubAPI == "" {
+		cfg.githubAPI = DefaultGitHubAPI
+	}
+	if cfg.githubBase == "" {
+		cfg.githubBase = DefaultGitHubBase
+	}
+	if cfg.repo == "" {
+		cfg.repo = DefaultRepo
+	}
+	if cfg.goos == "" {
+		cfg.goos = runtime.GOOS
+	}
+	if cfg.goarch == "" {
+		cfg.goarch = runtime.GOARCH
+	}
+	if cfg.now == nil {
+		cfg.now = time.Now
+	}
+	if cfg.enabled == nil {
+		cfg.enabled = mygo.Updater.Enabled
+	}
+	if cfg.buildInfo == nil {
+		cfg.buildInfo = buildinfo.Get
+	}
+	if cfg.currentVersion == nil {
+		cfg.currentVersion = func() string {
+			if v := strings.TrimSpace(mygo.App.Version()); v != "" && v != "0.0.0" {
+				return v
+			}
+			return cfg.buildInfo().Version
+		}
+	}
+	if cfg.setSource == nil {
+		cfg.setSource = func(src mygo.UpdateSource, pre bool) {
+			mygo.Updater.SetSource(src)
+			mygo.Updater.SetPrereleases(pre)
+		}
+	}
+	if cfg.checkSource == nil {
+		cfg.checkSource = mygo.Updater.CheckSource
+	}
+	if cfg.relaunch == nil {
+		cfg.relaunch = func() { mygo.App.Relaunch() }
+	}
+
 	hc := &http.Client{Transport: tr, Timeout: checkTimeout}
-	ghSrc := newGitHubUpdateSource(DefaultGitHubAPI, DefaultGitHubBase, DefaultRepo, runtime.GOOS, runtime.GOARCH, tr)
-	mainSrc := newMainUpdateSource(DefaultMainFeedBase, runtime.GOOS, runtime.GOARCH, tr)
+	ghSrc := newGitHubUpdateSource(cfg.githubAPI, cfg.githubBase, cfg.repo, cfg.goos, cfg.goarch, tr)
+	mainSrc := newMainUpdateSource(cfg.mainFeedBase, cfg.goos, cfg.goarch, tr)
+
 	setChannel := func(ch Channel) {
-		eff := NormalizeChannelForTarget(ch, runtime.GOOS, runtime.GOARCH)
+		eff := NormalizeChannelForTarget(ch, cfg.goos, cfg.goarch)
 		switch eff {
 		case ChannelMain:
-			mygo.Updater.SetSource(mainSrc)
-			mygo.Updater.SetPrereleases(true)
+			cfg.setSource(mainSrc, true)
 		case ChannelRC:
-			mygo.Updater.SetSource(ghSrc)
-			mygo.Updater.SetPrereleases(true)
+			cfg.setSource(ghSrc, true)
 		default:
-			mygo.Updater.SetSource(ghSrc)
-			mygo.Updater.SetPrereleases(false)
+			cfg.setSource(ghSrc, false)
 		}
 	}
 	setChannel(ChannelStable)
-	currentVersion := func() string {
-		if v := strings.TrimSpace(mygo.App.Version()); v != "" && v != "0.0.0" {
-			return v
-		}
-		return buildinfo.Get().Version
-	}
+
 	// A probe must not change the process-wide source. Its result carries
 	// the exact source and manifest used for the subsequent download.
 	check := func(ctx context.Context, current string, ch Channel, switching bool) (*Release, error) {
@@ -177,20 +242,27 @@ func SystemDeps() Deps {
 				sameVersion = true
 				return false, nil
 			}
-			if err := compareBuilds(ctx, hc, DefaultGitHubAPI, DefaultRepo, current, version); err != nil {
+			if err := compareReleaseOrder(current, version); err != nil {
 				return false, err
 			}
 			return true, nil
 		}
-		if !mygo.Updater.Enabled() {
+
+		if !cfg.enabled() {
 			// Ask for the candidate before applying any SemVer filter.
+			// Prefer github.com static web feeds over api.github.com.
 			var rel *Release
 			var err error
 			if ch == ChannelMain {
-				rel, err = CheckMainManifestForTarget(ctx, hc, DefaultMainFeedBase, DefaultGitHubAPI, DefaultRepo, "dev", runtime.GOOS, runtime.GOARCH)
+				rel, err = CheckMainManifestForTarget(ctx, hc, cfg.mainFeedBase, cfg.githubAPI, cfg.repo, "dev", cfg.goos, cfg.goarch)
 			} else {
 				selection := releaseSelection{includeRC: ch == ChannelRC, preferRC: switching && ch == ChannelRC}
-				rel, err = checkGitHubReleaseForTarget(ctx, hc, DefaultGitHubAPI, DefaultGitHubBase, DefaultRepo, "dev", selection, runtime.GOOS, runtime.GOARCH)
+				if cfg.githubBase != "" {
+					rel, err = checkGitHubReleaseFromWeb(ctx, hc, cfg.githubBase, cfg.repo, "dev", selection, cfg.goos, cfg.goarch)
+				}
+				if (rel == nil && err == nil) || (err != nil && shouldFallbackFromAtom(err)) {
+					rel, err = checkGitHubReleaseForTarget(ctx, hc, cfg.githubAPI, cfg.githubBase, cfg.repo, "dev", selection, cfg.goos, cfg.goarch)
+				}
 			}
 			if err != nil {
 				return nil, err
@@ -203,6 +275,7 @@ func SystemDeps() Deps {
 			}
 			return rel, nil
 		}
+
 		var src mygo.UpdateSource = ghSrc
 		if ch == ChannelMain {
 			src = mainSrc
@@ -211,7 +284,8 @@ func SystemDeps() Deps {
 			rc.preferRC = true
 			src = &rc
 		}
-		up, err := mygo.Updater.CheckSource(ctx, src, ch != ChannelStable, eligible)
+
+		up, err := cfg.checkSource(ctx, src, ch != ChannelStable, eligible)
 		if err == nil && up == nil && !sameVersion {
 			return nil, errUnknownCommit
 		}
@@ -222,12 +296,12 @@ func SystemDeps() Deps {
 		notes := up.Notes
 		var relURL, commitURL string
 		if commit, ok := ParseMainVersion(ver); ok {
-			commitURL = CommitURL(DefaultRepo, commit)
+			commitURL = CommitURL(cfg.repo, commit)
 		} else {
-			relURL = ReleaseURL(DefaultRepo, ver)
+			relURL = ReleaseURL(cfg.repo, ver)
 			if strings.TrimSpace(notes) == "" {
 				notesCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-				body, htmlURL, ferr := FetchGitHubReleaseNotes(notesCtx, hc, DefaultGitHubAPI, DefaultRepo, ver)
+				body, htmlURL, ferr := FetchGitHubReleaseNotes(notesCtx, hc, cfg.githubAPI, cfg.repo, ver)
 				cancel()
 				if ferr == nil {
 					if strings.TrimSpace(body) != "" {
@@ -263,19 +337,19 @@ func SystemDeps() Deps {
 		return r, err
 	}
 	return Deps{
-		Enabled:        mygo.Updater.Enabled,
-		CurrentVersion: currentVersion,
+		Enabled:        cfg.enabled,
+		CurrentVersion: cfg.currentVersion,
 		SetChannel:     setChannel,
 		Probe: func(ctx context.Context, current string, ch Channel) (*Release, error) {
 			return check(ctx, current, ch, true)
 		},
-		Check:         func(ctx context.Context, ch Channel) (*Release, error) { return regular(ctx, currentVersion(), ch) },
+		Check:         func(ctx context.Context, ch Channel) (*Release, error) { return regular(ctx, cfg.currentVersion(), ch) },
 		CheckFallback: regular,
-		Relaunch:      func() { mygo.App.Relaunch() },
-		Now:           time.Now,
-		Repo:          DefaultRepo,
-		GOOS:          runtime.GOOS,
-		GOARCH:        runtime.GOARCH,
+		Relaunch:      cfg.relaunch,
+		Now:           cfg.now,
+		Repo:          cfg.repo,
+		GOOS:          cfg.goos,
+		GOARCH:        cfg.goarch,
 	}
 }
 
