@@ -16,6 +16,11 @@ type replayUIState struct {
 	section  string // "" | "highlights" | "milestones" | "view:<name>"
 	scrollY  float32
 
+	scrollSavedAccount string
+	scrollSavedPeriod  string
+	scrollRestore      bool
+	dashSlide          switchSlide
+
 	// Share card modal state.
 	shareOpen      bool
 	shareAssetKind string

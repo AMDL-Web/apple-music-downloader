@@ -548,7 +548,8 @@ func (a *App) ApplyHistoryRoute(r Route, fromBrowser bool, stateKey string, vide
 		return RouteApplied
 
 	case RouteReplay:
-		if a.Screen != ScreenReplay {
+		wasOnReplay := a.Screen == ScreenReplay
+		if !wasOnReplay {
 			handled := false
 			if fromBrowser && a.backTo() == ScreenReplay {
 				if a.Screen == ScreenAlbum {
@@ -566,8 +567,13 @@ func (a *App) ApplyHistoryRoute(r Route, fromBrowser bool, stateKey string, vide
 			}
 		}
 		periodID := strings.TrimSpace(r.ID)
+		targetSection := replayContentSection(r.Section)
+		if a.replay.highlightsOpen && (r.Section != "highlights" || (periodID != "" && periodID != a.activeReplayPeriodID())) {
+			a.closeReplayHighlights(false)
+		}
 		if periodID != "" {
-			a.selectReplayPeriod(periodID, false)
+			animate := wasOnReplay && replayContentSection(a.replay.section) == "" && targetSection == "" && r.Section != "highlights"
+			a.selectReplayPeriodWithMotion(periodID, false, animate)
 		} else {
 			a.ensureReplayLoaded()
 			periodID = a.activeReplayPeriodID()
@@ -576,21 +582,16 @@ func (a *App) ApplyHistoryRoute(r Route, fromBrowser bool, stateKey string, vide
 		case r.Section == "highlights":
 			a.openReplayHighlights(periodID, false)
 		case r.Section == "milestones":
-			if a.replay.highlightsOpen {
-				a.closeReplayHighlights(false)
-			}
 			a.openReplayMilestones(periodID)
 		case strings.HasPrefix(r.Section, "view:"):
-			if a.replay.highlightsOpen {
-				a.closeReplayHighlights(false)
-			}
 			a.openReplayView(periodID, strings.TrimPrefix(r.Section, "view:"))
 		default:
-			if a.replay.highlightsOpen {
-				a.closeReplayHighlights(false)
+			if replayContentSection(a.replay.section) != "" {
+				a.closeReplaySubView()
+			} else {
+				a.replay.section = ""
+				a.bumpReplayUI()
 			}
-			a.replay.section = ""
-			a.bumpReplayUI()
 		}
 		return RouteApplied
 

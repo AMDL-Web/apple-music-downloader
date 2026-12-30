@@ -127,11 +127,17 @@ func (a *App) ensureReplayLoaded() {
 }
 
 func (a *App) selectReplayPeriod(periodID string, resetSection bool) {
+	a.selectReplayPeriodWithMotion(periodID, resetSection, true)
+}
+
+func (a *App) selectReplayPeriodWithMotion(periodID string, resetSection, animate bool) {
 	periodID = strings.TrimSpace(periodID)
 	if periodID == "" {
 		return
 	}
-	changed := a.replay.periodID != periodID
+	prevID := a.activeReplayPeriodID()
+	wasOnDashboard := replayContentSection(a.replay.section) == ""
+	changed := prevID != "" && prevID != periodID
 	a.replay.periodID = periodID
 	if resetSection {
 		if a.replay.highlightsOpen {
@@ -140,9 +146,16 @@ func (a *App) selectReplayPeriod(periodID string, resetSection bool) {
 		a.replay.section = ""
 	}
 	if changed {
-		if st := a.scrolls["replay"]; st != nil {
-			st.ScrollTo(0, 0)
-			a.scrollSeen["replay"] = 0
+		a.clearSavedReplayScroll()
+		a.resetReplayScroll()
+		if animate && wasOnDashboard {
+			if dir := a.replayPeriodDirection(prevID, periodID); dir != 0 {
+				a.startSwitchSlide(&a.replay.dashSlide, dir, "Replay period")
+			} else {
+				a.replay.dashSlide.Reset()
+			}
+		} else {
+			a.replay.dashSlide.Reset()
 		}
 	}
 	if a.Store != nil && a.Store.ReplayAvailable() {
@@ -174,13 +187,12 @@ func (a *App) switchReplayAccount(accountID string) {
 	if a.replay.highlightsOpen {
 		a.closeReplayHighlights(false)
 	}
+	a.replay.dashSlide.Reset()
+	a.clearSavedReplayScroll()
 	a.replay.account = accountID
 	a.replay.periodID = ""
 	a.replay.section = ""
-	if st := a.scrolls["replay"]; st != nil {
-		st.ScrollTo(0, 0)
-		a.scrollSeen["replay"] = 0
-	}
+	a.resetReplayScroll()
 	if a.Store != nil {
 		a.Store.SetReplayAccount(accountID)
 		a.Store.LoadReplayIndex(accountID, false)
@@ -214,14 +226,23 @@ func (a *App) refreshReplay() {
 }
 
 func (a *App) openReplayMilestones(periodID string) {
-	periodID = cmp.Or(strings.TrimSpace(periodID), a.activeReplayPeriodID())
+	prevPeriod := a.activeReplayPeriodID()
+	periodID = cmp.Or(strings.TrimSpace(periodID), prevPeriod)
+	if periodID == prevPeriod {
+		if replayContentSection(a.replay.section) == "" {
+			a.saveReplayDashboardScroll(periodID)
+		}
+	} else {
+		a.clearSavedReplayScroll()
+	}
+	alreadySame := a.replay.section == "milestones" && a.replay.periodID == periodID
 	if periodID != "" {
 		a.replay.periodID = periodID
 	}
+	a.replay.dashSlide.Reset()
 	a.replay.section = "milestones"
-	if st := a.scrolls["replay"]; st != nil {
-		st.ScrollTo(0, 0)
-		a.scrollSeen["replay"] = 0
+	if !alreadySame {
+		a.resetReplayScroll()
 	}
 	if a.Store != nil && a.Store.ReplayAvailable() {
 		if year := parseReplayPeriodYear(periodID); year > 0 {
@@ -232,18 +253,28 @@ func (a *App) openReplayMilestones(periodID string) {
 }
 
 func (a *App) openReplayView(periodID, viewName string) {
-	periodID = cmp.Or(strings.TrimSpace(periodID), a.activeReplayPeriodID())
+	prevPeriod := a.activeReplayPeriodID()
+	periodID = cmp.Or(strings.TrimSpace(periodID), prevPeriod)
 	viewName = strings.TrimSpace(viewName)
 	if viewName == "" {
 		return
 	}
+	if periodID == prevPeriod {
+		if replayContentSection(a.replay.section) == "" {
+			a.saveReplayDashboardScroll(periodID)
+		}
+	} else {
+		a.clearSavedReplayScroll()
+	}
+	targetSection := "view:" + viewName
+	alreadySame := a.replay.section == targetSection && a.replay.periodID == periodID
 	if periodID != "" {
 		a.replay.periodID = periodID
 	}
-	a.replay.section = "view:" + viewName
-	if st := a.scrolls["replay"]; st != nil {
-		st.ScrollTo(0, 0)
-		a.scrollSeen["replay"] = 0
+	a.replay.dashSlide.Reset()
+	a.replay.section = targetSection
+	if !alreadySame {
+		a.resetReplayScroll()
 	}
 	if a.Store != nil && a.Store.ReplayAvailable() && periodID != "" {
 		a.Store.LoadReplayView(a.activeReplayAccount(), periodID, viewName, client.ReplayViewQuery{
@@ -254,13 +285,20 @@ func (a *App) openReplayView(periodID, viewName string) {
 }
 
 func (a *App) closeReplaySubView() {
-	if a.replay.section == "" {
+	if replayContentSection(a.replay.section) == "" {
+		if a.replay.section == "" {
+			return
+		}
+		a.replay.section = ""
+		a.bumpReplayUI()
 		return
 	}
+	a.replay.dashSlide.Reset()
 	a.replay.section = ""
-	if st := a.scrolls["replay"]; st != nil {
-		st.ScrollTo(0, 0)
-		a.scrollSeen["replay"] = 0
+	if a.hasSavedReplayDashboardScroll() {
+		a.replay.scrollRestore = true
+	} else {
+		a.resetReplayScroll()
 	}
 	a.bumpReplayUI()
 }
@@ -369,6 +407,8 @@ func (a *App) replayView() {
 		return 32
 	}
 
+	a.bindReplayScrollRestoreEffect(a.scrollState("replay"))
+
 	a.scrollArea("replay", 0, func() {
 		ui.Column().Style(
 			style.Width(style.Fill),
@@ -396,13 +436,14 @@ func (a *App) replayView() {
 					}
 					idxSt := a.Store.Replay.Index
 					unavail := !a.Store.ReplayAvailable() || idxSt.ErrCode == "replay_unavailable"
+					sec := replayContentSection(a.replay.section)
 					subPeriodID := ""
-					if a.replay.section != "" {
+					if sec != "" {
 						subPeriodID = a.activeReplayPeriodID()
 					}
 					return replayModeKey{
 						unavailable: unavail,
-						section:     a.replay.section,
+						section:     sec,
 						subPeriodID: subPeriodID,
 						locale:      loc,
 					}
@@ -457,70 +498,90 @@ func (a *App) replayEmptyState(message string, showSettings bool) {
 }
 
 func (a *App) replayDashboard() {
+	a.replay.dashSlide.Bind(ui.Current())
 	a.replayHeaderBar()
 	a.replayPeriodStrip()
 
 	type dashStateKey struct {
+		account      string
+		phase        replayDashboardPhase
 		periodID     string
-		idxLoading   bool
-		idxLoaded    bool
-		idxErr       string
-		pLoading     bool
-		pLoaded      bool
-		pErr         string
-		monthsLoaded bool
-		rev          uint64
+		skeletonKind string
+		errMsg       string
+		periodData   *domain.ReplayPeriod
+		monthsData   *domain.ReplayMonthIndex
 	}
-	ui.DynamicOn(func() dashStateKey {
-		_ = a.sig.revReplay.Get()
-		_ = a.sig.revReplayUI.Get()
-		periodID := a.activeReplayPeriodID()
-		if a.Store == nil {
-			return dashStateKey{periodID: periodID}
-		}
-		st := a.Store.Replay
-		pSt := st.Periods[periodID]
-		year := parseReplayPeriodYear(periodID)
-		mLoaded := year > 0 && st.Months[year].Loaded
-		return dashStateKey{
-			periodID:     periodID,
-			idxLoading:   st.Index.Loading,
-			idxLoaded:    st.Index.Loaded,
-			idxErr:       st.Index.Err,
-			pLoading:     pSt.Loading,
-			pLoaded:      pSt.Loaded,
-			pErr:         pSt.Err,
-			monthsLoaded: mLoaded,
-			rev:          st.Rev,
-		}
-	}, func(dk dashStateKey) {
-		if a.Store == nil {
-			return
-		}
-		st := a.Store.ReplayState()
-		if dk.idxErr != "" && st.Index.Data == nil {
-			a.replayErrorState(dk.idxErr)
-			return
-		}
-		pSt := st.Period(dk.periodID)
-		if (dk.idxLoading && st.Index.Data == nil) || (dk.pLoading && pSt.Data == nil) || (dk.periodID == "" && !dk.idxLoaded) {
-			a.replayLoadingSkeleton(dk.periodID)
-			return
-		}
-		if dk.pErr != "" && pSt.Data == nil {
-			a.replayErrorState(dk.pErr)
-			return
-		}
-		if pSt.Data == nil {
-			a.replayEmptyState(locales.ReplayEmptyNoSummary(), false)
-			return
-		}
-		var months *domain.ReplayMonthIndex
-		if year := parseReplayPeriodYear(dk.periodID); year > 0 {
-			months = st.MonthIndex(year).Data
-		}
-		a.replayHeroBand(pSt.Data, st.Index.Data)
-		a.replayShelves(pSt.Data, months)
+	ui.Column().Key("replay-dashboard-body").Style(
+		style.Width(style.Fill),
+		ui.LiveOpacity(func() float32 {
+			sliding, alpha, _ := a.replay.dashSlide.Eval(a.PageMotion)
+			if sliding {
+				return alpha
+			}
+			return 1
+		}),
+		ui.LivePose(func() style.Transform {
+			sliding, _, offsetX := a.replay.dashSlide.Eval(a.PageMotion)
+			if sliding {
+				return style.Transform{X: offsetX}
+			}
+			return style.Transform{}
+		}),
+	).Children(func() {
+		ui.DynamicOn(func() dashStateKey {
+			_ = a.sig.revReplay.Get()
+			_ = a.sig.revReplayUI.Get()
+			acct := a.activeReplayAccount()
+			periodID := a.activeReplayPeriodID()
+			if a.Store == nil {
+				return dashStateKey{account: acct, periodID: periodID}
+			}
+			st := a.Store.Replay
+			if st.Index.Err != "" && st.Index.Data == nil {
+				return dashStateKey{account: acct, phase: replayDashError, errMsg: st.Index.Err}
+			}
+			pSt := st.Periods[periodID]
+			if (st.Index.Loading && st.Index.Data == nil) || (pSt.Loading && pSt.Data == nil) || (periodID == "" && !st.Index.Loaded) {
+				return dashStateKey{account: acct, phase: replayDashLoading, skeletonKind: replaySkeletonKind(periodID)}
+			}
+			if pSt.Err != "" && pSt.Data == nil {
+				return dashStateKey{account: acct, phase: replayDashError, periodID: periodID, errMsg: pSt.Err}
+			}
+			if pSt.Data == nil {
+				return dashStateKey{account: acct, phase: replayDashEmpty, periodID: periodID}
+			}
+			var months *domain.ReplayMonthIndex
+			if strings.HasPrefix(periodID, "year-") {
+				if year := parseReplayPeriodYear(periodID); year > 0 {
+					if mData := st.Months[year].Data; replayMonthsHasRhythm(mData) {
+						months = mData
+					}
+				}
+			}
+			return dashStateKey{
+				account:    acct,
+				phase:      replayDashReady,
+				periodID:   periodID,
+				periodData: pSt.Data,
+				monthsData: months,
+			}
+		}, func(dk dashStateKey) {
+			if a.Store == nil {
+				return
+			}
+			switch dk.phase {
+			case replayDashError:
+				a.replayErrorState(dk.errMsg)
+			case replayDashLoading:
+				a.replayLoadingSkeleton(replaySkeletonPeriodForKind(dk.skeletonKind))
+			case replayDashReady:
+				a.applyReplayScrollRestoreNow()
+				a.replayHeroBand(dk.periodData, a.Store.Replay.Index.Data)
+				a.replayShelves(dk.periodData, dk.monthsData)
+			default:
+				a.replayEmptyState(locales.ReplayEmptyNoSummary(), false)
+			}
+		})
 	})
 }
 
@@ -703,17 +764,19 @@ func (a *App) replayPeriodStrip() {
 	ui.Column().Style(style.Width(style.Fill), style.Gap(10), style.Padding(2, 0, 6, 0)).Children(func() {
 		// Top segmented period strip: All Time, 2026, 2025, 2024...
 		type periodSegKey struct {
+			account string
 			tabKey  string
 			loading bool
 		}
 		ui.DynamicOn(func() periodSegKey {
 			_ = a.sig.revReplay.Get()
+			acct := a.activeReplayAccount()
 			if a.Store == nil {
-				return periodSegKey{}
+				return periodSegKey{account: acct}
 			}
 			idxSt := a.Store.Replay.Index
 			if idxSt.Data == nil {
-				return periodSegKey{loading: (idxSt.Loading || !idxSt.Loaded) && idxSt.Err == ""}
+				return periodSegKey{account: acct, loading: (idxSt.Loading || !idxSt.Loaded) && idxSt.Err == ""}
 			}
 			tabs := buildReplayPeriodTabs(idxSt.Data)
 			var sb strings.Builder
@@ -721,7 +784,7 @@ func (a *App) replayPeriodStrip() {
 				sb.WriteString(t.id)
 				sb.WriteByte(',')
 			}
-			return periodSegKey{tabKey: sb.String()}
+			return periodSegKey{account: acct, tabKey: sb.String()}
 		}, func(pk periodSegKey) {
 			if pk.tabKey == "" {
 				if pk.loading {
@@ -805,9 +868,9 @@ func (a *App) replayPeriodStrip() {
 		//     switching between All Time and Yearly produces 0px vertical shift
 		//   - Loading: 28px capsule-row skeleton matching exact row geometry
 		type monthStripKey struct {
+			account     string
 			year        int
-			count       int
-			curID       string
+			monthKey    string
 			isEndOfYear bool
 			locale      string
 			loading     bool
@@ -817,36 +880,48 @@ func (a *App) replayPeriodStrip() {
 			_ = a.sig.revReplay.Get()
 			_ = a.sig.revReplayUI.Get()
 			loc := ui.Current().Locale()
+			acct := a.activeReplayAccount()
 			if a.Store == nil {
-				return monthStripKey{locale: loc}
+				return monthStripKey{account: acct, locale: loc}
 			}
 			curID := a.activeReplayPeriodID()
 			if curID == "all-time" {
 				span := cmp.Or(replayAllTimeYearSpan(a.Store.Replay.Index.Data), locales.ReplayAllTime())
-				return monthStripKey{allTimeSpan: span, locale: loc}
+				return monthStripKey{account: acct, allTimeSpan: span, locale: loc}
 			}
 			idxSt := a.Store.Replay.Index
 			if idxSt.Data == nil {
 				if (idxSt.Loading || !idxSt.Loaded) && idxSt.Err == "" {
-					return monthStripKey{loading: true}
+					return monthStripKey{account: acct, loading: true}
 				}
-				return monthStripKey{locale: loc}
+				return monthStripKey{account: acct, locale: loc}
 			}
 			year := parseReplayPeriodYear(curID)
 			if year <= 0 {
-				return monthStripKey{locale: loc}
+				return monthStripKey{account: acct, locale: loc}
 			}
 			mSt := a.Store.Replay.Months[year]
 			if mSt.Data == nil || len(mSt.Data.Months) == 0 {
 				if mSt.Data == nil && (mSt.Loading || !mSt.Loaded) && mSt.Err == "" {
-					return monthStripKey{loading: true}
+					return monthStripKey{account: acct, loading: true}
 				}
-				return monthStripKey{locale: loc}
+				return monthStripKey{account: acct, locale: loc}
+			}
+			var sb strings.Builder
+			for _, m := range mSt.Data.Months {
+				sb.WriteString(m.ID)
+				sb.WriteByte(':')
+				sb.WriteString(strconv.Itoa(m.Month))
+				if m.ListenTimeInMinutes == 0 {
+					sb.WriteString(":0,")
+				} else {
+					sb.WriteString(":1,")
+				}
 			}
 			return monthStripKey{
+				account:     acct,
 				year:        year,
-				count:       len(mSt.Data.Months),
-				curID:       curID,
+				monthKey:    sb.String(),
 				isEndOfYear: mSt.Data.IsEndOfYear,
 				locale:      loc,
 			}
@@ -874,7 +949,7 @@ func (a *App) replayPeriodStrip() {
 				})
 				return
 			}
-			if mk.count == 0 {
+			if mk.monthKey == "" {
 				if mk.loading {
 					sk := ui.Box().Key("replay-month-skeleton").Style(
 						style.Width(style.Fill),
@@ -900,19 +975,46 @@ func (a *App) replayPeriodStrip() {
 			if mIdx == nil || len(mIdx.Months) == 0 {
 				return
 			}
-			curID := mk.curID
 			yearID := fmt.Sprintf("year-%d", mk.year)
+			months := slices.Clone(mIdx.Months)
+			findMonthIdx := func() int {
+				cur := a.activeReplayPeriodID()
+				if cur == yearID {
+					return 0
+				}
+				curMonth := parseReplayPeriodMonth(cur)
+				for i, m := range months {
+					if m.ID == cur || (curMonth > 0 && m.Month == curMonth) {
+						return i + 1
+					}
+				}
+				return 0
+			}
+			selSig := ui.NewSignal(findMonthIdx())
+			ui.Watch(func() string {
+				_ = a.sig.revReplayUI.Get()
+				_ = a.sig.revReplay.Get()
+				return a.activeReplayPeriodID()
+			}, func(_, _ string) {
+				if idx := findMonthIdx(); selSig.Peek() != idx {
+					selSig.Set(idx)
+				}
+			})
+			selIdx := ui.NewSelector(selSig)
 			strip := uikit.ScrollXStrip("replay-month-scroll", func() {
-				ui.Row().Style(style.Gap(4), style.Align(style.Center)).Children(func() {
-					a.replayMonthPill("month-full", locales.ReplayFullYear(), curID == yearID, false, func() {
+				pills := make([]ui.Element, 1+len(months))
+				row := ui.Row().Style(style.Gap(4), style.Align(style.Center))
+				still := a.bindReplayMonthPillSelection(row, selSig, pills)
+				row.Children(func() {
+					pills[0] = a.replayMonthPill("month-full", locales.ReplayFullYear(), func() bool { return selIdx.Is(0) }, still, false, func() {
 						a.selectReplayPeriod(yearID, true)
 					})
-					for _, m := range mIdx.Months {
+					for i, m := range months {
+						idx := i + 1
 						month := m
 						label := cmp.Or(replayShortMonth(month.Month), strings.TrimSpace(month.Name))
-						active := curID == month.ID
-						dimmed := month.ListenTimeInMinutes == 0 && !active
-						a.replayMonthPill("month-"+month.ID, label, active, dimmed, func() {
+						dimmed := month.ListenTimeInMinutes == 0
+						pills[idx] = a.replayMonthPill("month-"+month.ID, label, func() bool { return selIdx.Is(idx) }, still, dimmed, func() {
 							a.selectReplayPeriod(month.ID, true)
 						})
 					}
@@ -923,7 +1025,7 @@ func (a *App) replayPeriodStrip() {
 	})
 }
 
-func (a *App) replayMonthPill(key, label string, active, dimmed bool, onClick func()) {
+func (a *App) replayMonthPill(key, label string, active, still func() bool, dimmed bool, onClick func()) ui.Element {
 	btn := ui.ButtonBase().Key(key).Label(label).Style(
 		style.Height(28),
 		style.Padding(0, 12),
@@ -932,27 +1034,26 @@ func (a *App) replayMonthPill(key, label string, active, dimmed bool, onClick fu
 		style.Justify(style.Center),
 		style.NoShrink(true),
 		uikit.StPointerCursor,
-		style.When(func() bool { return active }, style.Background(adaptiveInk.Track)),
-		style.When(func() bool { return !active }, style.Hover(style.Background(adaptiveInk.Wash))),
+		style.When(func() bool { return active() && still() }, style.Background(adaptiveInk.Track)),
+		style.When(func() bool { return !active() }, style.Hover(style.Background(adaptiveInk.Wash))),
 		style.Pressed(style.Background(adaptiveInk.TrackPressed)),
-		style.When(func() bool { return dimmed }, style.Opacity(0.55)),
+		style.When(func() bool { return dimmed && !active() }, style.Opacity(0.55)),
 	)
 	btn.OnClick(onClick)
 	btn.Children(func() {
-		col := adaptiveInk.Muted
-		w := style.Weight(500)
-		if active {
-			col = adaptiveInk.Fg
-			w = style.Weight(650)
-		}
 		ui.Text(label).Style(
 			style.FontSize(12.5),
-			style.FontWeight(w),
 			style.FontFeatures("tnum"),
-			style.TextColor(col),
 			style.SingleLine(true),
+			style.Dynamic(func() style.Attr {
+				if active() {
+					return style.Of(style.FontWeight(650), style.TextColor(adaptiveInk.Fg))
+				}
+				return style.Of(style.FontWeight(500), style.TextColor(adaptiveInk.Muted))
+			}),
 		)
 	})
+	return btn
 }
 
 type replayHeroStat struct {
