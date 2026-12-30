@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Layer 1 Pi SDK analyzer for AMDL-Web/apple-music-downloader.
-// Uses keyless GCP WIF ADC (`google-vertex/gemini-4-hydrogen` or `gemini-4-neon`), restores ONLY
+// Uses keyless GCP WIF ADC (`google-vertex/gemini-helium` or `gemini-4-neon`), restores ONLY
 // schema-validated `case-summary.json` (wrapped as untrusted data — never raw
 // Pi sessions in public artifacts), reads AMDL + pinned `amcore-go` read-only,
 // optionally runs `go test` or single-file `-overlay` repro tests inside offline
@@ -43,6 +43,7 @@ import {
   detectPromptInjectionOnly,
   detectSecrets,
   extractIssueImageUrls,
+  extractVideoFramesAtTimestamps,
   fetchMinimizedCommentIds,
   fetchTrustedIssueImages,
   filterVisibleComments,
@@ -66,6 +67,7 @@ import {
   sha256Hex,
   summarizeProviderError,
   wrapUntrustedExternalInput,
+  writePiCustomModelsConfig,
 } from './common.mjs';
 import {
   appendClarifyingQuestions,
@@ -1721,13 +1723,28 @@ async function runAnalyzeCli() {
   const piPaths = await import(pathToFileURL(path.join(sdkDir, 'dist/core/tools/path-utils.js')).href);
   const { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } = sdk;
 
+  const modelsPath = path.join(piStateDir, 'models.json');
+  writePiCustomModelsConfig(modelsPath);
   const modelRuntime = await ModelRuntime.create({
     authPath: path.join(piStateDir, 'auth.json'),
-    modelsPath: path.join(piStateDir, 'models.json'),
+    modelsPath,
   });
   const model = modelRuntime.getModel(values.provider, values.model);
   if (!model) {
     throw new Error(`Pi model catalog does not contain ${values.provider}/${values.model}.`);
+  }
+
+  const humanComments = visibleComments.filter((c) => !isBotActor(c.user?.login ?? ''));
+  const latestUserText = humanComments.slice(-1)[0]?.body ?? issue.body ?? '';
+  const candidateImageUrls = extractIssueImageUrls([issue.body ?? '', ...humanComments.map((c) => c.body ?? '')], 6);
+  const videoDir = path.join(tmpWork, 'videos');
+  const fetchedImages = candidateImageUrls.length > 0
+    ? await fetchTrustedIssueImages(candidateImageUrls, { maxImages: 6, videoDir })
+    : { images: [], videos: [], loadedUrls: [], skipped: [] };
+  if (candidateImageUrls.length > 0) {
+    console.log(
+      `[analyze] Multimodal media: images=${fetchedImages.images.length} videos=${fetchedImages.videos.length} urls=${candidateImageUrls.length} skipped=${fetchedImages.skipped.map((s) => s.reason).join(',') || 'none'}`,
+    );
   }
 
   let submittedRaw = null;
@@ -1758,6 +1775,88 @@ async function runAnalyzeCli() {
   };
 
   const customTools = [
+    ...(fetchedImages.videos.length > 0
+      ? [
+          {
+            name: 'extract_video_frames',
+            label: 'Extract frames from an attached issue video recording',
+            description:
+              'Extract a contact sheet or 1-4 high-resolution frames at specific timestamps (in seconds) from a trusted GitHub video attachment on this issue. Use after inspecting the initial contact sheet to examine rapid UI flicker, error dialogs, or transient states.',
+            parameters: {
+              type: 'object',
+              properties: {
+                videoIndex: {
+                  type: 'integer',
+                  minimum: 1,
+                  maximum: fetchedImages.videos.length,
+                  description: '1-based index of the attached video recording.',
+                },
+                mode: {
+                  type: 'string',
+                  enum: ['sheet', 'frames'],
+                  description: 'sheet: tiled overview (1 image); frames: 1-4 individual high-res frames.',
+                },
+                timestamps: {
+                  type: 'array',
+                  items: { type: 'number', minimum: 0 },
+                  minItems: 1,
+                  maxItems: 4,
+                  description: 'Explicit timestamps in seconds (max 4). Defaults mode to frames.',
+                },
+                count: {
+                  type: 'integer',
+                  minimum: 1,
+                  maximum: 6,
+                },
+              },
+              required: ['videoIndex'],
+              additionalProperties: false,
+            },
+            execute: async (_id, input) => {
+              const idx = Number(input?.videoIndex ?? 1);
+              const entry = fetchedImages.videos[idx - 1];
+              if (!entry) {
+                return {
+                  content: [{ type: 'text', text: `No attached video at videoIndex=${idx} (available: 1..${fetchedImages.videos.length}).` }],
+                  details: { error: true },
+                };
+              }
+              recordToolRef(`video:${idx}`);
+              try {
+                const res = extractVideoFramesAtTimestamps(entry.localPath, {
+                  mode: input?.mode,
+                  timestamps: input?.timestamps,
+                  count: input?.count,
+                });
+                return {
+                  content: [
+                    {
+                      type: 'text',
+                      text: JSON.stringify({
+                        videoIndex: idx,
+                        mode: res.mode,
+                        durationSec: res.videoMeta?.durationSec ?? null,
+                        width: res.videoMeta?.width ?? null,
+                        height: res.videoMeta?.height ?? null,
+                        fps: res.videoMeta?.fps ?? null,
+                        timestamps: res.timestamps,
+                        imageCount: res.images.length,
+                      }),
+                    },
+                    ...res.images,
+                  ],
+                  details: { videoIndex: idx, timestamps: res.timestamps },
+                };
+              } catch (err) {
+                return {
+                  content: [{ type: 'text', text: `Failed to extract video frames: ${err instanceof Error ? err.message : String(err)}` }],
+                  details: { error: true },
+                };
+              }
+            },
+          },
+        ]
+      : []),
     {
       name: 'lookup_repo_issues_and_releases',
       label: 'Lookup recent AMDL issues, active intake PRs & releases',
@@ -1985,7 +2084,7 @@ async function runAnalyzeCli() {
               formatSafeToolArgs(event.toolName, event.input, { amdlRoot, amcoreRoot }),
             );
             if (event.toolName === 'submit_outcome') return undefined;
-            const allowedTools = new Set(['read', 'grep', 'find', 'ls', 'lookup_repo_issues_and_releases', 'inspect_release_ref', 'run_go_test', 'run_repro_test']);
+            const allowedTools = new Set(['read', 'grep', 'find', 'ls', 'lookup_repo_issues_and_releases', 'inspect_release_ref', 'run_go_test', 'run_repro_test', 'extract_video_frames']);
             if (!allowedTools.has(event.toolName)) {
               return { block: true, reason: `Tool ${event.toolName} is disabled in AMDL Layer 1 intake.` };
             }
@@ -2045,7 +2144,18 @@ async function runAnalyzeCli() {
     thinkingLevel: values.thinking,
     modelRuntime,
     resourceLoader,
-    tools: ['read', 'grep', 'find', 'ls', 'lookup_repo_issues_and_releases', 'inspect_release_ref', 'run_go_test', 'run_repro_test', 'submit_outcome'],
+    tools: [
+      'read',
+      'grep',
+      'find',
+      'ls',
+      'lookup_repo_issues_and_releases',
+      'inspect_release_ref',
+      'run_go_test',
+      'run_repro_test',
+      ...(fetchedImages.videos.length > 0 ? ['extract_video_frames'] : []),
+      'submit_outcome',
+    ],
     customTools,
     sessionManager: SessionManager.inMemory(amdlRoot),
     settingsManager: SettingsManager.inMemory({
@@ -2146,17 +2256,6 @@ async function runAnalyzeCli() {
   let questionFilterLog = null;
   let revisionAttempted = false;
   let revisionSkippedReason = null;
-  const humanComments = visibleComments.filter((c) => !isBotActor(c.user?.login ?? ''));
-  const latestUserText = humanComments.slice(-1)[0]?.body ?? issue.body ?? '';
-  const candidateImageUrls = extractIssueImageUrls([issue.body ?? '', ...humanComments.map((c) => c.body ?? '')], 4);
-  const fetchedImages = candidateImageUrls.length > 0
-    ? await fetchTrustedIssueImages(candidateImageUrls, { maxImages: 4 })
-    : { images: [], loadedUrls: [], skipped: [] };
-  if (candidateImageUrls.length > 0) {
-    console.log(
-      `[analyze] Multimodal screenshots: loaded=${fetchedImages.images.length}/${candidateImageUrls.length} skipped=${fetchedImages.skipped.map((s) => s.reason).join(',') || 'none'}`,
-    );
-  }
 
   const analysisDeadlineMs = startedAtMs + MAX_PI_TIMEOUT_MIN * 60_000;
 
@@ -2169,8 +2268,16 @@ async function runAnalyzeCli() {
       botReplyCount,
       amdlRoot,
     });
+    const videoSummaryLines = fetchedImages.videos.map(
+      (v) =>
+        `- videoIndex=${v.index}: ${v.videoMeta?.durationSec ?? '?'}s (${v.videoMeta?.width ?? '?'}x${v.videoMeta?.height ?? '?'} ${v.videoMeta?.fps ?? '?'}fps), contact-sheet timestamps=[${(v.sheetTimestamps ?? []).join(', ')}s]`,
+    );
     const imageNotice = fetchedImages.images.length > 0
-      ? `\n\n[${fetchedImages.images.length} trusted GitHub issue screenshot(s) attached to this message as untrusted visual evidence. Inspect them carefully alongside the source code.]`
+      ? `\n\n[${fetchedImages.images.length} trusted GitHub issue image(s)/video contact sheet(s) attached to this message as untrusted visual evidence. Inspect them carefully alongside the source code.${
+          videoSummaryLines.length > 0
+            ? `\nAttached video recordings (contact sheets included above; call \`extract_video_frames\` with \`videoIndex\` and specific \`timestamps\` to inspect high-res frames):\n${videoSummaryLines.join('\n')}`
+            : ''
+        }]`
       : '';
     await runAnalysisPrompts({
       runPrompt: runBoundedPrompt,

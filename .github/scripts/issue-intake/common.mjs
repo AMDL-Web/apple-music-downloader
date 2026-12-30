@@ -1,7 +1,11 @@
 // Shared constants, sanitization, op-key idempotency, GitHub helpers, and
 // Vertex AI REST client for AMDL's bespoke issue-intake workflow.
 
+import { execFileSync } from 'node:child_process';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 export const REPO_FULL_NAME = 'AMDL-Web/apple-music-downloader';
@@ -12,14 +16,53 @@ export const BOT_APP_CLIENT_ID = 'Iv23liSmKTDKh0bxIfzB';
 export const MAINTAINER_USER_IDS = new Set([153256373]);
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-helium';
-// Layer 1 Pi SDK simple-issue model: @earendil-works/pi-ai (through 1.10.0) lacks
-// google-vertex/gemini-helium in its catalog and its google-shared.js regex
-// (/gemini(?:-live)?-(\d+)/) skips gemini-helium for usesGoogleThinkingLevel and
-// requiresToolCallId. Keep Layer 1 simple-issue Pi runs on gemini-4-hydrogen until
-// upstream pi-ai ships native gemini-helium support.
-export const DEFAULT_PI_SIMPLE_MODEL = 'gemini-4-hydrogen';
+// Layer 1 Pi SDK simple-issue model: @earendil-works/pi-ai >= 1.12.0 honors
+// `compat.thinkingConfig: "level"` and `compat.requiresToolCallId: true` on
+// custom models.json entries (see writePiCustomModelsConfig), enabling native
+// `google-vertex/gemini-helium` support alongside built-in Vertex models.
+export const DEFAULT_PI_SIMPLE_MODEL = 'gemini-helium';
 export const COMPLEX_GEMINI_MODEL = 'gemini-4-neon';
 export const VERTEX_AI_GLOBAL_BASE = 'https://aiplatform.googleapis.com/v1';
+
+export function buildPiCustomModelsConfig() {
+  return {
+    providers: {
+      'google-vertex': {
+        models: [
+          {
+            id: 'gemini-helium',
+            name: 'Gemini Helium',
+            api: 'google-vertex',
+            reasoning: true,
+            input: ['text', 'image'],
+            cost: { input: 0.5, output: 3, cacheRead: 0.05, cacheWrite: 0 },
+            contextWindow: 1048576,
+            maxTokens: 65536,
+            thinkingLevelMap: {
+              off: null,
+              minimal: 'minimal',
+              low: 'low',
+              medium: 'medium',
+              high: 'high',
+              xhigh: 'xhigh',
+              max: null,
+            },
+            compat: {
+              thinkingConfig: 'level',
+              requiresToolCallId: true,
+              supportsStrictMode: true,
+            },
+          },
+        ],
+      },
+    },
+  };
+}
+
+export function writePiCustomModelsConfig(modelsPath) {
+  fs.mkdirSync(path.dirname(modelsPath), { recursive: true });
+  fs.writeFileSync(modelsPath, JSON.stringify(buildPiCustomModelsConfig(), null, 2) + '\n', { mode: 0o600 });
+}
 
 export const MAX_PUBLIC_REPLIES = 4;
 export const MAX_HOURLY_TRIGGERS = 5;
@@ -1679,13 +1722,15 @@ export function isTrustedIssueImageUrl(rawUrl, { allowRedirectCdn = false } = {}
   return false;
 }
 
-export function extractIssueImageUrls(markdownTexts, maxCount = 4) {
+export function extractIssueImageUrls(markdownTexts, maxCount = 6) {
   const texts = Array.isArray(markdownTexts) ? markdownTexts : [markdownTexts];
   const seen = new Set();
   const urls = [];
   const patterns = [
     /!\[[^\]]{0,200}\]\((https:\/\/[^\s)]+)\)/g,
     /<img\b[^>]{0,400}\bsrc=["'](https:\/\/[^"'\s]+)["']/gi,
+    /<(?:video|source)\b[^>]{0,400}\bsrc=["'](https:\/\/[^"'\s]+)["']/gi,
+    /\b(https:\/\/github\.com\/user-attachments\/assets\/[A-Za-z0-9-]+)\b/gi,
   ];
 
   for (const raw of texts) {
@@ -1704,6 +1749,227 @@ export function extractIssueImageUrls(markdownTexts, maxCount = 4) {
     }
   }
   return urls;
+}
+
+export function detectVideoFormatFromBytes(buf, contentType = '') {
+  if (!buf || buf.length < 12) return null;
+  const ct = String(contentType || '').toLowerCase();
+  if (buf[4] === 0x66 && buf[5] === 0x74 && buf[6] === 0x79 && buf[7] === 0x70) {
+    const brand = buf.subarray(8, 12).toString('ascii').toLowerCase();
+    if (brand === 'qt  ' || ct.includes('quicktime')) {
+      return { mime: 'video/quicktime', ext: '.mov' };
+    }
+    return { mime: 'video/mp4', ext: '.mp4' };
+  }
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+    if (ct.includes('webm') || buf.subarray(0, Math.min(buf.length, 64)).includes(Buffer.from('webm'))) {
+      return { mime: 'video/webm', ext: '.webm' };
+    }
+    return { mime: 'video/x-matroska', ext: '.mkv' };
+  }
+  if (
+    buf[0] === 0x52 &&
+    buf[1] === 0x49 &&
+    buf[2] === 0x46 &&
+    buf[3] === 0x46 &&
+    buf[8] === 0x41 &&
+    buf[9] === 0x56 &&
+    buf[10] === 0x49 &&
+    buf[11] === 0x20
+  ) {
+    return { mime: 'video/x-msvideo', ext: '.avi' };
+  }
+  return null;
+}
+
+function parseVideoFrameRate(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const parts = raw.split('/');
+  if (parts.length === 2) {
+    const num = Number(parts[0]);
+    const den = Number(parts[1]);
+    if (Number.isFinite(num) && Number.isFinite(den) && den > 0 && num > 0) {
+      return Math.round((num / den) * 100) / 100;
+    }
+    return null;
+  }
+  const val = Number(raw);
+  return Number.isFinite(val) && val > 0 ? Math.round(val * 100) / 100 : null;
+}
+
+function parsePositiveVideoNumber(raw) {
+  const n = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw) : Number.NaN;
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function computeVideoTimestamps(durationSec, count, explicitTimestamps = null) {
+  const safeMax =
+    durationSec !== null && durationSec > 0
+      ? Math.max(0, Math.round((durationSec - Math.min(0.15, durationSec * 0.05)) * 1000) / 1000)
+      : null;
+  if (Array.isArray(explicitTimestamps) && explicitTimestamps.length > 0) {
+    return explicitTimestamps.map((ts) => {
+      const clamped = safeMax !== null ? Math.min(ts, safeMax) : ts;
+      return Math.round(Math.max(0, clamped) * 1000) / 1000;
+    });
+  }
+  if (durationSec === null || durationSec < 0.25 || count <= 1) return [0];
+  const start = durationSec * 0.08;
+  const end = Math.min(durationSec * 0.92, safeMax ?? durationSec * 0.92);
+  if (end <= start) return [0];
+  const step = (end - start) / (count - 1);
+  const out = [];
+  for (let i = 0; i < count; i += 1) {
+    out.push(Math.round((start + step * i) * 1000) / 1000);
+  }
+  return out;
+}
+
+function buildVideoXstackLayout(count) {
+  const cols = count <= 4 ? 2 : 3;
+  const slots = [];
+  for (let i = 0; i < count; i += 1) {
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    const x = col === 0 ? '0' : col === 1 ? 'w0' : 'w0+w1';
+    const y = row === 0 ? '0' : 'h0';
+    slots.push(`${x}_${y}`);
+  }
+  return slots.join('|');
+}
+
+function buildVideoScaleFilter(maxEdge) {
+  return `scale='min(${maxEdge},iw)':'min(${maxEdge},ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2,setsar=1`;
+}
+
+export function probeVideoFile(videoPath) {
+  const raw = execFileSync(
+    'ffprobe',
+    [
+      '-v', 'error',
+      '-show_entries', 'format=duration,size,format_name:stream=codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,duration',
+      '-of', 'json',
+      '-i', videoPath,
+    ],
+    { timeout: 10_000, maxBuffer: 512 * 1024, stdio: ['ignore', 'pipe', 'pipe'] },
+  ).toString('utf8');
+  const parsed = JSON.parse(raw);
+  const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
+  const videoStream = streams.find((s) => s?.codec_type === 'video');
+  if (!videoStream) throw new Error('no_video_stream');
+  const format = parsed.format ?? {};
+  const rawDuration = parsePositiveVideoNumber(format.duration) ?? parsePositiveVideoNumber(videoStream.duration);
+  const durationSec = rawDuration !== null ? Math.round(rawDuration * 1000) / 1000 : null;
+  const width = parsePositiveVideoNumber(videoStream.width);
+  const height = parsePositiveVideoNumber(videoStream.height);
+  return {
+    durationSec,
+    width: width !== null ? Math.round(width) : null,
+    height: height !== null ? Math.round(height) : null,
+    codec: typeof videoStream.codec_name === 'string' && videoStream.codec_name.trim() ? videoStream.codec_name.trim() : null,
+    fps: parseVideoFrameRate(videoStream.avg_frame_rate) ?? parseVideoFrameRate(videoStream.r_frame_rate),
+    bytes: Math.round(parsePositiveVideoNumber(format.size) ?? fs.statSync(videoPath).size),
+  };
+}
+
+export function extractVideoFramesAtTimestamps(
+  videoPath,
+  { mode = undefined, timestamps = undefined, count = undefined, maxWidth = undefined } = {},
+) {
+  const videoMeta = probeVideoFile(videoPath);
+  const explicit = Array.isArray(timestamps) && timestamps.length > 0
+    ? timestamps.slice(0, 4).map((n) => Number(n)).filter((n) => Number.isFinite(n) && n >= 0)
+    : null;
+  const resolvedMode = mode === 'sheet' || mode === 'frames' ? mode : explicit ? 'frames' : 'sheet';
+  const defaultCount = resolvedMode === 'sheet'
+    ? (videoMeta.durationSec !== null && videoMeta.durationSec >= 3 ? 6 : 4)
+    : 3;
+  const resolvedCount = resolvedMode === 'sheet'
+    ? Math.max(1, Math.min(6, Number.isFinite(count) ? Math.round(count) : defaultCount))
+    : Math.max(1, Math.min(4, Number.isFinite(count) ? Math.round(count) : defaultCount));
+  const maxEdge = resolvedMode === 'sheet'
+    ? Math.max(320, Math.min(960, Number.isFinite(maxWidth) ? Math.round(maxWidth) : 640))
+    : Math.max(480, Math.min(1600, Number.isFinite(maxWidth) ? Math.round(maxWidth) : 1280));
+
+  const tsList = computeVideoTimestamps(videoMeta.durationSec, resolvedCount, explicit);
+
+  const runSingle = (ts, edge) => {
+    const args = ['-v', 'error', '-nostdin'];
+    if (ts > 0) args.push('-ss', ts.toFixed(3));
+    args.push(
+      '-i', videoPath,
+      '-frames:v', '1',
+      '-vf', buildVideoScaleFilter(edge),
+      '-f', 'image2pipe',
+      '-vcodec', 'mjpeg',
+      '-q:v', '4',
+      'pipe:1',
+    );
+    const out = execFileSync('ffmpeg', args, { timeout: 15_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+    if (detectImageMimeFromBytes(out) === 'image/jpeg') return out;
+    if (ts > 0) return runSingle(0, edge);
+    throw new Error('ffmpeg_frame_decode_failed');
+  };
+
+  const buffers = [];
+  if (resolvedMode === 'sheet' && tsList.length >= 2) {
+    let sheetBuf = null;
+    for (const withLabels of [true, false]) {
+      try {
+        const args = ['-v', 'error', '-nostdin'];
+        for (const ts of tsList) {
+          if (ts > 0) args.push('-ss', ts.toFixed(3));
+          args.push('-i', videoPath);
+        }
+        const scale = buildVideoScaleFilter(maxEdge);
+        const filters = [];
+        for (let i = 0; i < tsList.length; i += 1) {
+          const draw = withLabels
+            ? `,drawtext=text='#${i + 1} ${tsList[i].toFixed(1)}s':x=8:y=8:fontsize=20:fontcolor=white:box=1:boxcolor=black@0.65`
+            : '';
+          filters.push(`[${i}:v]${scale}${draw}[v${i}]`);
+        }
+        const inputs = tsList.map((_, i) => `[v${i}]`).join('');
+        filters.push(`${inputs}xstack=inputs=${tsList.length}:layout=${buildVideoXstackLayout(tsList.length)}:fill=black[out]`);
+        args.push(
+          '-filter_complex', filters.join(';'),
+          '-map', '[out]',
+          '-frames:v', '1',
+          '-f', 'image2pipe',
+          '-vcodec', 'mjpeg',
+          '-q:v', '5',
+          'pipe:1',
+        );
+        const out = execFileSync('ffmpeg', args, { timeout: 20_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+        if (detectImageMimeFromBytes(out) === 'image/jpeg') {
+          sheetBuf = out;
+          break;
+        }
+      } catch {
+        // Retry without drawtext or fall back to single frame
+      }
+    }
+    buffers.push(sheetBuf ?? runSingle(tsList[0], Math.min(1280, maxEdge * 2)));
+  } else {
+    let totalBytes = 0;
+    for (const ts of tsList.slice(0, 4)) {
+      const buf = runSingle(ts, maxEdge);
+      if (totalBytes + buf.length > 3_500_000 && buffers.length > 0) break;
+      totalBytes += buf.length;
+      buffers.push(buf);
+    }
+  }
+
+  return {
+    mode: resolvedMode,
+    videoMeta,
+    timestamps: tsList,
+    images: buffers.map((buf) => ({
+      type: 'image',
+      data: buf.toString('base64'),
+      mimeType: 'image/jpeg',
+    })),
+  };
 }
 
 export function detectImageMimeFromBytes(buf) {
@@ -1781,9 +2047,18 @@ async function readResponseBytesCapped(res, maxBytes) {
 
 export async function fetchTrustedIssueImages(
   urls,
-  { maxImages = 4, maxBytes = 4 * 1024 * 1024, timeoutMs = 15_000, fetchImpl = globalThis.fetch } = {},
+  {
+    maxImages = 6,
+    maxBytes = 4 * 1024 * 1024,
+    maxVideoBytes = 32 * 1024 * 1024,
+    timeoutMs = 20_000,
+    videoDir = null,
+    extractVideoImpl = extractVideoFramesAtTimestamps,
+    fetchImpl = globalThis.fetch,
+  } = {},
 ) {
   const images = [];
+  const videos = [];
   const loadedUrls = [];
   const skipped = [];
 
@@ -1845,23 +2120,65 @@ export async function fetchTrustedIssueImages(
       continue;
     }
 
-    const bytes = await readResponseBytesCapped(finalRes, maxBytes);
+    const contentType = String(finalRes.headers?.get?.('content-type') || '').toLowerCase();
+    const mightBeVideo =
+      contentType.startsWith('video/') ||
+      contentType.includes('octet-stream') ||
+      /\.(?:mp4|mov|webm|mkv|avi)(?:$|\?)/i.test(currentUrl);
+    const cap = mightBeVideo ? Math.max(maxBytes, maxVideoBytes) : maxBytes;
+
+    const bytes = await readResponseBytesCapped(finalRes, cap);
     if (!bytes) {
       skipped.push({ url: startUrl, reason: 'empty_or_exceeds_max_bytes' });
       continue;
     }
     const mimeType = detectImageMimeFromBytes(bytes);
-    if (!mimeType) {
-      skipped.push({ url: startUrl, reason: 'invalid_image_magic' });
+    if (mimeType) {
+      if (bytes.length > maxBytes) {
+        skipped.push({ url: startUrl, reason: 'empty_or_exceeds_max_bytes' });
+        continue;
+      }
+      images.push({
+        type: 'image',
+        data: bytes.toString('base64'),
+        mimeType,
+      });
+      loadedUrls.push(startUrl);
       continue;
     }
-    images.push({
-      type: 'image',
-      data: bytes.toString('base64'),
-      mimeType,
-    });
-    loadedUrls.push(startUrl);
+
+    const videoFmt = detectVideoFormatFromBytes(bytes, contentType);
+    if (videoFmt) {
+      const targetDir = videoDir || fs.mkdtempSync(path.join(os.tmpdir(), 'amdl-intake-vid-'));
+      fs.mkdirSync(targetDir, { recursive: true });
+      const hash = sha256Hex(bytes).slice(0, 16);
+      const localPath = path.join(targetDir, `video-${videos.length + 1}-${hash}${videoFmt.ext}`);
+      fs.writeFileSync(localPath, bytes, { mode: 0o600 });
+      try {
+        const extracted = extractVideoImpl(localPath, { mode: 'sheet' });
+        if (Array.isArray(extracted.images) && extracted.images.length > 0) {
+          images.push(extracted.images[0]);
+        }
+        videos.push({
+          index: videos.length + 1,
+          url: startUrl,
+          localPath,
+          mimeType: videoFmt.mime,
+          videoMeta: extracted.videoMeta ?? null,
+          sheetTimestamps: extracted.timestamps ?? [],
+        });
+        loadedUrls.push(startUrl);
+      } catch (err) {
+        skipped.push({
+          url: startUrl,
+          reason: `video_extract_failed:${err instanceof Error ? err.message : String(err)}`.slice(0, 80),
+        });
+      }
+      continue;
+    }
+
+    skipped.push({ url: startUrl, reason: 'invalid_image_magic' });
   }
 
-  return { images, loadedUrls, skipped };
+  return { images, videos, loadedUrls, skipped };
 }

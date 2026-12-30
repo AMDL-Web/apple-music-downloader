@@ -95,7 +95,7 @@ jobs:
         if: ${{ steps.discover.outputs.has_work == 'true' }}
         run: |
           rm -rf "$RUNNER_TEMP/pi"
-          npm install --ignore-scripts --userconfig /dev/null --registry https://registry.npmjs.org/ --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/pi" "@earendil-works/pi-coding-agent@1.7.0"
+          npm install --ignore-scripts --userconfig /dev/null --registry https://registry.npmjs.org/ --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/pi" "@earendil-works/pi-coding-agent@1.12.0"
 
       - name: Mint Vertex AI access token (for clean independent outbound audit)
         id: vertex_token

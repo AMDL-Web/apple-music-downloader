@@ -2,7 +2,7 @@ name: Issue Intake
 
 # Bespoke Layer 0.5 + Layer 1 automated issue intake for AMDL.
 # - Layer 0.5 (`triage`, `gemini-helium`) and Layer 1 (`analyze` via Pi SDK +
-#   Vertex `google-vertex/gemini-4-hydrogen` or `google-vertex/gemini-4-neon`
+#   Vertex `google-vertex/gemini-helium` or `google-vertex/gemini-4-neon`
 #   by triage complexity, with Vertex REST outbound audit on `gemini-helium` /
 #   `gemini-4-neon`, over keyless GCP WIF OIDC) run with
 #   read-only GitHub permissions and zero access to the bot private key or
@@ -190,9 +190,9 @@ jobs:
       - name: Download Go module cache for offline bwrap tests
         run: go mod download
 
-      - name: Install bubblewrap sandbox and AppArmor profile
+      - name: Install bubblewrap sandbox, ffmpeg, and AppArmor profile
         run: |
-          sudo timeout -k 10 180 sh -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends bubblewrap unzip ripgrep > /dev/null'
+          sudo timeout -k 10 180 sh -c 'apt-get update -qq && apt-get install -y -qq --no-install-recommends bubblewrap unzip ripgrep ffmpeg > /dev/null'
           if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ]; then
             printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/bwrap > /dev/null
             sudo apparmor_parser -r /etc/apparmor.d/bwrap
@@ -202,7 +202,7 @@ jobs:
       - name: Install pinned Pi SDK (install scripts disabled)
         run: |
           rm -rf "$RUNNER_TEMP/pi"
-          npm install --ignore-scripts --userconfig /dev/null --registry https://registry.npmjs.org/ --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/pi" "@earendil-works/pi-coding-agent@1.7.0"
+          npm install --ignore-scripts --userconfig /dev/null --registry https://registry.npmjs.org/ --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/pi" "@earendil-works/pi-coding-agent@1.12.0"
 
       - name: Download triage artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -291,7 +291,7 @@ jobs:
           GCP_FALLBACK_LOCATION: global
           VERTEX_FALLBACK_ACCESS_TOKEN: ${{ steps.vertex_token_fallback.outputs.access_token }}
           PREFER_FALLBACK_GCP: ${{ needs.triage.outputs.prefer_fallback_gcp || 'false' }}
-          GEMINI_MODEL: ${{ needs.triage.outputs.analyze_model || 'gemini-4-hydrogen' }}
+          GEMINI_MODEL: ${{ needs.triage.outputs.analyze_model || 'gemini-helium' }}
           PI_THINKING: ${{ needs.triage.outputs.analyze_thinking || 'medium' }}
         run: |
           trap 'rm -f "$RUNNER_TEMP/gcp-adc.json" "$RUNNER_TEMP/gcp-adc-fallback.json"' EXIT
