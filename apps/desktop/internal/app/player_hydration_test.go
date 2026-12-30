@@ -15,17 +15,19 @@ import (
 	appui "amdl/apps/desktop/internal/ui"
 )
 
-func newScopedPlayerTestApp(dataDir string, m mode.Kind, remoteURL string) *App {
+func newScopedPlayerTestApp(dataDir string, m mode.Kind, remoteURL string, tempRemoteOverride string) *App {
 	s := mode.DefaultSettings()
 	s.Mode = m
 	s.RemoteURL = remoteURL
 	a := &App{
+		opts:     Options{Remote: tempRemoteOverride},
 		dirs:     mode.Dirs{Data: dataDir},
 		settings: s,
 		view:     &appui.App{Settings: s},
 		headless: newHeadlessLoop(1, 1, 1),
 		log:      slog.New(slog.DiscardHandler),
 	}
+	a.initShellCache()
 	a.initPlayer()
 	return a
 }
@@ -36,11 +38,12 @@ func TestPlayerRestoresOnFrame0BeforeConnectAndConsumesPendingEarlyPlay(t *testi
 	dataDir := t.TempDir()
 
 	// Seed a persisted standalone queue.
-	a1 := newScopedPlayerTestApp(dataDir, mode.Standalone, "")
+	a1 := newScopedPlayerTestApp(dataDir, mode.Standalone, "", "")
 	a1.bindPlayer(&listening.Library{}, nil, false)
 	a1.view.Player.Begin([]listening.Track{
 		{Entry: "e0", ID: "101", Title: "Song A", Duration: 3 * time.Minute},
 		{Entry: "e1", ID: "202", Title: "Song B", Duration: 4 * time.Minute},
+		{Entry: "e2", ID: "303", Title: "Song C", Duration: 5 * time.Minute},
 	}, listening.Start{Index: 0, Volume: 0.7})
 	a1.view.Player.Update(listening.Status{
 		ID: "101", Index: 0, Playing: true, Position: 42 * time.Second, Duration: 3 * time.Minute, Volume: 0.7,
@@ -48,35 +51,41 @@ func TestPlayerRestoresOnFrame0BeforeConnectAndConsumesPendingEarlyPlay(t *testi
 	a1.quit()
 
 	// Restart: initPlayer() restores dormant queue immediately before bindPlayer().
-	a2 := newScopedPlayerTestApp(dataDir, mode.Standalone, "")
+	a2 := newScopedPlayerTestApp(dataDir, mode.Standalone, "", "")
 	p := a2.view.Player
 	if !p.Active() || p.Current().ID != "101" || p.Playing() {
 		t.Fatalf("frame-0 restore before bindPlayer failed: active=%v id=%q playing=%v", p.Active(), p.Current().ID, p.Playing())
 	}
 
-	// Early play click before backend binds queues one pending intent.
-	p.Send("resume", 0)
-	if !a2.player.pendingDormant.active {
-		t.Fatal("early resume before bindPlayer did not queue pendingDormant")
+	// Real Toggle() before bindPlayer queues one pending intent and flips PlayingSignal;
+	// a second Toggle() immediately cancels it cleanly.
+	p.Toggle()
+	if !a2.player.pendingDormant.active || !p.Playing() {
+		t.Fatalf("first Toggle before bindPlayer did not arm pendingDormant: active=%v playing=%v", a2.player.pendingDormant.active, p.Playing())
 	}
 	if a2.player.session != nil {
 		t.Fatal("session must not start before backend library binds")
 	}
-
-	// Explicit pause cancels the pending early play intent.
-	p.Send("pause", 0)
-	if a2.player.pendingDormant.active {
-		t.Fatal("pause did not cancel pendingDormant")
+	p.Toggle()
+	if a2.player.pendingDormant.active || p.Playing() {
+		t.Fatalf("second Toggle did not cancel pendingDormant: active=%v playing=%v", a2.player.pendingDormant.active, p.Playing())
 	}
 
-	// Re-clicking resume before bindPlayer materializes automatically once bound.
-	p.Send("resume", 0)
+	// Re-arming via Toggle(), then shuffling and seeking while still unbound,
+	// must bind to the same track occurrence at the updated seek position.
+	p.Toggle()
+	p.Send("shuffle", 1)
+	if !p.Playing() {
+		t.Fatal("shuffle while pendingDormant is armed dropped playing intent")
+	}
+	p.Send("seek", 95)
 	a2.bindPlayer(&listening.Library{}, nil, false)
 	if a2.player.pendingDormant.active {
 		t.Fatal("bindPlayer did not consume pendingDormant")
 	}
-	if a2.player.session == nil || !p.State.Peek().Loading || p.Current().ID != "101" {
-		t.Fatalf("pending early play did not materialize on bindPlayer: session=%v st=%+v", a2.player.session, p.State.Peek())
+	st := p.State.Peek()
+	if a2.player.session == nil || !st.Loading || p.Current().ID != "101" || !st.Shuffle || st.Position != 95*time.Second {
+		t.Fatalf("pending early play did not materialize with updated shuffle/seek: session=%v id=%q st=%+v", a2.player.session, p.Current().ID, st)
 	}
 	a2.quit()
 }
@@ -86,10 +95,10 @@ func TestPlayerScopedIsolationPreventsCrossBackendQueueLeak(t *testing.T) {
 	ui.TakeTurn(t)
 	dataDir := t.TempDir()
 
-	// Persist an unscoped legacy file first to ensure target switching never adopts it.
+	// Persist an unscoped legacy file first.
 	legacySnap := listening.BuildSnapshot([]listening.Track{
 		{ID: "999", Title: "Legacy", Duration: 2 * time.Minute},
-	}, []int{0}, 0, listening.Status{ID: "999", Volume: 0.5}, 0, "lyrics")
+	}, []int{0}, 0, listening.Status{ID: "999", Volume: 0.45}, 0, "lyrics")
 	rawLegacy, err := legacySnap.MarshalBounded(0)
 	if err != nil {
 		t.Fatal(err)
@@ -98,8 +107,22 @@ func TestPlayerScopedIsolationPreventsCrossBackendQueueLeak(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Start in Remote A: adopts legacy on cold launch, then plays queue A.
-	a := newScopedPlayerTestApp(dataDir, mode.Remote, "http://server-a.local:8080")
+	// 1. A temporary -remote CLI override must NOT claim the legacy queue (only volume),
+	// and must leave legacy migration available for the configured target.
+	aTemp := newScopedPlayerTestApp(dataDir, mode.Remote, "http://temp-override.local:8080", "http://temp-override.local:8080")
+	if aTemp.view.Player.Current().ID != "" {
+		t.Fatalf("temporary -remote override claimed legacy queue %q", aTemp.view.Player.Current().ID)
+	}
+	if aTemp.playerVolume() != 0.45 {
+		t.Fatalf("temporary -remote override volume = %v, want inherited 0.45", aTemp.playerVolume())
+	}
+	aTemp.quit()
+
+	// 2. Configured Remote A cold launch adopts the legacy queue ONCE and marks migration done.
+	a := newScopedPlayerTestApp(dataDir, mode.Remote, "http://server-a.local:8080", "")
+	if a.view.Player.Current().ID != "999" {
+		t.Fatalf("configured Remote A failed one-time legacy migration: got %q", a.view.Player.Current().ID)
+	}
 	a.bindPlayer(&listening.Library{}, nil, false)
 	a.view.Player.Begin([]listening.Track{
 		{Entry: "a0", ID: "501", Title: "Server A Track", Duration: 3 * time.Minute},
@@ -109,7 +132,7 @@ func TestPlayerScopedIsolationPreventsCrossBackendQueueLeak(t *testing.T) {
 	})
 	a.syncPlayerSnapshot(true)
 
-	// Switch to Remote B: must NOT leak Server A's queue or the legacy file.
+	// 3. In-process switch to Remote B must NOT leak Server A's queue or the legacy file.
 	scopeB := shellcache.ScopeKey(mode.Remote, "http://server-b.local:8080", false)
 	a.disconnectPlayer()
 	a.switchPlayerScope(scopeB)
@@ -118,7 +141,7 @@ func TestPlayerScopedIsolationPreventsCrossBackendQueueLeak(t *testing.T) {
 		t.Fatalf("cross-backend switch leaked queue track %q into server B", a.view.Player.Current().ID)
 	}
 
-	// Switch back to Remote A: Server A's saved queue restores cleanly.
+	// 4. Switch back to Remote A: Server A's saved queue restores cleanly.
 	scopeA := shellcache.ScopeKey(mode.Remote, "http://server-a.local:8080", false)
 	a.disconnectPlayer()
 	a.switchPlayerScope(scopeA)
@@ -127,6 +150,32 @@ func TestPlayerScopedIsolationPreventsCrossBackendQueueLeak(t *testing.T) {
 		t.Fatalf("switching back to server A lost queue: got %q, want 501", a.view.Player.Current().ID)
 	}
 	a.quit()
+
+	// 5. Cold restart on a brand-new Remote C must NOT claim the still-existing unscoped legacy file!
+	aC := newScopedPlayerTestApp(dataDir, mode.Remote, "http://server-c.local:8080", "")
+	if aC.view.Player.Current().ID != "" {
+		t.Fatalf("cold restart on Remote C re-claimed legacy queue %q", aC.view.Player.Current().ID)
+	}
+	aC.quit()
+
+	// 6. A scoped file whose internal Scope disagrees with the requested scope is rejected.
+	scopeD := shellcache.ScopeKey(mode.Remote, "http://server-d.local:8080", false)
+	mismatched := listening.BuildSnapshot([]listening.Track{
+		{ID: "888", Title: "Wrong Scope", Duration: time.Minute},
+	}, []int{0}, 0, listening.Status{ID: "888", Volume: 0.5}, 0, "lyrics")
+	mismatched.Scope = scopeA
+	rawMismatch, err := mismatched.MarshalBounded(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writePlayerStateFile(scopedPlayerStatePath(dataDir, scopeD), rawMismatch); err != nil {
+		t.Fatal(err)
+	}
+	aD := newScopedPlayerTestApp(dataDir, mode.Remote, "http://server-d.local:8080", "")
+	if aD.view.Player.Current().ID != "" {
+		t.Fatalf("mismatched scoped file was accepted: got %q", aD.view.Player.Current().ID)
+	}
+	aD.quit()
 }
 
 func TestPlayerRebindDisconnectKeepsDormantMiniPlayerMounted(t *testing.T) {
@@ -134,7 +183,7 @@ func TestPlayerRebindDisconnectKeepsDormantMiniPlayerMounted(t *testing.T) {
 	ui.TakeTurn(t)
 	dataDir := t.TempDir()
 
-	a := newScopedPlayerTestApp(dataDir, mode.Standalone, "")
+	a := newScopedPlayerTestApp(dataDir, mode.Standalone, "", "")
 	a.bindPlayer(&listening.Library{}, nil, false)
 	p := a.view.Player
 	p.Begin([]listening.Track{

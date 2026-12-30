@@ -62,26 +62,17 @@ func loadPlayerStateRaw(_ string) []byte {
 	return readBrowserStorageKey(browserPlayerStateKey)
 }
 
-func loadScopedPlayerStateRaw(_ string, scope string, allowLegacyFallback bool) []byte {
+func loadScopedPlayerStateRaw(_ string, scope string) []byte {
 	scope = strings.TrimSpace(scope)
 	if scope == "" {
 		return loadPlayerStateRaw("")
 	}
-	if raw := readBrowserStorageKey(browserPlayerStateKeyFor(scope)); len(raw) > 0 {
-		return raw
-	}
-	if !allowLegacyFallback {
-		return nil
-	}
-	raw := loadPlayerStateRaw("")
+	raw := readBrowserStorageKey(browserPlayerStateKeyFor(scope))
 	if len(raw) == 0 {
 		return nil
 	}
 	snap, ok := listening.UnmarshalSnapshot(raw)
-	if !ok {
-		return nil
-	}
-	if snap.Scope != "" && snap.Scope != scope {
+	if !ok || snap.Scope != scope {
 		return nil
 	}
 	return raw

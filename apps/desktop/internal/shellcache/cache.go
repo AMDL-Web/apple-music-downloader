@@ -90,14 +90,17 @@ func (s ScopeSnapshot) Clone() ScopeSnapshot {
 // discovered for the current desktop build and update channel. It is never
 // injected into Updater.Available and never restores PhaseReadyToRestart.
 type UpdaterHint struct {
-	AppVersion  string `json:"app_version"`
-	Channel     string `json:"channel"`
-	Version     string `json:"version"`
-	Level       string `json:"level,omitempty"`
-	Breaking    bool   `json:"breaking,omitempty"`
-	ReleaseURL  string `json:"release_url,omitempty"`
-	CommitURL   string `json:"commit_url,omitempty"`
-	DownloadURL string `json:"download_url,omitempty"`
+	AppVersion string `json:"app_version"`
+	Channel    string `json:"channel"`
+	Version    string `json:"version"`
+	Level      string `json:"level,omitempty"`
+	Breaking   bool   `json:"breaking,omitempty"`
+}
+
+func sameVersion(a, b string) bool {
+	na := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(a)), "v")
+	nb := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(b)), "v")
+	return na != "" && na == nb
 }
 
 // ValidFor reports whether h still matches the running desktop version, active
@@ -109,13 +112,13 @@ func (h *UpdaterHint) ValidFor(appVersion, channel, skippedVersion string) bool 
 	if strings.TrimSpace(h.Version) == "" {
 		return false
 	}
-	if strings.TrimSpace(appVersion) == "" || strings.TrimSpace(h.AppVersion) != strings.TrimSpace(appVersion) {
+	if !sameVersion(h.AppVersion, appVersion) {
 		return false
 	}
 	if strings.TrimSpace(channel) == "" || strings.TrimSpace(h.Channel) != strings.TrimSpace(channel) {
 		return false
 	}
-	if skippedVersion != "" && strings.EqualFold(strings.TrimSpace(h.Version), strings.TrimSpace(skippedVersion)) {
+	if skippedVersion != "" && sameVersion(h.Version, skippedVersion) {
 		return false
 	}
 	return true
@@ -132,10 +135,11 @@ func (h *UpdaterHint) Clone() *UpdaterHint {
 
 // State is the root persisted shell cache structure.
 type State struct {
-	Version int                      `json:"version"`
-	Scopes  map[string]ScopeSnapshot `json:"scopes,omitempty"`
-	Order   []string                 `json:"order,omitempty"`
-	Updater *UpdaterHint             `json:"updater,omitempty"`
+	Version              int                      `json:"version"`
+	Scopes               map[string]ScopeSnapshot `json:"scopes,omitempty"`
+	Order                []string                 `json:"order,omitempty"`
+	Updater              *UpdaterHint             `json:"updater,omitempty"`
+	LegacyPlayerMigrated bool                     `json:"legacy_player_migrated,omitempty"`
 }
 
 // ScopeKey computes a canonical backend-target isolation key.
@@ -178,7 +182,7 @@ func NormalizeRemoteKey(raw string) string {
 	if scheme == "" || host == "" {
 		return ""
 	}
-	p := path.Clean("/" + u.Path)
+	p := path.Clean("/" + u.EscapedPath())
 	if p == "/" {
 		p = ""
 	} else {
@@ -287,10 +291,11 @@ func Marshal(st State, maxBytes int) ([]byte, error) {
 	if maxBytes > 0 && len(raw) > maxBytes {
 		// Evict oldest scopes first to fit browser storage quotas.
 		cp := State{
-			Version: SchemaVersion,
-			Scopes:  make(map[string]ScopeSnapshot, len(st.Scopes)),
-			Order:   slices.Clone(st.Order),
-			Updater: st.Updater.Clone(),
+			Version:              SchemaVersion,
+			Scopes:               make(map[string]ScopeSnapshot, len(st.Scopes)),
+			Order:                slices.Clone(st.Order),
+			Updater:              st.Updater.Clone(),
+			LegacyPlayerMigrated: st.LegacyPlayerMigrated,
 		}
 		for k, v := range st.Scopes {
 			cp.Scopes[k] = v
@@ -362,12 +367,24 @@ func cleanRegions(in []string) []string {
 
 func sanitizeTheme(t themes.Theme) themes.Theme {
 	out := t.Clone()
+	const assetPrefix = "/api/v1/themes/assets/"
 	scrub := func(bg *themes.Background) {
-		if bg == nil || bg.AssetID == "" {
+		if bg == nil {
 			return
 		}
-		if themes.ValidateAssetID(bg.AssetID) != nil {
+		if bg.AssetID != "" && themes.ValidateAssetID(bg.AssetID) != nil {
 			bg.AssetID = ""
+		}
+		// Never persist external HTTP(S) ImageURLs to shell_state.json or
+		// browser localStorage because they may embed signed query params or
+		// userinfo; only retain validated relative theme asset paths.
+		if bg.ImageURL != "" {
+			trimmed := strings.TrimSpace(bg.ImageURL)
+			if strings.HasPrefix(trimmed, assetPrefix) && themes.ValidateAssetID(strings.TrimPrefix(trimmed, assetPrefix)) == nil {
+				bg.ImageURL = trimmed
+			} else {
+				bg.ImageURL = ""
+			}
 		}
 	}
 	scrub(out.Background)

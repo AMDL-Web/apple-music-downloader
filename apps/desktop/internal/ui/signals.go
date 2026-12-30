@@ -533,6 +533,14 @@ func (a *App) syncSettingsConnGen() bool {
 		return false
 	}
 	gen := a.Store.ConnGen()
+	rgen := a.Store.ResetGen()
+	if a.lastResetGen == 0 {
+		a.lastResetGen = rgen
+	} else if a.lastResetGen != rgen {
+		a.lastResetGen = rgen
+		a.savedHomeView = nil
+		a.pendingScrolls = nil
+	}
 	e := &a.set.Edit
 	if e.ConnGen == 0 {
 		e.ConnGen = gen
@@ -541,8 +549,6 @@ func (a *App) syncSettingsConnGen() bool {
 	if e.ConnGen != gen {
 		e.ConnGen = gen
 		e.ResetForConnection()
-		a.savedHomeView = nil
-		a.pendingScrolls = nil
 		return true
 	}
 	return false
@@ -624,7 +630,7 @@ func (a *App) SyncStore() {
 	if delta.Empty() {
 		return
 	}
-	if delta.Reset {
+	if delta.Reset || delta.Domains&store.DirtyConn != 0 {
 		if a.syncSettingsConnGen() {
 			bumpSignal(a.sig.revSettingsForm)
 		}

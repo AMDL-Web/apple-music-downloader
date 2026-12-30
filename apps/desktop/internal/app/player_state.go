@@ -7,6 +7,7 @@ import (
 
 	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/playerstate"
+	"amdl/apps/desktop/internal/shellcache"
 )
 
 const (
@@ -90,6 +91,9 @@ func (a *App) loadInitialPlayerState() {
 	if !a.canPersistPlayer() {
 		return
 	}
+	if a.shellCache.Version == 0 && a.canPersistShell() {
+		a.shellCache = shellcache.Load(a.dirs.Data)
+	}
 	scope := a.currentShellScope()
 	s := &a.player.state
 	s.mu.Lock()
@@ -98,8 +102,43 @@ func (a *App) loadInitialPlayerState() {
 	s.stopped = false
 	s.mu.Unlock()
 
-	raw := loadScopedPlayerStateRaw(a.dirs.Data, scope, true)
-	if snap, ok := listening.UnmarshalSnapshot(raw); ok {
+	raw := loadScopedPlayerStateRaw(a.dirs.Data, scope)
+	var snap listening.Snapshot
+	var hasSnap bool
+	if len(raw) > 0 {
+		snap, hasSnap = listening.UnmarshalSnapshot(raw)
+	} else if legacyRaw := loadPlayerStateRaw(a.dirs.Data); len(legacyRaw) > 0 {
+		if legacySnap, ok := listening.UnmarshalSnapshot(legacyRaw); ok {
+			switch {
+			case legacySnap.Scope != "" && legacySnap.Scope == scope:
+				snap, raw, hasSnap = legacySnap, legacyRaw, true
+			case legacySnap.Scope == "":
+				// Migrate an unscoped pre-SWR player_state.json at most once
+				// for the real configured target; temporary -remote/?remote=
+				// overrides or subsequent targets never claim the legacy queue
+				// and only inherit non-queue audio preferences.
+				if scope != "" && !a.isTemporaryRemoteOverride() && !a.shellCache.LegacyPlayerMigrated {
+					legacySnap.Scope = scope
+					if migratedRaw, err := legacySnap.MarshalBounded(playerStateMaxBytes()); err == nil {
+						if err := saveScopedPlayerStateRaw(a.dirs.Data, scope, migratedRaw); err == nil {
+							a.shellCache.LegacyPlayerMigrated = true
+							a.saveShellCache()
+							raw = migratedRaw
+						}
+					}
+					snap, hasSnap = legacySnap, true
+				} else {
+					if legacySnap.Volume != nil {
+						a.setPlayerVolume(*legacySnap.Volume)
+					}
+					if legacySnap.BeforeMute > 0 && a.view != nil && a.view.Player != nil {
+						a.view.Player.PreMuteVolume = legacySnap.BeforeMute
+					}
+				}
+			}
+		}
+	}
+	if hasSnap {
 		if snap.Volume != nil {
 			a.setPlayerVolume(*snap.Volume)
 		}
@@ -158,7 +197,7 @@ func (a *App) switchPlayerScope(nextScope string) {
 	s.mu.Unlock()
 	s.saveMu.Unlock()
 
-	raw := loadScopedPlayerStateRaw(a.dirs.Data, nextScope, false)
+	raw := loadScopedPlayerStateRaw(a.dirs.Data, nextScope)
 	if snap, ok := listening.UnmarshalSnapshot(raw); ok {
 		if snap.Volume != nil {
 			a.setPlayerVolume(*snap.Volume)

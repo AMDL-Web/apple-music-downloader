@@ -322,7 +322,7 @@ func CloudAccountLabel(acc client.Account) string {
 }
 
 func (a View) CanOpenCloud() bool {
-	return !a.Demo() && !a.HasBrowserDemo() && len(a.Store().CloudAccounts()) > 0
+	return !a.Demo() && !a.HasBrowserDemo() && a.Store().AccountsConfirmed() && len(a.Store().CloudAccounts()) > 0
 }
 
 func (a View) CloudAvailable() bool {

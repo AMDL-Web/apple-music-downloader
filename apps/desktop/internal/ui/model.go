@@ -176,6 +176,7 @@ type App struct {
 	connGraceUntil time.Time
 	connGraceDur   time.Duration
 	connGraceSeq   uint64
+	lastResetGen   uint64
 	// Player is shared by desktop and Wasm hosts that provide playback.
 	Player *Playback
 	// AppVersion holds the running desktop build's version string (preferring

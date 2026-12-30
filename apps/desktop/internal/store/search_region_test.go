@@ -128,16 +128,74 @@ func TestSearchKeepsEachRegionsAnswer(t *testing.T) {
 	q := &s.Search
 	s.applySearch(q.gen, "t", client.SearchResult{Songs: group(0, hit("song", "us1"))}, nil)
 	s.SetSearchRegion("jp")
-	if q.Status != SearchLoading || q.Result != nil || q.Stale {
-		t.Fatalf("pending JP search still shows the previous account's hits: %s", ids(q.ShownHits()))
+	// SWR region switch: keep the previous result mounted as Stale while the
+	// new storefront loads so results slide cleanly without flashing skeletons,
+	// while blocking pagination against stale results.
+	if q.Status != SearchLoading || q.Result == nil || !q.Stale {
+		t.Fatalf("pending JP search: status=%v hasResult=%v stale=%v, want loading+stale previous result", q.Status, q.Result != nil, q.Stale)
+	}
+	s.MoreSearch("songs")
+	if q.More["songs"] == PageLoading {
+		t.Fatal("MoreSearch must not paginate stale results during region switch")
 	}
 	s.applySearch(q.gen, "t", client.SearchResult{Songs: group(0, hit("song", "jp1"))}, nil)
-	if ids(q.ShownHits()) != "jp1" {
-		t.Fatalf("jp shows %s", ids(q.ShownHits()))
+	if ids(q.ShownHits()) != "jp1" || q.Stale {
+		t.Fatalf("jp shows %s (stale=%v)", ids(q.ShownHits()), q.Stale)
 	}
 	s.SetSearchRegion("us")
-	if q.Status != SearchReady || ids(q.ShownHits()) != "us1" {
-		t.Errorf("back to us: status %v hits %s, want its own answer from the cache", q.Status, ids(q.ShownHits()))
+	if q.Status != SearchReady || q.Stale || ids(q.ShownHits()) != "us1" {
+		t.Errorf("back to us: status %v stale %v hits %s, want its own answer from the cache", q.Status, q.Stale, ids(q.ShownHits()))
+	}
+}
+
+func TestSearchRegionRapidSwitchFailureEmptyAndSameRegionAccountIsolation(t *testing.T) {
+	t.Parallel()
+	s, _ := newTestStore(t)
+	s.Server.Accounts = accountsIn("us", "jp")
+	offlineClient(t, s)
+	s.WantSearch("t")
+	q := &s.Search
+	s.applySearch(q.gen, "t", client.SearchResult{Songs: group(0, hit("song", "us1"))}, nil)
+
+	// Rapid US -> JP (uncached, stale) -> US (cached) cancels JP and restores US cleanly.
+	s.SetSearchRegion("jp")
+	jpGen := q.gen
+	s.SetSearchRegion("us")
+	if q.Status != SearchReady || q.Stale || ids(q.ShownHits()) != "us1" {
+		t.Fatalf("rapid US->JP->US: status=%v stale=%v hits=%s", q.Status, q.Stale, ids(q.ShownHits()))
+	}
+	// Late JP reply from superseded gen is ignored.
+	s.applySearch(jpGen, "t", client.SearchResult{Songs: group(0, hit("song", "jp-late"))}, nil)
+	if ids(q.ShownHits()) != "us1" {
+		t.Fatalf("late superseded JP reply clobbered US hits: %s", ids(q.ShownHits()))
+	}
+
+	// Failure on uncached region clears stale and transitions to SearchFailed.
+	s.SetSearchRegion("jp")
+	s.applySearch(q.gen, "t", client.SearchResult{}, http.ErrHandlerTimeout)
+	if q.Status != SearchFailed || q.Stale || q.Result != nil {
+		t.Fatalf("failed region switch: status=%v stale=%v result=%v", q.Status, q.Stale, q.Result)
+	}
+
+	// Empty result on region switch clears stale cleanly.
+	s.SetSearchRegion("us")
+	s.SetSearchRegion("jp")
+	s.applySearch(q.gen, "t", client.SearchResult{}, nil)
+	if q.Status != SearchReady || q.Stale || !NoHits(q.Result) {
+		t.Fatalf("empty region switch: status=%v stale=%v noHits=%v", q.Status, q.Stale, NoHits(q.Result))
+	}
+
+	// Same-region account switch (restartMovedSearch) still drops old account results immediately.
+	s.SetSearchRegion("us")
+	s.Server.Accounts = []client.Account{
+		{ID: "a-us-2", Region: "us", Default: true, Enabled: true, State: client.AccountActive},
+		{ID: "a-jp", Region: "jp", Enabled: true, State: client.AccountActive},
+	}
+	if !s.restartMovedSearch("t") {
+		t.Fatal("expected restartMovedSearch to fire on same-region account change")
+	}
+	if q.Result != nil || q.Stale {
+		t.Fatalf("same-region account switch must drop previous account hits immediately: result=%v stale=%v", q.Result != nil, q.Stale)
 	}
 }
 

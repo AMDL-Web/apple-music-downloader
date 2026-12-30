@@ -17,6 +17,16 @@ func (a *App) canPersistShell() bool {
 	return a.demo == nil && a.opts.Shots == "" && a.opts.Preview == ""
 }
 
+func (a *App) isTemporaryRemoteOverride() bool {
+	if strings.TrimSpace(a.opts.Remote) == "" {
+		return false
+	}
+	if runtime.GOOS == "js" {
+		return !a.opts.BrowserConsole && !a.opts.BrowserStandalone
+	}
+	return true
+}
+
 func (a *App) currentShellScope() string {
 	return shellcache.ScopeKey(a.settings.Mode, a.settings.RemoteURL, a.opts.BrowserConsole)
 }
@@ -26,6 +36,9 @@ func (a *App) initShellCache() {
 		return
 	}
 	a.shellCache = shellcache.Load(a.dirs.Data)
+	if raw, err := shellcache.Marshal(a.shellCache, 0); err == nil {
+		a.shellCacheSaved = string(raw)
+	}
 	a.shellScope = a.currentShellScope()
 	if snap, ok := a.shellCache.GetScope(a.shellScope); ok && a.store != nil {
 		a.store.HydrateShell(snap)
@@ -83,16 +96,13 @@ func (a *App) syncUpdaterHint() {
 	switch u.State {
 	case updater.PhaseAvailable:
 		if u.Available != nil && strings.TrimSpace(u.Available.Version) != "" &&
-			(skipped == "" || !strings.EqualFold(strings.TrimSpace(u.Available.Version), skipped)) {
+			(skipped == "" || !sameUpdateVersion(u.Available.Version, skipped)) {
 			next = &shellcache.UpdaterHint{
-				AppVersion:  curVer,
-				Channel:     channel,
-				Version:     u.Available.Version,
-				Level:       string(u.Available.EffectiveLevel()),
-				Breaking:    u.IsBreakingUpdate(),
-				ReleaseURL:  u.Available.ReleaseURL,
-				CommitURL:   u.Available.CommitURL,
-				DownloadURL: u.Available.DownloadURL,
+				AppVersion: curVer,
+				Channel:    channel,
+				Version:    u.Available.Version,
+				Level:      string(u.Available.EffectiveLevel()),
+				Breaking:   u.IsBreakingUpdate(),
 			}
 		}
 	case updater.PhaseUpToDate, updater.PhaseReadyToRestart:
@@ -124,17 +134,33 @@ func sameUpdaterHint(a, b *shellcache.UpdaterHint) bool {
 	return *a == *b
 }
 
+func sameUpdateVersion(a, b string) bool {
+	na := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(a)), "v")
+	nb := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(b)), "v")
+	return na != "" && na == nb
+}
+
 func (a *App) saveShellCache() {
 	if !a.canPersistShell() {
 		return
 	}
-	if err := shellcache.Save(a.dirs.Data, a.shellCache); err != nil && a.log != nil {
-		a.log.Warn("shell state not saved", "error", err)
+	raw, err := shellcache.Marshal(a.shellCache, 0)
+	if err == nil && string(raw) == a.shellCacheSaved {
+		return
+	}
+	if err := shellcache.Save(a.dirs.Data, a.shellCache); err != nil {
+		if a.log != nil {
+			a.log.Warn("shell state not saved", "error", err)
+		}
+		return
+	}
+	if err == nil {
+		a.shellCacheSaved = string(raw)
 	}
 }
 
 func (a *App) prewarmActiveWallpaper() {
-	if a.view == nil || a.demo != nil || runtime.GOOS == "js" {
+	if a.view == nil || !a.canPersistShell() || runtime.GOOS == "js" {
 		return
 	}
 	dark := mygo.Theme.IsDark()

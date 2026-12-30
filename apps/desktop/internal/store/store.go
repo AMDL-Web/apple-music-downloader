@@ -252,6 +252,8 @@ type Store struct {
 
 	nextSeq             int
 	connGen             uint64
+	resetGen            uint64
+	rebindDetailFollow  bool
 	dbEpoch             uint64
 	dbEpochAtomic       atomic.Uint64
 	artistMultiInclude  artistMultiIncludeCap
@@ -456,6 +458,8 @@ func (s *Store) reset() {
 	s.pendingDirectSubmits = nil
 	s.submittedBeforeSnap = nil
 	s.connGen++
+	s.resetGen++
+	s.rebindDetailFollow = false
 	s.advanceDBEpoch()
 	s.artistMultiInclude = artistMultiIncludeUnknown
 	s.snapshotSeq = 0
@@ -527,8 +531,12 @@ func (s *Store) SetNotifier(n Notifier) { s.notifier = n }
 func (s *Store) Client() *client.Client { return s.client }
 
 // ConnGen returns a monotonic counter incremented each time the store resets
-// its backend connection via Connect or Close.
+// or rebinds its backend connection via Connect, Rebind, DetachForRebind, or Close.
 func (s *Store) ConnGen() uint64 { return s.connGen }
+
+// ResetGen returns a monotonic counter incremented only on full state resets
+// (Connect / Close), staying unchanged across same-target Rebind.
+func (s *Store) ResetGen() uint64 { return s.resetGen }
 
 // DBEpoch returns a monotonic counter incremented on reset, Connect, and
 // confirmed backend database replacement (CursorReset).
@@ -543,14 +551,16 @@ func (s *Store) advanceDBEpoch() {
 // Connect starts following c, dropping everything known about the previous
 // backend. A nil c only disconnects.
 func (s *Store) Connect(c *client.Client) {
-	s.connectWithShell(c, nil)
+	s.connectWithShell(c, nil, true)
 }
 
 // ConnectWithShell switches to a different backend target, atomically resetting
 // previous backend state and hydrating the new target's startup shell snapshot
 // before beginning feed/theme reads so the UI never flashes zero defaults.
+// Any buffered direct submissions from the outgoing target are cancelled and
+// never forwarded to the new target.
 func (s *Store) ConnectWithShell(c *client.Client, snap *shellcache.ScopeSnapshot) {
-	s.connectWithShell(c, snap)
+	s.connectWithShell(c, snap, false)
 }
 
 // AttachInitial binds the first backend client on a cold-launched store without
@@ -578,19 +588,30 @@ func (s *Store) AttachInitial(c *client.Client) {
 	for _, req := range pendingDirect {
 		s.submitDirect(req.urls, req.then)
 	}
+	s.resumePendingReads()
 	s.markDirty(DirtyConn)
 }
 
-func (s *Store) connectWithShell(c *client.Client, snap *shellcache.ScopeSnapshot) {
+func (s *Store) connectWithShell(c *client.Client, snap *shellcache.ScopeSnapshot, preserveBootBuffer bool) {
 	var pendingText string
 	var pendingDirect []directSubmitRequest
 	if s.client == nil {
-		pendingText = s.Omni.Text
-		pendingDirect = s.pendingDirectSubmits
+		if preserveBootBuffer {
+			pendingText = s.Omni.Text
+			pendingDirect = s.pendingDirectSubmits
+		} else if len(s.pendingDirectSubmits) > 0 {
+			dropped := s.pendingDirectSubmits
+			s.pendingDirectSubmits = nil
+			for _, req := range dropped {
+				if req.then != nil {
+					req.then(domain.BatchSubmitResponse{}, context.Canceled)
+				}
+			}
+		}
 	} else {
 		s.lastClientBase = s.client.Base()
 	}
-	switchedBackend := c != nil && s.lastClientBase != "" && c.Base() != s.lastClientBase
+	switchedBackend := !preserveBootBuffer || (c != nil && s.lastClientBase != "" && c.Base() != s.lastClientBase)
 	if s.cancel != nil {
 		s.cancel()
 	}
@@ -624,6 +645,7 @@ func (s *Store) connectWithShell(c *client.Client, snap *shellcache.ScopeSnapsho
 	for _, req := range pendingDirect {
 		s.submitDirect(req.urls, req.then)
 	}
+	s.ReconcileShellDomains()
 }
 
 func (s *Store) startFeed(c *client.Client, ctx context.Context, initialCursor int64) {
@@ -633,6 +655,7 @@ func (s *Store) startFeed(c *client.Client, ctx context.Context, initialCursor i
 		defer batcher.stop()
 		var pendingCursorReset bool
 		c.FollowFeed(ctx, client.FeedHandlers{
+			InitialCursor: initialCursor,
 			CursorReset: func() {
 				pendingCursorReset = true
 			},
@@ -663,7 +686,6 @@ func (s *Store) startFeed(c *client.Client, ctx context.Context, initialCursor i
 			},
 		})
 	}()
-	_ = initialCursor
 }
 
 func (s *Store) newSharedSSEBatcher(connCtx context.Context) *sseBatcher[sseBatchItem] {
@@ -862,6 +884,7 @@ func (s *Store) reconcileLive(forceInvalidate bool) {
 		s.WatchServer()
 	}
 	s.requeuePendingLinks()
+	s.ReconcileShellDomains()
 }
 
 // Job returns the job with id, or nil.

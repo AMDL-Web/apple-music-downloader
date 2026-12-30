@@ -777,7 +777,9 @@ func (s *Store) applySnapshot(l client.DownloadList, allowCursorReset, fromFeed 
 	s.markDirty(DirtyJobStatus)
 	s.bumpAllRecordsChange()
 	s.bumpJobs()
-	if allowCursorReset && s.DetailID != "" {
+	rebindDetail := s.rebindDetailFollow
+	s.rebindDetailFollow = false
+	if (allowCursorReset || rebindDetail) && s.DetailID != "" {
 		if detail := keep[s.DetailID]; detail != nil && !detail.RecordOnly {
 			s.follow(detail, true)
 		}

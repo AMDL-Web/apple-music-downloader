@@ -389,39 +389,50 @@ func (a *App) inConnGrace() bool {
 
 func (a *App) activeAccountAlert() (word string, hasAlert bool) {
 	sv := &a.Store.Server
-	if a.Store.AccountsConfirmed() || a.Store.WrapperConfirmed() {
-		issue := settingsui.ActiveAccountIssue(sv.Accounts)
-		allDisabled := settingsui.AllLocalAccountsDisabled(sv.Accounts, sv.Wrapper)
-		signedOut := sv.Wrapper != nil && sv.Wrapper.Ready && !sv.Wrapper.LoggedIn
-		switch {
-		case issue == accountIssueLocked:
-			return locales.SidebarAccountLocked(), true
-		case issue == accountIssueDeviceLimit:
-			return locales.SidebarAccountDeviceLimit(), true
-		case issue == accountIssueNeedsLogin:
-			return locales.SidebarAccountNeedsLogin(), true
-		case allDisabled:
-			return locales.SidebarAccountDisabled(), true
-		case signedOut:
-			return locales.StatusSignedOut(), true
+	h, hasHydrated := a.Store.HydratedAccountHealth()
+
+	// Evaluate local account alerts and wrapper signed-out alerts independently
+	// by each domain's own confirmation status so confirming Accounts first
+	// never transiently hides an unconfirmed WrapperSignedOut warning.
+	var (
+		issueWord   string
+		allDisabled bool
+		signedOut   bool
+	)
+	if a.Store.AccountsConfirmed() {
+		switch settingsui.ActiveAccountIssue(sv.Accounts) {
+		case accountIssueLocked:
+			issueWord = locales.SidebarAccountLocked()
+		case accountIssueDeviceLimit:
+			issueWord = locales.SidebarAccountDeviceLimit()
+		case accountIssueNeedsLogin:
+			issueWord = locales.SidebarAccountNeedsLogin()
 		}
-		if a.Store.AccountsConfirmed() {
-			return "", false
+		allDisabled = settingsui.AllLocalAccountsDisabled(sv.Accounts, sv.Wrapper)
+	} else if hasHydrated {
+		switch h.Issue {
+		case "locked":
+			issueWord = locales.SidebarAccountLocked()
+		case "device_limit":
+			issueWord = locales.SidebarAccountDeviceLimit()
+		case "needs_login":
+			issueWord = locales.SidebarAccountNeedsLogin()
 		}
+		allDisabled = h.AllLocalDisabled
 	}
-	if h, ok := a.Store.HydratedAccountHealth(); ok {
-		switch {
-		case h.Issue == "locked":
-			return locales.SidebarAccountLocked(), true
-		case h.Issue == "device_limit":
-			return locales.SidebarAccountDeviceLimit(), true
-		case h.Issue == "needs_login":
-			return locales.SidebarAccountNeedsLogin(), true
-		case h.AllLocalDisabled:
-			return locales.SidebarAccountDisabled(), true
-		case h.WrapperSignedOut:
-			return locales.StatusSignedOut(), true
-		}
+	if a.Store.WrapperConfirmed() {
+		signedOut = sv.Wrapper != nil && sv.Wrapper.Ready && !sv.Wrapper.LoggedIn
+	} else if hasHydrated {
+		signedOut = h.WrapperSignedOut
+	}
+
+	switch {
+	case issueWord != "":
+		return issueWord, true
+	case allDisabled:
+		return locales.SidebarAccountDisabled(), true
+	case signedOut:
+		return locales.StatusSignedOut(), true
 	}
 	return "", false
 }
@@ -465,6 +476,8 @@ func (a *App) serverState() serverStatus {
 	case st.Tone == toneBad:
 	case a.Act.StartErr() != "":
 		st.Word, st.Tone = locales.SidebarDidNotStart(), toneBad
+	case a.Store.Conn.Phase == client.Offline:
+		st.Word, st.Tone = locales.SidebarOffline(), toneBad
 	case a.Act.Starting():
 		if a.inConnGrace() {
 			if hasAlert {
@@ -475,8 +488,6 @@ func (a *App) serverState() serverStatus {
 		} else {
 			st.Word, st.Tone = locales.SidebarStarting(), toneWait
 		}
-	case a.Store.Conn.Phase == client.Offline:
-		st.Word, st.Tone = locales.SidebarOffline(), toneBad
 	case a.Store.Conn.Phase == client.Connecting:
 		if a.inConnGrace() {
 			if hasAlert {

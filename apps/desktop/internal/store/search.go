@@ -96,12 +96,13 @@ type Search struct {
 	// with when each left.
 	Starting map[string]time.Time
 
-	want   string
-	key    string
-	gen    int
-	ctx    context.Context
-	cancel context.CancelFunc
-	cache  *lru[client.SearchResult]
+	want           string
+	key            string
+	gen            int
+	pendingConnect bool
+	ctx            context.Context
+	cancel         context.CancelFunc
+	cache          *lru[client.SearchResult]
 	// sent maps a HitKey to the job a download from here started.
 	sent map[string]string
 	// gone holds the jobs deleted while the app watched.
@@ -138,11 +139,12 @@ type ArtistPages struct {
 	// row until the next page arrives.
 	ShownCount int
 
-	gen    int
-	key    string
-	cancel context.CancelFunc
-	readAt time.Time
-	cache  *lru[artistEntry]
+	gen            int
+	key            string
+	pendingConnect bool
+	cancel         context.CancelFunc
+	readAt         time.Time
+	cache          *lru[artistEntry]
 }
 
 // DisplayInclude returns the shelf whose releases are currently shown in Albums.
@@ -236,13 +238,16 @@ func (s *Store) wantSearch(term string, immediate bool) {
 		return
 	}
 	if s.showCachedSearch(term) {
+		q.pendingConnect = false
 		return
 	}
 	if s.client == nil {
+		q.pendingConnect = true
 		q.Term, q.Status, q.Result, q.Stale, q.Err, q.ErrKind, q.More = term, SearchFailed, nil, false, locales.StoreNotConnected(), ErrKindUnreachable, nil
 		s.markDirty(DirtySearch)
 		return
 	}
+	q.pendingConnect = false
 	if immediate {
 		s.startSearch(term)
 		return
@@ -274,9 +279,11 @@ func (s *Store) startSearch(term string) {
 	q.Term, q.Status, q.Stale, q.Err, q.ErrKind, q.More, q.Sent = term, SearchLoading, q.Result != nil, "", ErrKindUnknown, nil, s.now()
 	s.markDirty(DirtySearch)
 	if s.client == nil {
+		q.pendingConnect = true
 		q.Status, q.Stale, q.Err, q.ErrKind = SearchFailed, false, locales.StoreNotConnected(), ErrKindUnreachable
 		return
 	}
+	q.pendingConnect = false
 	c, ctx, epoch, gen, storefront := s.client, s.searchContext(), s.dbEpoch, q.gen, s.searchStorefrontFor(term)
 	go func() {
 		r, err := c.Search(ctx, client.SearchQuery{Term: term, Storefront: storefront, Limit: SearchFirst})
@@ -346,7 +353,7 @@ func (s *Store) applySearch(gen int, term string, r client.SearchResult, err err
 // MoreSearch reads group's next page and adds it after the hits shown.
 func (s *Store) MoreSearch(group string) {
 	q := &s.Search
-	if q.Status != SearchReady || q.Result == nil || q.More[group] == PageLoading {
+	if q.Status != SearchReady || q.Stale || q.Result == nil || q.More[group] == PageLoading {
 		return
 	}
 	g := hitGroup(q.Result, group)
@@ -732,9 +739,11 @@ func (s *Store) firstArtistPage(id, storefront, include string, h client.SearchH
 	}
 	s.markDirty(DirtyArtist)
 	if s.client == nil {
+		a.pendingConnect = true
 		a.Status, a.Switching, a.Err, a.ErrKind = SearchFailed, false, locales.StoreNotConnected(), ErrKindUnreachable
 		return
 	}
+	a.pendingConnect = false
 	s.readArtistPage(0)
 }
 

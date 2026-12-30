@@ -96,16 +96,13 @@ func StableImageKey(scope, rawURL string) string {
 	return trimmed
 }
 
+// Only immutable, content-addressed SHA-256 theme assets are cached on disk so
+// mutable external HTTP(S) wallpaper URLs are never permanently stale.
 func diskEntryName(rawURLOrID string) (name, assetID string) {
 	if id := ExtractThemeAssetID(rawURLOrID); id != "" {
 		return id, id
 	}
-	trimmed := strings.TrimSpace(rawURLOrID)
-	if trimmed == "" {
-		return "", ""
-	}
-	sum := sha256.Sum256([]byte(trimmed))
-	return "url-" + hex.EncodeToString(sum[:16]), ""
+	return "", ""
 }
 
 func assetDigestMatches(assetID string, data []byte) bool {

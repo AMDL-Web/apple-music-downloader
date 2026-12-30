@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"sync"
@@ -11,6 +13,7 @@ import (
 	"amdl/apps/desktop/internal/shellcache"
 	"amdl/apps/desktop/internal/testkit"
 	"amdl/internal/client"
+	"amdl/internal/domain"
 	"amdl/internal/themes"
 )
 
@@ -197,5 +200,155 @@ func TestWatchAccountsInitialFailureRetriesWithBoundedBackoffWhileLive(t *testin
 	s.WatchAccounts()
 	if calls.Load() != 2 {
 		t.Fatalf("idle live calls = %d, want 2", calls.Load())
+	}
+}
+
+func TestConnectWithShellCancelsPendingSubmitsInsteadOfLeakingToNewTarget(t *testing.T) {
+	t.Parallel()
+	var postCount atomic.Int32
+	muxB := http.NewServeMux()
+	muxB.HandleFunc("POST /api/v1/downloads", func(w http.ResponseWriter, _ *http.Request) {
+		postCount.Add(1)
+		http.Error(w, "should not receive target A submit", http.StatusBadRequest)
+	})
+	muxB.HandleFunc("GET /api/v1/downloads", func(w http.ResponseWriter, _ *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.DownloadList{})
+	})
+	muxB.HandleFunc("GET /api/v1/downloads/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		<-r.Context().Done()
+	})
+	muxB.HandleFunc("GET /api/v1/themes", func(w http.ResponseWriter, _ *http.Request) {
+		testkit.Reply(w, http.StatusOK, themes.Snapshot{Active: themes.Selection{ThemeID: "default"}})
+	})
+
+	th := testkit.NewThread(t)
+	s := New(th.Post, nil)
+	s.SetAfter(testkit.Soon)
+
+	// Target A has not connected yet; user buffers a share link and omni text.
+	s.SetOmniText("draft for target A")
+	var submitErr error
+	var called bool
+	s.SubmitDirect([]string{"https://music.apple.com/us/album/leak-check/12345"}, func(_ domain.BatchSubmitResponse, err error) {
+		called = true
+		submitErr = err
+	})
+
+	// Switching targets via ConnectWithShell cancels A's pending submits and sends 0 POSTs to B.
+	snapB := shellcache.ScopeSnapshot{HasAccounts: true, LibraryVisible: true}
+	cB := testkit.Serve(t, muxB)
+	t.Cleanup(s.Close)
+	s.ConnectWithShell(cB, &snapB)
+	th.Until(func() bool { return s.snapshotIn })
+
+	if !called || !errors.Is(submitErr, context.Canceled) {
+		t.Fatalf("pending submit callback = (called=%v err=%v), want context.Canceled", called, submitErr)
+	}
+	if postCount.Load() != 0 {
+		t.Fatalf("target B received %d POST /downloads leaked from target A, want 0", postCount.Load())
+	}
+	if s.Omni.Text != "" {
+		t.Fatalf("target A Omni.Text leaked across target switch: %q", s.Omni.Text)
+	}
+}
+
+func TestAttachInitialResumesFrame0LibraryAndSearchReadsAndReconcilesWrapper(t *testing.T) {
+	t.Parallel()
+	var (
+		libCalls     atomic.Int32
+		searchCalls  atomic.Int32
+		wrapperCalls atomic.Int32
+		healthCalls  atomic.Int32
+		wrapperFail  atomic.Bool
+	)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/downloads", func(w http.ResponseWriter, _ *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.DownloadList{})
+	})
+	mux.HandleFunc("GET /api/v1/downloads/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		<-r.Context().Done()
+	})
+	mux.HandleFunc("GET /api/v1/themes", func(w http.ResponseWriter, _ *http.Request) {
+		testkit.Reply(w, http.StatusOK, themes.Snapshot{Active: themes.Selection{ThemeID: "default"}})
+	})
+	mux.HandleFunc("GET /api/v1/apple-library/albums", func(w http.ResponseWriter, _ *http.Request) {
+		libCalls.Add(1)
+		testkit.Reply(w, http.StatusOK, client.AppleLibraryPage{Total: 0})
+	})
+	mux.HandleFunc("GET /api/v1/apple-library/status", func(w http.ResponseWriter, _ *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.AppleLibraryStatus{})
+	})
+	mux.HandleFunc("GET /api/v1/search", func(w http.ResponseWriter, r *http.Request) {
+		searchCalls.Add(1)
+		testkit.Reply(w, http.StatusOK, client.SearchResult{
+			Storefront: r.URL.Query().Get("storefront"),
+			Albums: &client.HitGroup{
+				Items: []client.SearchHit{{Type: "album", ID: "alb-1", Name: "Resumed Hit"}},
+			},
+		})
+	})
+	mux.HandleFunc("GET /api/v1/wrapper/status", func(w http.ResponseWriter, _ *http.Request) {
+		wrapperCalls.Add(1)
+		if wrapperFail.Load() {
+			http.Error(w, "temporary wrapper outage", http.StatusServiceUnavailable)
+			return
+		}
+		// Authoritative backend revoked previously hydrated JP region.
+		testkit.Reply(w, http.StatusOK, client.WrapperStatus{Ready: true, LoggedIn: true, Regions: nil})
+	})
+	mux.HandleFunc("GET /api/v1/health", func(w http.ResponseWriter, _ *http.Request) {
+		healthCalls.Add(1)
+		testkit.Reply(w, http.StatusOK, client.Health{Status: "ok"})
+	})
+
+	th := testkit.NewThread(t)
+	s := New(th.Post, nil)
+	s.SetAfter(testkit.Soon)
+
+	s.HydrateShell(shellcache.ScopeSnapshot{
+		HasAccounts:    true,
+		LibraryVisible: true,
+		LocalRegions:   []string{"us"},
+		HasWrapper:     true,
+		WrapperRegions: []string{"jp"},
+		SearchRegion:   "jp",
+	})
+
+	// User navigates into Library and types a search term on frame 0 before client binds.
+	s.OpenLibrary()
+	s.WantSearch("yorushika")
+	if s.Search.Status != SearchFailed {
+		t.Fatalf("offline WantSearch status = %v, want SearchFailed before connect", s.Search.Status)
+	}
+
+	// Attaching initial client immediately resumes Library, Search, and targeted Wrapper reconciliation.
+	c := testkit.Serve(t, mux)
+	t.Cleanup(s.Close)
+	s.AttachInitial(c)
+	th.Until(func() bool {
+		return libCalls.Load() > 0 &&
+			searchCalls.Load() > 0 &&
+			wrapperCalls.Load() > 0 &&
+			s.Search.Status == SearchReady &&
+			s.WrapperConfirmed()
+	})
+	if healthCalls.Load() != 0 {
+		t.Fatalf("targeted shell reconciliation unexpectedly triggered full Settings health fetch (%d)", healthCalls.Load())
+	}
+	if got := s.SearchRegion(); got != "us" {
+		t.Fatalf("SearchRegion() after wrapper revoked JP = %q, want us", got)
+	}
+
+	// Subsequent transient wrapper error triggered by SSE invalidation must preserve previous Wrapper value.
+	wrapperFail.Store(true)
+	prevCalls := wrapperCalls.Load()
+	s.applyStateInvalidation(domain.StateInvalidation{Domain: domain.StateWrapper})
+	th.Until(func() bool { return wrapperCalls.Load() > prevCalls && s.Server.WrapperErr != "" })
+	if s.Server.Wrapper == nil {
+		t.Fatal("transient wrapper error wiped last confirmed Server.Wrapper value")
 	}
 }

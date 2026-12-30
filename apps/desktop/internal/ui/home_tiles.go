@@ -553,7 +553,12 @@ func (a *App) videoPoster(h client.SearchHit, size func() float32, click func())
 		mygostyle.Width(func() mygostyle.Length { return mygostyle.Px(size()) }),
 		mygostyle.Height(func() mygostyle.Length { return mygostyle.Px(size() * 9 / 16) }),
 	).Group().Children(func() {
-		open = ui.ButtonBase().Key("open").Label(h.Name).OnClick(click).Style(
+		open = ui.ButtonBase().Key("open").Label(h.Name).OnClick(func() {
+			if a.searchHitsStale() {
+				return
+			}
+			click()
+		}).Style(
 			mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill),
 			mygostyle.Radius(videoRadius), mygostyle.Cursor(mygostyle.CursorPointer),
 		)
@@ -566,7 +571,12 @@ func (a *App) videoPoster(h client.SearchHit, size func() float32, click func())
 			}).Style(mygostyle.Width(mygostyle.Fill), mygostyle.Height(mygostyle.Fill))
 			videoTimecode(a.songLength(h.DurationMS), false)
 		})
-		a.videoPosterPlayButton(h.ID, false, func() { a.playVideoHit(h) })
+		a.videoPosterPlayButton(h.ID, false, func() {
+			if a.searchHitsStale() {
+				return
+			}
+			a.playVideoHit(h)
+		})
 	})
 	return open
 }
@@ -685,7 +695,12 @@ func (a *App) videoSearchTile(h client.SearchHit, live func() client.SearchHit, 
 					return a.tileActionLabel(tileLabelDownload, h.Name)
 				}
 			}
-			ui.ButtonBase().Key("action").TabStop(false).Label(label).Tooltip(label).OnClick(actionClick).Style(
+			ui.ButtonBase().Key("action").TabStop(false).Label(label).Tooltip(label).OnClick(func() {
+				if a.searchHitsStale() {
+					return
+				}
+				actionClick()
+			}).Style(
 				mygostyle.Width(tileControlSize), mygostyle.Height(tileControlSize), mygostyle.NoShrink(true),
 				mygostyle.Radius(radiusFull), mygostyle.Background(adaptiveInk.Wash),
 				mygostyle.Hover(mygostyle.Background(adaptiveInk.Track)), mygostyle.Cursor(mygostyle.CursorPointer),
@@ -889,6 +904,9 @@ func (a *App) hitTile(h client.SearchHit, liveHit func() client.SearchHit, key s
 			})
 
 			open.OnClick(func() {
+				if a.searchHitsStale() {
+					return
+				}
 				cur := ui.Untrack(liveHit)
 				switch cur.Type {
 				case "artist":
@@ -1163,6 +1181,9 @@ func (a *App) tileControlReactive(h client.SearchHit, liveHit func() client.Sear
 		})
 
 		b.OnClick(func() {
+			if a.searchHitsStale() {
+				return
+			}
 			if _, starting := s.Search.Starting[hk]; starting {
 				return
 			}
@@ -1513,6 +1534,9 @@ func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key 
 			return a.keyedRing() && openBtn.Focused()
 		})
 		openBtn.OnClick(func() {
+			if a.searchHitsStale() {
+				return
+			}
 			a.openSongCard(ui.Untrack(liveHit), inArtistLayer, openBtn.FocusVisible())
 		})
 		palette := uikit.HitPalette(h)
@@ -1629,6 +1653,9 @@ func (a *App) songCard(h client.SearchHit, liveHit func() client.SearchHit, key 
 			}
 		})
 		act.OnClick(func() {
+			if a.searchHitsStale() {
+				return
+			}
 			cur := ui.Untrack(liveHit)
 			mark, job := s.HitMark(cur)
 			_, startingOn := s.Search.Starting[hk]

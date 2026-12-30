@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	playerStateFile      = "player_state.json"
-	playerStatesSubdir   = "player_states"
+	playerStateFile    = "player_state.json"
+	playerStatesSubdir = "player_states"
 )
 
 type playerLifecycleHooks struct{}
@@ -37,7 +37,7 @@ func loadPlayerStateRaw(dataDir string) []byte {
 	return raw
 }
 
-func loadScopedPlayerStateRaw(dataDir, scope string, allowLegacyFallback bool) []byte {
+func loadScopedPlayerStateRaw(dataDir, scope string) []byte {
 	if dataDir == "" {
 		return nil
 	}
@@ -45,23 +45,12 @@ func loadScopedPlayerStateRaw(dataDir, scope string, allowLegacyFallback bool) [
 	if scope == "" {
 		return loadPlayerStateRaw(dataDir)
 	}
-	if raw, err := os.ReadFile(scopedPlayerStatePath(dataDir, scope)); err == nil && len(raw) > 0 {
-		return raw
-	}
-	if !allowLegacyFallback {
-		return nil
-	}
-	raw := loadPlayerStateRaw(dataDir)
-	if len(raw) == 0 {
+	raw, err := os.ReadFile(scopedPlayerStatePath(dataDir, scope))
+	if err != nil || len(raw) == 0 {
 		return nil
 	}
 	snap, ok := listening.UnmarshalSnapshot(raw)
-	if !ok {
-		return nil
-	}
-	// Adopt an unscoped legacy file only on cold launch for the already
-	// configured mode; never adopt a snapshot stamped for a different scope.
-	if snap.Scope != "" && snap.Scope != scope {
+	if !ok || snap.Scope != scope {
 		return nil
 	}
 	return raw

@@ -367,6 +367,45 @@ func (p *Playback) PreferredStream() playerstate.StreamSwitch {
 	return p.preferredStream
 }
 
+// DormantOccurrence resolves displayIndex in the current display order to its
+// canonical index and track entry in p.Original.
+func (p *Playback) DormantOccurrence(displayIndex int) (int, listening.Track, bool) {
+	q := p.Original
+	if displayIndex < 0 || displayIndex >= len(q) {
+		return -1, listening.Track{}, false
+	}
+	st := p.State.Peek()
+	occ := displayIndex
+	if st.Shuffle && listening.ValidOrder(p.slots, len(q)) {
+		occ = p.slots[displayIndex]
+	}
+	if occ < 0 || occ >= len(q) {
+		return -1, listening.Track{}, false
+	}
+	return occ, q[occ], true
+}
+
+// DormantDisplayIndex maps a canonical occurrence index in p.Original back to
+// its current display index under the active shuffle order.
+func (p *Playback) DormantDisplayIndex(occ int) (int, bool) {
+	q := p.Original
+	if occ < 0 || occ >= len(q) {
+		return -1, false
+	}
+	st := p.State.Peek()
+	if st.Shuffle && listening.ValidOrder(p.slots, len(q)) {
+		idx := slices.Index(p.slots, occ)
+		if idx < 0 || idx >= len(p.Order.Peek()) {
+			return -1, false
+		}
+		return idx, true
+	}
+	if occ >= len(p.Order.Peek()) {
+		return -1, false
+	}
+	return occ, true
+}
+
 // DormantStart builds the queue and Start parameters needed to materialize a
 // live playback session from a restored dormant or failed queue at displayIndex
 // and pos.
@@ -1182,7 +1221,12 @@ func (a View) PlayerSearch(h client.SearchHit, sleeve func() s.Transform) {
 		return
 	}
 	ui.Show(func() bool { return a.CanPlaySong(h) }, func() {
-		a.playerEntry(h.ID, "", sleeve, func() { a.playSong(h, "") })
+		a.playerEntry(h.ID, "", sleeve, func() {
+			if st := a.Store(); st != nil && st.Search.Artist.ID == "" && (st.Search.Stale || st.Search.Status == store.SearchLoading) {
+				return
+			}
+			a.playSong(h, "")
+		})
 	})
 }
 

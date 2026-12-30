@@ -89,6 +89,26 @@ func (s *Store) ThemesConfirmed() bool {
 	return s.themesConfirmed || s.Themes.Loaded
 }
 
+// ReconcileShellDomains issues targeted reads ONLY for hydrated Wrapper /
+// System projections that have not yet been confirmed on the current
+// connection, keeping Home region/alert state authoritative without triggering
+// a full Settings 8-domain fan-out.
+func (s *Store) ReconcileShellDomains() {
+	if s.client == nil || s.Config.Restarting {
+		return
+	}
+	var domains ServerDomain
+	if s.shellHydrated.HasWrapper && !s.WrapperConfirmed() {
+		domains |= DomainWrapper
+	}
+	if s.shellHydrated.HasSystem && !s.SystemConfirmed() {
+		domains |= DomainSystem
+	}
+	if domains != 0 {
+		s.fetchServerDomains(domains, false)
+	}
+}
+
 // AccountsRetryIn returns how long the UI should wait before retrying a failed
 // sidebar accounts fetch while SSE is live. Returns (0, false) when no retry
 // is pending, preserving zero idle polling when accounts have loaded.
@@ -281,6 +301,8 @@ func (s *Store) confirmWrapper(w *client.WrapperStatus) {
 	snap.AccountHealth = deriveAccountHealth(accts, w, snap.AccountHealth, true)
 	s.shellHydrated = snap
 	s.emitShellSnapshot()
+	s.markDirty(DirtySearch)
+	s.followSearchOwner()
 }
 
 func (s *Store) confirmSystem(sys *client.SystemInfo) {
@@ -296,6 +318,8 @@ func (s *Store) confirmSystem(sys *client.SystemInfo) {
 	}
 	s.shellHydrated = snap
 	s.emitShellSnapshot()
+	s.markDirty(DirtySearch)
+	s.followSearchOwner()
 }
 
 func (s *Store) confirmThemes(active themes.Selection, custom []themes.Theme) {

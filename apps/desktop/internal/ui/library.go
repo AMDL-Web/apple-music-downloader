@@ -209,7 +209,7 @@ func (a *App) libraryScreen(_ bool) {
 			target = sidebarWidth
 		}
 		limit := float32(compactContent)
-		if a.canOpenCloud() {
+		if a.cloudAvailable() {
 			limit = 920
 		}
 		return w-target < limit

@@ -38,10 +38,11 @@ type AlbumPage struct {
 	Run    PageRun
 	runGen uint64
 
-	gen    int
-	cancel context.CancelFunc
-	key    string
-	cache  *lru[albumEntry]
+	gen            int
+	pendingConnect bool
+	cancel         context.CancelFunc
+	key            string
+	cache          *lru[albumEntry]
 	// items are the tracks of jobs the feed does not hold, read once.
 	items map[string][]domain.JobItem
 	read  map[string]bool
@@ -321,10 +322,12 @@ func (s *Store) readAlbum(background bool) {
 	}
 	if s.client == nil {
 		if !background {
+			p.pendingConnect = true
 			p.Status, p.Err = SearchFailed, locales.StoreNotConnected()
 		}
 		return
 	}
+	p.pendingConnect = false
 	ctx, cancel := context.WithCancel(s.ctx)
 	p.cancel = cancel
 	read, epoch, gen, id, storefront := s.pageRead(p), s.dbEpoch, p.gen, p.ID, p.Storefront

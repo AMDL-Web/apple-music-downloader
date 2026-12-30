@@ -167,7 +167,6 @@ func (s *Store) SetSearchRegion(region string) {
 	q.stopReads()
 	s.OpenArtist("")
 	if q.want != "" && !s.showCachedSearch(q.want) {
-		q.Result = nil
 		s.startSearch(q.want)
 	}
 }

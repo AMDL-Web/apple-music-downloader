@@ -107,19 +107,21 @@ type Options struct {
 
 // App is the running desktop app. Its fields belong to the UI thread.
 type App struct {
-	opts       Options
-	shotW      int
-	shotH      int
-	shotScale  float32
-	shotOnly   shotFilter
-	headless   *headlessLoop
-	preview    *previewQueue
-	clientLogs *logging.System
-	log        *slog.Logger
-	dirs       mode.Dirs
-	settings   mode.Settings
-	shellCache shellcache.State
-	shellScope string
+	opts                 Options
+	shotW                int
+	shotH                int
+	shotScale            float32
+	shotOnly             shotFilter
+	headless             *headlessLoop
+	preview              *previewQueue
+	clientLogs           *logging.System
+	log                  *slog.Logger
+	dirs                 mode.Dirs
+	settings             mode.Settings
+	shellCache           shellcache.State
+	shellCacheSaved      string
+	shellScope           string
+	pendingInitialAttach bool
 
 	win *mygo.Window
 	// panel is the tray icon's open panel, or nil.
@@ -421,7 +423,7 @@ func (a *App) initView() error {
 	if !a.opts.BrowserConsole && a.demo == nil && runtime.GOOS != "js" {
 		a.cliStatus = cliinstall.Check()
 	}
-	if runtime.GOOS != "js" && a.demo == nil && dirs.Cache != "" {
+	if runtime.GOOS != "js" && a.canPersistShell() && dirs.Cache != "" {
 		a.view.InitWallpaperCache(wallpaperui.NewCache().WithDisk(filepath.Join(dirs.Cache, "wallpaper")), a.shellScope)
 	} else {
 		a.view.InitWallpaperCache(wallpaperui.NewCache(), a.shellScope)
@@ -1158,21 +1160,27 @@ func (a *App) connect() {
 	nextScope := a.currentShellScope()
 	scopeChanged := !initial && nextScope != a.shellScope
 	a.shellScope = nextScope
+	a.pendingInitialAttach = initial || scopeChanged
+	var nextSnap *shellcache.ScopeSnapshot
+	if scopeChanged {
+		if snap, ok := a.shellCache.GetScope(nextScope); ok {
+			nextSnap = &snap
+		}
+	}
 	if !initial {
 		if scopeChanged {
 			a.disconnectPlayer()
 			a.switchPlayerScope(nextScope)
+			a.restorePlayerIfReady()
 			if a.view != nil {
 				a.view.SetWallpaperScope(nextScope)
 			}
-			var nextSnap *shellcache.ScopeSnapshot
-			if snap, ok := a.shellCache.GetScope(nextScope); ok {
-				nextSnap = &snap
+			if a.settings.Mode != mode.Remote {
+				a.store.ConnectWithShell(nil, nextSnap)
 			}
-			a.store.ConnectWithShell(nil, nextSnap)
 		} else {
 			a.rebindDisconnectPlayer()
-			a.store.Connect(nil)
+			a.store.DetachForRebind()
 		}
 	}
 	a.store.AutoRestart = false
@@ -1186,19 +1194,21 @@ func (a *App) connect() {
 		}
 		c, err := a.newClient(a.settings.RemoteURL)
 		if err != nil {
+			if scopeChanged {
+				a.store.ConnectWithShell(nil, nextSnap)
+			}
 			a.startErr = err.Error()
+			a.clearPendingDormant()
 			return
 		}
-		if initial {
+		a.pendingInitialAttach = false
+		switch {
+		case initial:
 			a.store.AttachInitial(c)
-		} else if scopeChanged {
-			var nextSnap *shellcache.ScopeSnapshot
-			if snap, ok := a.shellCache.GetScope(nextScope); ok {
-				nextSnap = &snap
-			}
+		case scopeChanged:
 			a.store.ConnectWithShell(c, nextSnap)
-		} else {
-			a.store.Connect(c)
+		default:
+			a.store.Rebind(c)
 		}
 		a.attachRemotePlayer(c, true)
 		a.onFontPackConnected()

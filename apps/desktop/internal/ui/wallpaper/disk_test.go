@@ -117,4 +117,20 @@ func TestDiskCachePrewarmFrame0AndNoNegativeCacheBeforeConnect(t *testing.T) {
 	if _, statErr := os.Stat(filepath.Join(dir, assetID)); !os.IsNotExist(statErr) {
 		t.Fatalf("corrupted disk asset was not evicted: err=%v", statErr)
 	}
+
+	// 5. Mutable external HTTP(S) URLs are never persisted to disk.
+	extDir := t.TempDir()
+	extCache := NewCache().WithDisk(extDir)
+	extURL := "https://cdn.example.com/mutable-wallpaper.png"
+	extCache.PutDisk(extURL, raw)
+	entries, err := os.ReadDir(extDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("mutable external URL was written to disk cache: %d files", len(entries))
+	}
+	if extCache.PrewarmDisk(StableImageKey("standalone", extURL), extURL, 0) {
+		t.Fatal("PrewarmDisk unexpectedly succeeded for uncached external URL")
+	}
 }
