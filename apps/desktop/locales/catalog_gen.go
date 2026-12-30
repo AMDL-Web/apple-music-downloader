@@ -24721,13 +24721,13 @@ func (msgs Messages) ReplayReelCoverHint() string {
 	return Catalog.Format(msgs.locale, "replayReelCoverHint", nil)
 }
 
-// ReplayReelArtistLead says "You listened to {artist} for {minutes} less."
+// ReplayReelArtistLead says "{minutes} more than {artist}"
 // in the language the app shows.
 func ReplayReelArtistLead(artist string, minutes string) string {
 	return Catalog.Say("replayReelArtistLead", map[string]any{"artist": artist, "minutes": minutes})
 }
 
-// ReplayReelArtistLead says "You listened to {artist} for {minutes} less."
+// ReplayReelArtistLead says "{minutes} more than {artist}"
 // in the language of msgs.
 func (msgs Messages) ReplayReelArtistLead(artist string, minutes string) string {
 	return Catalog.Format(msgs.locale, "replayReelArtistLead", map[string]any{"artist": artist, "minutes": minutes})

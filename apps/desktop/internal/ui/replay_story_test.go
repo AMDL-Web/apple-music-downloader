@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
@@ -55,7 +56,11 @@ func replayStoryFixture(t *testing.T) (*App, *ui.Tester) {
 	a.replay.highlightsMuted = true
 	a.replay.periodID = p.ID
 	a.replay.section = "highlights"
-	tt := ui.NewTester(func() { a.attachCtx(ui.Current()); a.replayHighlightsOverlay() }, 1280, 800)
+	tt := ui.NewTester(func() {
+		a.attachCtx(ui.Current())
+		ui.Box().Style(style.Width(style.Fill), style.Height(style.Fill), style.Background(style.RGB(20, 22, 26)))
+		a.replayHighlightsOverlay()
+	}, 1280, 800)
 	t.Cleanup(tt.Close)
 	tt.Advance(time.Second)
 	return a, tt

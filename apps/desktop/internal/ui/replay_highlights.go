@@ -3,7 +3,7 @@ package ui
 import (
 	"cmp"
 	"context"
-	"strconv"
+	"slices"
 	"strings"
 	"time"
 
@@ -127,24 +127,21 @@ func (a *App) openReplayHighlights(periodID string, viaClick bool) {
 
 	_, slides := a.replayDeck(pid)
 
-	// Restore saved resume index unless the period was already watched to the end.
+	// Resume the same chapter, even if a monthly report has since arrived.
+	saved := a.replayBookmarkFor(pid)
+	if saved.chapter == slideOutro {
+		saved = replayBookmark{}
+	}
 	startIdx := 0
-	if !a.replay.highlightsWatched[pid] {
-		if saved, ok := a.replay.highlightsResume[pid]; ok && saved > 0 {
-			startIdx = saved
-		}
-	}
+	a.replay.chapter = saved.chapter
 	if len(slides) > 0 {
-		if startIdx >= len(slides)-1 {
-			startIdx = 0
-		}
-		startIdx = max(0, min(startIdx, len(slides)-1))
-	} else if startIdx < 0 {
-		startIdx = 0
-	}
-	a.replay.chapter = ""
-	if len(slides) > 0 {
+		startIdx = max(0, slices.IndexFunc(slides, func(sl replayHighlightSlide) bool { return sl.Kind == saved.chapter }))
 		a.replay.chapter = slides[startIdx].Kind
+	}
+	// Reopening during the exit reuses the existing overlay.
+	if a.replay.monthFocus != nil {
+		a.replay.monthFocus.Set(saved.month)
+		a.replay.monthMix.Jump(1)
 	}
 	a.replay.highlightsSlide = startIdx
 	a.replay.slideFrom = startIdx
@@ -182,7 +179,7 @@ func (a *App) openReplayHighlights(periodID string, viaClick bool) {
 }
 
 // closeReplayHighlights dismisses the Highlight Reel overlay, persists the
-// resume index (or marks the period watched on the final slide), closes the
+// current chapter (or marks a finished period watched), closes the
 // preview deck, and optionally resumes the previously paused main player.
 func (a *App) closeReplayHighlights(resumeMain bool) {
 	pid := strings.TrimSpace(a.replay.periodID)
@@ -190,20 +187,20 @@ func (a *App) closeReplayHighlights(resumeMain bool) {
 
 	if wasOpen && pid != "" {
 		_, slides := a.replayDeck(pid)
-		if a.replay.highlightsResume == nil {
-			a.replay.highlightsResume = map[string]int{}
-		}
-		if a.replay.highlightsWatched == nil {
-			a.replay.highlightsWatched = map[string]bool{}
-		}
-		if len(slides) > 0 && a.replay.highlightsSlide >= len(slides)-1 {
-			delete(a.replay.highlightsResume, pid)
-			a.replay.highlightsWatched[pid] = true
-		} else if a.replay.highlightsSlide > 0 {
-			a.replay.highlightsResume[pid] = a.replay.highlightsSlide
-			a.replay.highlightsWatched[pid] = false
-		} else {
-			delete(a.replay.highlightsResume, pid)
+		if i := a.replay.highlightsSlide; i >= 0 && i < len(slides) {
+			if a.replay.bookmarks == nil {
+				a.replay.bookmarks = make(map[replayStoryKey]replayBookmark)
+			}
+			key := replayStoryKey{a.activeReplayAccount(), pid}
+			pos := replayBookmark{chapter: slides[i].Kind}
+			if pos.chapter == slideMonthlyArtists && a.replay.monthFocus != nil {
+				pos.month = a.replay.monthFocus.Peek()
+			}
+			if pos.chapter != slideCover {
+				a.replay.bookmarks[key] = pos
+			} else if a.replay.bookmarks[key].chapter != slideOutro {
+				delete(a.replay.bookmarks, key)
+			}
 		}
 	}
 
@@ -436,37 +433,7 @@ func (a *App) requestReplayHighlightShare(period *client.ReplayPeriod, slide rep
 	if kind == "" {
 		kind = "yearly-summary"
 	}
-	colorTheme := "dark"
-	if c := a.sig.ctx; c != nil && !a.isDark(c) {
-		colorTheme = "light"
-	}
-	scheme := strconv.Itoa(replayPaletteScheme(period.ID, period.Year))
-
-	a.replay.shareOpen = true
-	a.replay.shareAssetKind = kind
-	a.replay.shareLoading = true
-	a.replay.shareURL = ""
-	a.replay.shareErr = ""
-	a.bumpReplayUI()
-
-	a.Store.FetchReplayShareAsset(a.activeReplayAccount(), period.ID, client.ReplayShareAssetQuery{
-		AssetKind:  kind,
-		ColorTheme: colorTheme,
-		Scheme:     scheme,
-	}, func(asset client.ReplayShareAsset, err error) {
-		if !a.replay.shareOpen || a.replay.shareAssetKind != kind {
-			return
-		}
-		a.replay.shareLoading = false
-		if err != nil {
-			a.replay.shareErr = store.Reason(err)
-			a.replay.shareURL = ""
-		} else {
-			a.replay.shareErr = ""
-			a.replay.shareURL = strings.TrimSpace(asset.URL)
-		}
-		a.bumpReplayUI()
-	})
+	a.requestReplayShare(period.ID, kind)
 }
 
 func (a *App) watchReplayRevs() {

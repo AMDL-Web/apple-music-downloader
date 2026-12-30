@@ -65,7 +65,7 @@ func newReplayLayout(sz ui.Size) replayLayout {
 
 func replayChapterArt(sl *replayHighlightSlide, focus int) []string {
 	if sl.Kind == slideMonthlyArtists && len(sl.MonthlyArtists) > 0 {
-		return []string{sl.MonthlyArtists[min(focus, len(sl.MonthlyArtists)-1)].ArtworkURL}
+		return []string{sl.MonthlyArtists[sl.monthIndex(focus)].ArtworkURL}
 	}
 	switch sl.Kind {
 	case slideCover:
@@ -150,15 +150,7 @@ func (l replayLayout) position(sl *replayHighlightSlide, url string, focus int) 
 			p.angle = -7
 		}
 	case slideMonthlyArtists:
-		p.x = w * .286
-		p.y = h * .391
-		p.size = 268 * u
-		if !l.wide {
-			p.x = w * .47
-			p.y = h * .23
-			p.size = min(w*.29, h*.25)
-		}
-		p.radius = p.size * .5
+		p = l.monthPortrait()
 	case slideOutro:
 		side := min(w*.20, h*.31)
 		if !l.wide {
@@ -175,6 +167,17 @@ func (l replayLayout) position(sl *replayHighlightSlide, url string, focus int) 
 		p.radius = p.size * .07
 	}
 	return p, true
+}
+
+func (l replayLayout) monthPortrait() replayArtPose {
+	p := replayArtPose{x: l.w * .286, y: l.h * .391, size: 268 * l.unit}
+	if !l.wide {
+		p.x = l.w * .47
+		p.y = l.h * .23
+		p.size = min(l.w*.29, l.h*.25)
+	}
+	p.radius = p.size / 2
+	return p
 }
 
 type replayArtFrame struct {

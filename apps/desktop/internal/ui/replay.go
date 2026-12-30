@@ -138,22 +138,18 @@ func (a *App) selectReplayPeriodWithMotion(periodID string, resetSection, animat
 	prevID := a.activeReplayPeriodID()
 	wasOnDashboard := replayContentSection(a.replay.section) == ""
 	changed := prevID != "" && prevID != periodID
+	if resetSection && a.replay.highlightsOpen {
+		a.closeReplayHighlights(false)
+	}
 	a.replay.periodID = periodID
 	if resetSection {
-		if a.replay.highlightsOpen {
-			a.closeReplayHighlights(false)
-		}
 		a.replay.section = ""
 	}
 	if changed {
 		a.clearSavedReplayScroll()
 		a.resetReplayScroll()
 		if animate && wasOnDashboard {
-			if dir := a.replayPeriodDirection(prevID, periodID); dir != 0 {
-				a.startSwitchSlide(&a.replay.dashSlide, dir, "Replay period")
-			} else {
-				a.replay.dashSlide.Reset()
-			}
+			a.startReplayPeriodTurn(prevID, periodID)
 		} else {
 			a.replay.dashSlide.Reset()
 		}
@@ -326,7 +322,12 @@ func (a *App) openReplayShare(periodID, periodKind string) {
 	if periodID == "" || a.Store == nil {
 		return
 	}
-	kind := replayShareAssetKindForPeriod(periodID, periodKind)
+	a.requestReplayShare(periodID, replayShareAssetKindForPeriod(periodID, periodKind))
+}
+
+func (a *App) requestReplayShare(periodID, kind string) {
+	a.replay.shareRequest++
+	request := a.replay.shareRequest
 	colorTheme := "dark"
 	if !a.isDark(a.uiCtx()) {
 		colorTheme = "light"
@@ -348,7 +349,7 @@ func (a *App) openReplayShare(periodID, periodKind string) {
 		ColorTheme: colorTheme,
 		Scheme:     scheme,
 	}, func(asset client.ReplayShareAsset, err error) {
-		if !a.replay.shareOpen || a.replay.shareAssetKind != kind {
+		if !a.replay.shareOpen || a.replay.shareRequest != request {
 			return
 		}
 		a.replay.shareLoading = false
@@ -498,90 +499,62 @@ func (a *App) replayEmptyState(message string, showSettings bool) {
 }
 
 func (a *App) replayDashboard() {
-	a.replay.dashSlide.Bind(ui.Current())
 	a.replayHeaderBar()
 	a.replayPeriodStrip()
+	// A new account never shares layers with the previous account.
+	ui.DynamicOn(func() string { a.watchReplayRevs(); return a.activeReplayAccount() }, func(string) {
+		a.replayPeriodStage()
+	})
+}
 
-	type dashStateKey struct {
-		account      string
-		phase        replayDashboardPhase
-		periodID     string
-		skeletonKind string
-		errMsg       string
-		periodData   *domain.ReplayPeriod
-		monthsData   *domain.ReplayMonthIndex
+// A request finishing under the selected period changes its content in
+// place. The entrance belongs to the period change, never the network.
+func (a *App) replayDashboardPeriod(id string) {
+	type state struct {
+		phase   replayDashboardPhase
+		message string
+		period  *domain.ReplayPeriod
+		months  *domain.ReplayMonthIndex
 	}
-	ui.Column().Key("replay-dashboard-body").Style(
-		style.Width(style.Fill),
-		ui.LiveOpacity(func() float32 {
-			sliding, alpha, _ := a.replay.dashSlide.Eval(a.PageMotion)
-			if sliding {
-				return alpha
+	ui.DynamicOn(func() state {
+		_ = a.sig.revReplay.Get()
+		if a.Store == nil {
+			return state{}
+		}
+		st := &a.Store.Replay
+		if st.Index.Err != "" && st.Index.Data == nil {
+			return state{phase: replayDashError, message: st.Index.Err}
+		}
+		p := st.Periods[id]
+		if p.Data == nil {
+			if p.Loading || st.Index.Loading && st.Index.Data == nil || id == "" && !st.Index.Loaded {
+				return state{phase: replayDashLoading}
 			}
-			return 1
-		}),
-		ui.LivePose(func() style.Transform {
-			sliding, _, offsetX := a.replay.dashSlide.Eval(a.PageMotion)
-			if sliding {
-				return style.Transform{X: offsetX}
+			if p.Err != "" {
+				return state{phase: replayDashError, message: p.Err}
 			}
-			return style.Transform{}
-		}),
-	).Children(func() {
-		ui.DynamicOn(func() dashStateKey {
-			_ = a.sig.revReplay.Get()
-			_ = a.sig.revReplayUI.Get()
-			acct := a.activeReplayAccount()
-			periodID := a.activeReplayPeriodID()
-			if a.Store == nil {
-				return dashStateKey{account: acct, periodID: periodID}
+			return state{}
+		}
+		data := state{phase: replayDashReady, period: p.Data}
+		if strings.HasPrefix(id, "year-") {
+			if m := st.Months[parseReplayPeriodYear(id)].Data; replayMonthsHasRhythm(m) {
+				data.months = m
 			}
-			st := a.Store.Replay
-			if st.Index.Err != "" && st.Index.Data == nil {
-				return dashStateKey{account: acct, phase: replayDashError, errMsg: st.Index.Err}
-			}
-			pSt := st.Periods[periodID]
-			if (st.Index.Loading && st.Index.Data == nil) || (pSt.Loading && pSt.Data == nil) || (periodID == "" && !st.Index.Loaded) {
-				return dashStateKey{account: acct, phase: replayDashLoading, skeletonKind: replaySkeletonKind(periodID)}
-			}
-			if pSt.Err != "" && pSt.Data == nil {
-				return dashStateKey{account: acct, phase: replayDashError, periodID: periodID, errMsg: pSt.Err}
-			}
-			if pSt.Data == nil {
-				return dashStateKey{account: acct, phase: replayDashEmpty, periodID: periodID}
-			}
-			var months *domain.ReplayMonthIndex
-			if strings.HasPrefix(periodID, "year-") {
-				if year := parseReplayPeriodYear(periodID); year > 0 {
-					if mData := st.Months[year].Data; replayMonthsHasRhythm(mData) {
-						months = mData
-					}
-				}
-			}
-			return dashStateKey{
-				account:    acct,
-				phase:      replayDashReady,
-				periodID:   periodID,
-				periodData: pSt.Data,
-				monthsData: months,
-			}
-		}, func(dk dashStateKey) {
-			if a.Store == nil {
-				return
-			}
-			switch dk.phase {
-			case replayDashError:
-				a.replayErrorState(dk.errMsg)
-			case replayDashLoading:
-				a.replayLoadingSkeleton(replaySkeletonPeriodForKind(dk.skeletonKind))
-			case replayDashReady:
-				a.applyReplayScrollRestoreNow()
-				a.replayHeroBand(dk.periodData, a.Store.Replay.Index.Data)
-				a.replayShelves(dk.periodData, dk.monthsData)
-			default:
-				a.replayEmptyState(locales.ReplayEmptyNoSummary(), false)
-			}
-		})
+		}
+		return data
+	}, func(view state) {
+		switch view.phase {
+		case replayDashError:
+			a.replayPeriodBand(id, func() { a.replayErrorState(view.message) })
+		case replayDashLoading:
+			a.replayLoadingSkeleton(id)
+		case replayDashReady:
+			a.applyReplayScrollRestoreNow()
+			a.replayHeroBand(view.period, a.Store.Replay.Index.Data)
+			a.replayShelves(view.period, view.months)
+		default:
+			a.replayPeriodBand(id, func() { a.replayEmptyState(locales.ReplayEmptyNoSummary(), false) })
+		}
 	})
 }
 
@@ -1367,89 +1340,93 @@ func (a *App) replayLoadingSkeleton(periodID string) {
 	root.Children(func() {
 		a.replaySummary(nil, nil, periodID)
 
-		// Top Artists shelf skeleton mirroring replaySectionHeader + replayTopArtistsShelf.
-		ui.Row().Style(
-			style.Width(style.Fill),
-			style.Padding(26, 0, 12, 0),
-			style.Gap(12),
-			style.Align(style.Center),
-			style.Justify(style.SpaceBetween),
-		).Children(func() {
-			ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
-				uikit.Skeleton(124, 22)
-				if isYear {
-					uikit.Skeleton(48, 20).Style(style.Radius(radiusFull))
+		a.replayPeriodBand(periodID, func() {
+			// Top Artists shelf skeleton mirroring replaySectionHeader + replayTopArtistsShelf.
+			ui.Row().Style(
+				style.Width(style.Fill),
+				style.Padding(26, 0, 12, 0),
+				style.Gap(12),
+				style.Align(style.Center),
+				style.Justify(style.SpaceBetween),
+			).Children(func() {
+				ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
+					uikit.Skeleton(124, 22)
+					if isYear {
+						uikit.Skeleton(48, 20).Style(style.Radius(radiusFull))
+					}
+				})
+				ui.Row().Style(style.Height(28), style.Align(style.Center)).Children(func() {
+					uikit.Skeleton(64, 14)
+				})
+			})
+			ui.Row().Style(
+				style.Width(style.Fill),
+				style.Gap(18),
+				style.Padding(4, 2, 8, 2),
+				style.Align(style.Start),
+				style.Overflow(style.Clip),
+			).Children(func() {
+				for i := range 7 {
+					ui.Column().Key(i).Style(
+						style.Width(136),
+						style.Padding(6, 4),
+						style.Gap(8),
+						style.Align(style.Center),
+						style.NoShrink(true),
+					).Children(func() {
+						uikit.Skeleton(128, 128).Style(style.Radius(radiusFull))
+						ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(4)).Children(func() {
+							uikit.Skeleton(86, 15)
+							uikit.Skeleton(62, 13)
+							if isYear {
+								uikit.Skeleton(78, 12)
+							}
+						})
+					})
 				}
 			})
-			ui.Row().Style(style.Height(28), style.Align(style.Center)).Children(func() {
-				uikit.Skeleton(64, 14)
-			})
+
 		})
-		ui.Row().Style(
-			style.Width(style.Fill),
-			style.Gap(18),
-			style.Padding(4, 2, 8, 2),
-			style.Align(style.Start),
-			style.Overflow(style.Clip),
-		).Children(func() {
-			for i := range 7 {
+		a.replayPeriodBand(periodID, func() {
+			// Top Songs section skeleton mirroring replaySectionHeader + replayTopSongsSection.
+			ui.Row().Style(
+				style.Width(style.Fill),
+				style.Padding(26, 0, 12, 0),
+				style.Gap(12),
+				style.Align(style.Center),
+				style.Justify(style.SpaceBetween),
+			).Children(func() {
+				uikit.Skeleton(124, 22)
+				ui.Row().Style(style.Height(28), style.Align(style.Center)).Children(func() {
+					uikit.Skeleton(64, 14)
+				})
+			})
+			for i := range 5 {
 				ui.Column().Key(i).Style(
-					style.Width(136),
-					style.Padding(6, 4),
-					style.Gap(8),
-					style.Align(style.Center),
-					style.NoShrink(true),
+					style.Width(style.Fill),
+					style.Padding(trackInset, 0, trackInset, 0),
+					style.BorderColor(adaptiveInk.Line),
+					style.BorderWidth(0, 0, 1, 0),
 				).Children(func() {
-					uikit.Skeleton(128, 128).Style(style.Radius(radiusFull))
-					ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(4)).Children(func() {
-						uikit.Skeleton(86, 15)
-						uikit.Skeleton(62, 13)
-						if isYear {
-							uikit.Skeleton(78, 12)
-						}
+					ui.Row().Style(
+						uikit.StTrackRow,
+						style.Width(style.Fill),
+						style.MinHeight(trackRowHeight-2*trackInset),
+						style.Gap(12),
+					).Children(func() {
+						ui.Row().Style(style.Width(28), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+							uikit.Skeleton(14, 12)
+						})
+						uikit.Skeleton(40, 40).Style(style.Radius(radiusInner), style.NoShrink(true))
+						ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
+							uikit.Skeleton(float32(150+(i*47)%140), 15)
+							uikit.Skeleton(float32(90+(i*31)%80), 12)
+						})
+						uikit.Skeleton(64, 13).Style(style.NoShrink(true))
 					})
 				})
 			}
 		})
-
-		// Top Songs section skeleton mirroring replaySectionHeader + replayTopSongsSection.
-		ui.Row().Style(
-			style.Width(style.Fill),
-			style.Padding(26, 0, 12, 0),
-			style.Gap(12),
-			style.Align(style.Center),
-			style.Justify(style.SpaceBetween),
-		).Children(func() {
-			uikit.Skeleton(124, 22)
-			ui.Row().Style(style.Height(28), style.Align(style.Center)).Children(func() {
-				uikit.Skeleton(64, 14)
-			})
-		})
-		for i := range 5 {
-			ui.Column().Key(i).Style(
-				style.Width(style.Fill),
-				style.Padding(trackInset, 0, trackInset, 0),
-				style.BorderColor(adaptiveInk.Line),
-				style.BorderWidth(0, 0, 1, 0),
-			).Children(func() {
-				ui.Row().Style(
-					uikit.StTrackRow,
-					style.Width(style.Fill),
-					style.MinHeight(trackRowHeight-2*trackInset),
-					style.Gap(12),
-				).Children(func() {
-					ui.Row().Style(style.Width(28), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
-						uikit.Skeleton(14, 12)
-					})
-					uikit.Skeleton(40, 40).Style(style.Radius(radiusInner), style.NoShrink(true))
-					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
-						uikit.Skeleton(float32(150+(i*47)%140), 15)
-						uikit.Skeleton(float32(90+(i*31)%80), 12)
-					})
-					uikit.Skeleton(64, 13).Style(style.NoShrink(true))
-				})
-			})
-		}
 	})
 }
 

@@ -5055,7 +5055,7 @@
   },
   "replayReelCoverKicker": "Your Replay",
   "replayReelCoverHint": "Scroll or press Down to begin",
-  "replayReelArtistLead": "You listened to {artist} for {minutes} less.",
+  "replayReelArtistLead": "{minutes} more than {artist}",
   "@replayReelArtistLead": {
     "placeholders": {
       "artist": {

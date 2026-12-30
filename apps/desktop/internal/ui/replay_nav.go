@@ -2,11 +2,14 @@ package ui
 
 import (
 	"fmt"
+	"runtime"
 	"strconv"
 	"strings"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/ui/textmorph"
 	"amdl/apps/desktop/internal/ui/uikit"
 	"amdl/internal/domain"
 )
@@ -48,27 +51,6 @@ func parseReplayPeriodMonth(id string) int {
 		return 0
 	}
 	return m
-}
-
-func replaySkeletonKind(periodID string) string {
-	if periodID == "all-time" {
-		return "all-time"
-	}
-	if strings.HasPrefix(periodID, "month-") {
-		return "month"
-	}
-	return "year"
-}
-
-func replaySkeletonPeriodForKind(kind string) string {
-	switch kind {
-	case "all-time":
-		return "all-time"
-	case "month":
-		return "month-0-0"
-	default:
-		return ""
-	}
 }
 
 func replayMonthsHasRhythm(m *domain.ReplayMonthIndex) bool {
@@ -355,4 +337,124 @@ func (a *App) bindReplayMonthPillSelection(row ui.Element, selected *ui.Signal[i
 	})
 	still := ui.NewMemo(func() bool { return phase.Get() >= 1 })
 	return still.Get
+}
+
+// An incoming period can load its shelves while the old one is leaving.
+// Keep at most two layers; only the new layer participates in layout.
+type replayPeriodSlide struct {
+	progress *ui.Animated
+	from     string
+	dir      int
+}
+
+func (s *replayPeriodSlide) Reset() {
+	s.from = ""
+	s.dir = 0
+	if s.progress != nil {
+		s.progress.Jump(1)
+	}
+}
+
+func (a *App) startReplayPeriodTurn(prev, next string) {
+	slide := &a.replay.dashSlide
+	dir := a.replayPeriodDirection(prev, next)
+	if dir == 0 || slide.progress == nil || a.replayReduceMotion() {
+		slide.Reset()
+		return
+	}
+	start := float32(0)
+	if p := slide.progress.Peek(); p < 1 {
+		// Reverse on the same path, or carry on from the more visible layer
+		// when the pointer skips over several dates.
+		switch {
+		case next == slide.from:
+			start = 1 - p
+		case p < .5:
+			prev = slide.from
+			dir = a.replayPeriodDirection(prev, next)
+			start = p
+		default:
+			start = 1 - p
+		}
+	}
+	slide.dir = dir
+	slide.from = prev
+	a.beginMotionCapture("Replay period", uikit.StageSwitchCaptureWindow)
+	slide.progress.Jump(start)
+	a.replayAnimateDistance(slide.progress, 1, uikit.StageSwitchEnterTransition.Animation.Duration+uikit.StageSwitchEnterTransition.Animation.Delay)
+}
+
+// Eval returns the incoming pose. The outgoing layer uses the same track
+// backwards. A shorter overlap on WebAssembly compensates for omitted blur.
+func (s *replayPeriodSlide) Eval(motion bool) (bool, float32, float32) {
+	return s.pose(motion, false)
+}
+func (s *replayPeriodSlide) pose(motion, out bool) (bool, float32, float32) {
+	if !motion || s.progress == nil || s.progress.Get() >= 1 || s.dir == 0 {
+		return false, 1, 0
+	}
+	t, dir := s.progress.Get(), float32(s.dir)
+	if out {
+		t, dir = 1-t, -dir
+	}
+	start := float32(.305)
+	if uikit.SearchSwitchBlur == 0 {
+		start = .485
+	}
+	opacity := textmorph.Smoothstep(start, 1, t)
+	x := dir * switchSlideOffset * (1 - textmorph.Smoothstep(.02, .98, t))
+	return true, opacity, x
+}
+
+func (a *App) replayPeriodStage() {
+	slide := &a.replay.dashSlide
+	clock := ui.NewAnimated(1, ui.Animation{Ease: ui.Linear})
+	slide.progress = clock
+	ui.OnCleanup(func() {
+		if slide.progress == clock {
+			*slide = replayPeriodSlide{}
+		}
+	})
+	layers := func() []string {
+		a.watchReplayRevs()
+		id := a.activeReplayPeriodID()
+		if active, _, _ := slide.Eval(a.PageMotion); active && slide.from != "" && slide.from != id {
+			return []string{slide.from, id}
+		}
+		return []string{id}
+	}
+	ui.Box().Key("replay-dashboard-body").Style(style.Width(style.Fill), style.When(func() bool { active, _, _ := slide.Eval(a.PageMotion); return active }, style.Overflow(style.Clip))).Children(func() {
+		ui.For(layers, func(id string) string { return id }, func(id string) {
+			outgoing := func() bool { a.watchReplayRevs(); return id != a.activeReplayPeriodID() }
+			ui.Column().Key(id).IgnoreInput(outgoing).AccessHidden(outgoing).Style(style.Width(style.Fill),
+				style.When(outgoing, style.Position(style.Absolute), style.Top(0), style.Left(0)),
+				ui.LiveOpacity(func() float32 { _, alpha, _ := slide.pose(a.PageMotion, outgoing()); return alpha }),
+				ui.LivePose(func() style.Transform {
+					_, _, dx := slide.pose(a.PageMotion, outgoing())
+					return style.Transform{X: dx}
+				}),
+			).Children(func() { a.replayDashboardPeriod(id) })
+		})
+	})
+}
+
+// Transform each shelf as a unit, including its title and action. Blurring
+// the entire scrollable year would exceed the layer size at high DPI.
+func (a *App) replayPeriodBand(id string, content func()) {
+	band := ui.Column().Style(style.Width(style.Fill))
+	a.replayPeriodBlur(band, id)
+	band.Children(content)
+}
+
+func (a *App) replayPeriodBlur(group ui.Element, id string) {
+	if runtime.GOOS != "js" && a.PageMotion {
+		group.Blur(func() float64 {
+			a.watchReplayRevs()
+			_, alpha, _ := a.replay.dashSlide.pose(a.PageMotion, id != a.activeReplayPeriodID())
+			if alpha <= 0 {
+				return 0
+			}
+			return float64(uikit.SearchSwitchBlur * (1 - alpha))
+		})
+	}
 }

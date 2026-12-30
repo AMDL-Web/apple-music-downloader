@@ -31,7 +31,7 @@ func replayFrostedCircle(key, label string, size float32, onClick func(), disabl
 	return b
 }
 
-func replayFrostedPill(key, label string, ic *ui.SVG, onClick func()) ui.Element {
+func replayFrostedPill(key, label string, ic *ui.SVG, onClick func(), rooms ...string) ui.Element {
 	b := ui.ButtonBase().Key(key).Label(label).Style(
 		s.Height(replayBottomBarHeight), s.Padding(0, 16), s.Gap(7), s.Radius(radiusFull),
 		s.Align(s.Center), s.Justify(s.Center),
@@ -45,10 +45,19 @@ func replayFrostedPill(key, label string, ic *ui.SVG, onClick func()) ui.Element
 		if ic != nil {
 			ui.Icon(ic).Style(s.FontSize(14), s.TextColor(replayWhite), s.NoShrink(true))
 		}
-		ui.Text(label).Style(
-			s.FontSize(13), s.FontWeight(600), s.TextColor(replayWhite),
-			s.SingleLine(true),
-		)
+		font := s.Of(s.FontSize(13), s.FontWeight(600), s.SingleLine(true))
+		text := ui.Text(label).Style(font, s.TextColor(replayWhite))
+		if len(rooms) > 0 {
+			c := ui.Current()
+			text.Style(s.TextAlign(s.Center), s.MinWidth(func() float32 {
+				_ = c.Locale()
+				w := c.ShapeText(label, font, 0).Width
+				for _, room := range rooms {
+					w = max(w, c.ShapeText(room, font, 0).Width)
+				}
+				return w
+			}))
+		}
 	})
 	return b
 }
@@ -64,8 +73,8 @@ func (a *App) replayHighlightsBottomBar() {
 		s.Justify(s.SpaceBetween),
 		s.Gap(12),
 	).Children(func() {
-		// Left-aligned with card's left edge: Mute/Unmute (fades smoothly to 0 on Cover/Outro)
-		// + calm 1-line exclusive-audio pill ONLY when highlightsExcl is true.
+		// Keep the audio controls on the left, even if an exclusive
+		// playback notice is displayed next to them.
 		ui.Row().Style(s.Align(s.Center), s.Gap(10), s.Shrink(1), s.MinWidth(0)).Children(func() {
 			ui.Show(func() bool {
 				mounted, _ := a.replayControlPresence(isMusical)
@@ -138,38 +147,38 @@ func (a *App) replayHighlightsBottomBar() {
 			})
 		})
 
-		// Right-aligned with card's right edge: "Play Full Track" + "Share"
-		// (fades smoothly to 0 and unmounts on Cover & Outro so Outro never shows a duplicate Share button).
+		// Each control keeps its own lifetime. Share stays fixed at the
+		// trailing edge when full playback is unavailable on the next page.
 		ui.Row().Style(s.Align(s.Center), s.Gap(10), s.NoShrink(true)).Children(func() {
-			ui.Show(func() bool {
-				mounted, _ := a.replayControlPresence(isInner)
-				return mounted
-			}, func() {
-				ui.Row().Style(
-					s.Align(s.Center), s.Gap(10), s.NoShrink(true),
-					ui.LiveOpacity(func() float32 {
-						_, op := a.replayControlPresence(isInner)
-						return op
-					}),
-				).Children(func() {
-					ui.Show(func() bool {
-						_, sls, idx := a.activeHighlightSlide()
-						return len(sls) > 0 && !sls[idx].Silent && a.canPlayReplayTrack(sls[idx].Track)
-					}, func() {
-						replayFrostedPill("replay-highlights-play-full", locales.ReplayActionPlayFull(), icPlayerPlay, func() {
-							p, sls, idx := a.activeHighlightSlide()
-							if idx >= 0 && idx < len(sls) && !sls[idx].Silent {
-								a.playReplayFullTrack(p, sls[idx].Track)
-							}
-						})
-					})
-					replayFrostedPill("replay-highlights-share", locales.ReplayShare(), icUpload, func() {
-						p, sls, idx := a.activeHighlightSlide()
-						if idx >= 0 && idx < len(sls) && isInner(sls[idx]) {
-							a.requestReplayHighlightShare(p, sls[idx])
+			action := func(match func(replayHighlightSlide) bool, key, label string, icon *ui.SVG, run func(replayHighlightSlide)) {
+				ui.Show(func() bool {
+					mounted, _ := a.replayControlPresence(match)
+					return mounted
+				}, func() {
+					leaving := func() bool {
+						_, sls, i := a.activeHighlightSlide()
+						return !a.replay.highlightsOpen || len(sls) == 0 || !match(sls[i])
+					}
+					replayFrostedPill(key, label, icon, func() {
+						_, sls, i := a.activeHighlightSlide()
+						if len(sls) > 0 && match(sls[i]) {
+							run(sls[i])
 						}
-					})
+					}).IgnoreInput(leaving).AccessHidden(leaving).Style(ui.LiveOpacity(func() float32 {
+						_, opacity := a.replayControlPresence(match)
+						return opacity
+					}))
 				})
+			}
+			action(func(sl replayHighlightSlide) bool {
+				return isInner(sl) && isMusical(sl) && a.canPlayReplayTrack(sl.Track)
+			}, "replay-highlights-play-full", locales.ReplayActionPlayFull(), icPlayerPlay, func(sl replayHighlightSlide) {
+				p, _, _ := a.activeHighlightSlide()
+				a.playReplayFullTrack(p, sl.Track)
+			})
+			action(isInner, "replay-highlights-share", locales.ReplayShare(), icUpload, func(sl replayHighlightSlide) {
+				p, _, _ := a.activeHighlightSlide()
+				a.requestReplayHighlightShare(p, sl)
 			})
 		})
 	})
@@ -231,8 +240,7 @@ func (a *App) replayHighlightsFloatingChrome(winSize ui.Reader[ui.Size]) {
 						ui.Box().Style(s.Width(6), s.Height(6), s.Radius(radiusFull), s.Background(replayWhite.Alpha(.36)))
 					})
 				}
-				// Shrink at the current dot and grow at the destination for skipped
-				// chapters; a long indicator should not travel across unrelated stops.
+				// Keep a constant marker length, including for jumps to distant chapters.
 				ui.Box().PassThrough(true).Style(s.Position(s.Absolute), s.Top(0), s.Left(15), s.Width(6),
 					s.Height(func() s.Length { return s.Px(height() * .72) }), s.Radius(radiusFull), s.Background(replayWhite),
 					ui.LivePose(func() s.Transform {

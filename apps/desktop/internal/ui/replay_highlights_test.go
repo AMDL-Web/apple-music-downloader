@@ -656,8 +656,8 @@ func TestReplayHighlightAudioGestureAndMainPlayerHandoff(t *testing.T) {
 	if a.replay.preview != nil {
 		t.Fatal("expected preview deck to be closed and cleared on close")
 	}
-	if got := a.replay.highlightsResume["year-2026"]; got != 3 {
-		t.Fatalf("saved resume slide = %d, want 3", got)
+	if got := a.replayBookmarkFor("year-2026").chapter; got != slideMonthlyArtists {
+		t.Fatalf("saved resume chapter = %q, want monthly artists", got)
 	}
 
 	// --- Case 2: Direct click (viaClick=true) unlocks audio, pauses main player, restores slide 3 ---
@@ -702,11 +702,8 @@ func TestReplayHighlightAudioGestureAndMainPlayerHandoff(t *testing.T) {
 	if len(sent) != 0 {
 		t.Fatalf("closeReplayHighlights(false) must not resume main player, sent=%v", sent)
 	}
-	if !a.replay.highlightsWatched["year-2026"] {
-		t.Fatal("closing on final slide must mark highlightsWatched[periodID]=true")
-	}
-	if _, hasResume := a.replay.highlightsResume["year-2026"]; hasResume {
-		t.Fatal("closing on final slide must clear highlightsResume[periodID]")
+	if got := a.replayBookmarkFor("year-2026"); got.chapter != slideOutro || got.month != 0 {
+		t.Fatalf("closing on the final slide left an unfinished bookmark: %+v", got)
 	}
 
 	// Re-opening a completed period resets cleanly to slide 0.

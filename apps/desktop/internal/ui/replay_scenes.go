@@ -160,7 +160,7 @@ func (c replayScene) feature() {
 			stat = replayFormatPlays(sl.PlayCount)
 		}
 		context = sl.SecondaryName
-		if name := replayHighlightMonthName(sl.PeakMonth, false); name != "" {
+		if name := replayFullMonth(sl.PeakMonth); name != "" {
 			tail = locales.ReplayInsightPeakMonth(name)
 		}
 	case slideTopAlbum:
@@ -233,10 +233,10 @@ func (c replayScene) months() {
 		return
 	}
 	r := &c.app.replay
-	chosen := func() int { return min(r.monthFocus.Get(), len(items)-1) }
+	chosen := func() int { return sl.monthIndex(r.monthFocus.Get()) }
 	shown := func() int {
 		if r.monthMix.Get() < .42 {
-			return min(r.monthFrom, len(items)-1)
+			return sl.monthIndex(r.monthFrom)
 		}
 		return chosen()
 	}
@@ -245,8 +245,8 @@ func (c replayScene) months() {
 			return
 		}
 		from := shown()
-		r.monthFrom = from
-		r.monthFocus.Set(i)
+		r.monthFrom = items[from].Month
+		r.monthFocus.Set(items[i].Month)
 		if from == i || items[from].sameArtist(items[i]) || c.app.replayReduceMotion() {
 			r.monthMix.Jump(1)
 			return
@@ -258,9 +258,23 @@ func (c replayScene) months() {
 	if !l.wide {
 		x, y, w = l.w*.465, l.h*.454, l.w*.79
 	}
-	if sl.PrimaryArtwork == "" {
-		x, w = l.w*.47, l.w*.73
+	// Keep the connector, empty slots and fallback portrait on the same
+	// clock as the real portraits, even when dismissing the whole reel.
+	reveal := func(delay float32) s.Attr {
+		return ui.LiveOpacity(func() float32 {
+			phase, _ := c.app.replayPhase(sl)
+			return textmorph.Smoothstep(.38+delay, .70+delay, phase) * textmorph.Smoothstep(.45, .9, r.stage.Get())
+		})
 	}
+	// Reserve the portrait column even for a result without an image;
+	// its monogram keeps the title from moving when the user switches.
+	ui.Show(func() bool { return items[shown()].ArtworkURL == "" }, func() {
+		avatar := l.monthPortrait()
+		ui.Box().Style(s.Position(s.Absolute), s.Left(avatar.x-avatar.size/2), s.Top(avatar.y-avatar.size/2), s.Width(avatar.size), s.Height(avatar.size), s.Radius(radiusFull), s.Align(s.Center), s.Justify(s.Center), s.Background(replayWhite.Alpha(.1)),
+			reveal(.09)).Children(func() {
+			ui.Text(func() string { return replayMonogram(items[shown()].ArtistName) }).Style(s.FontSize(avatar.size*.32), s.TextColor(replayWhite))
+		})
+	})
 	c.stack(x, y, w, 12, func() {
 		c.line(sl.YearLabel+"   ·   "+locales.ReplayReelMonthlyArtistsTitle(), 20, .8, 0, true)
 		ui.Column().Style(s.Width(s.Fill), s.Gap(12*l.unit), ui.LiveOpacity(func() float32 {
@@ -272,7 +286,7 @@ func (c replayScene) months() {
 				var months []string
 				for _, other := range items {
 					if item.sameArtist(other) {
-						months = append(months, replayHighlightMonthName(other.Month, true))
+						months = append(months, replayShortMonth(other.Month))
 					}
 				}
 				sep := ", "
@@ -303,7 +317,7 @@ func (c replayScene) months() {
 	c.stack(l.w*.48, cy, totalWidth, 5, func() {
 		for row := 0; row < nrows; row++ {
 			ui.Row().Key(row).Style(s.Width(s.Fill), s.Height(rowHeight), s.Align(s.Start)).Children(func() {
-				ui.Box().Style(s.Position(s.Absolute), s.Left(cell/2), s.Right(cell/2), s.Top(size/2+4), s.Height(1), s.Background(replayWhite.Alpha(.22)))
+				ui.Box().Style(s.Position(s.Absolute), s.Left(cell/2), s.Right(cell/2), s.Top(size/2+4), s.Height(1), s.Background(replayWhite.Alpha(.22)), reveal(.12))
 				for col := 0; col < cols; col++ {
 					month := row*cols + col + 1
 					i := -1
@@ -313,9 +327,10 @@ func (c replayScene) months() {
 							break
 						}
 					}
-					name := replayHighlightMonthName(month, true)
+					name := replayShortMonth(month)
+					enter := reveal(float32(month-1) * .025)
 					if i < 0 {
-						ui.Column().Key(month).Style(s.Width(cell), s.Align(s.Center), s.Gap(10*l.unit), s.Padding(4, 0)).Children(func() {
+						ui.Column().Key(month).Style(s.Width(cell), s.Align(s.Center), s.Gap(10*l.unit), s.Padding(4, 0), enter).Children(func() {
 							ui.Box().Style(s.Width(size), s.Height(size), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
 								ui.Box().Style(s.Width(7), s.Height(7), s.Radius(radiusFull), s.Background(replayWhite.Alpha(.28)))
 							})
@@ -331,11 +346,7 @@ func (c replayScene) months() {
 					}
 					ui.ButtonBase().Key(month).Label(label).Tooltip(label).Style(s.Width(cell), s.Direction(s.Vertical), s.Align(s.Center),
 						s.Gap(10*l.unit), s.Padding(4, 0), uikit.StPointerCursor, s.Hover(s.Opacity(.84)), s.Pressed(s.Opacity(.72)),
-						ui.LiveOpacity(func() float32 {
-							t, _ := c.app.replayPhase(sl)
-							delay := float32(month-1) * .025
-							return textmorph.Smoothstep(.38+delay, .70+delay, t) * textmorph.Smoothstep(.45, .9, c.app.replay.stage.Get())
-						})).OnClick(func() { selectMonth(i) }).Children(func() {
+						enter).OnClick(func() { selectMonth(i) }).Children(func() {
 						ui.Box().Style(s.Width(size), s.Height(size), s.Align(s.Center), s.Justify(s.Center),
 							s.Radius(radiusFull), s.Background(func() s.Color {
 								if chosen() == i {
@@ -509,7 +520,10 @@ func (c replayScene) finale() {
 					if wait {
 						label = locales.ReplayExporting()
 					}
-					replayFrostedPill("replay-outro-export", label, icUpload, func() { p, _, _ := a.activeHighlightSlide(); a.requestReplayHighlightShare(p, *sl) }).Disabled(wait)
+					replayFrostedPill("replay-outro-export", label, icUpload, func() {
+						p, _, _ := a.activeHighlightSlide()
+						a.requestReplayHighlightShare(p, *sl)
+					}, locales.ReplayExportCard(), locales.ReplayExporting()).Disabled(wait)
 				})
 			})
 		})

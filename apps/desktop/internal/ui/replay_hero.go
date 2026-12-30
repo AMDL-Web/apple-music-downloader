@@ -14,17 +14,19 @@ import (
 
 func (a *App) replayHeroBand(p *domain.ReplayPeriod, idx *domain.ReplayIndex) {
 	if p.ListenTimeInMinutes == 0 && !replayPeriodHasContent(p) {
-		ui.Column().Key("replay-hero-empty").Style(
+		empty := ui.Column().Key("replay-hero-empty").Style(
 			s.Width(s.Fill), s.Padding(24, 0), s.Gap(10),
 			s.BorderColor(adaptiveInk.Line), s.BorderWidth(0, 0, 1, 0),
-		).Children(func() {
+		)
+		a.replayPeriodBlur(empty, p.ID)
+		empty.Children(func() {
 			uikit.Label(replayPeriodEyebrow(p, idx))
 			uikit.Display(replayPeriodTitleText(p), 34)
 			msg := strings.TrimSpace(p.Description)
 			if msg == "" {
 				msg = locales.ReplayEmptyNoSummary()
 			}
-			ui.Text(msg).Style(s.FontSize(13.5), s.TextColor(adaptiveInk.Muted), s.LineHeight(1.45), s.MaxWidth(640))
+			ui.Text(msg).Style(s.FontSize(13.5), s.TextColor(adaptiveInk.Muted), s.SingleLine(true), s.Ellipsis("…"), s.MaxWidth(s.Fill))
 		})
 		return
 	}
@@ -40,6 +42,7 @@ func (a *App) replaySummary(p *domain.ReplayPeriod, idx *domain.ReplayIndex, id 
 	}
 	hero := ui.Row().Key(key).Style(s.Width(s.Fill), s.Align(s.Center),
 		s.BorderColor(adaptiveInk.Line), s.BorderWidth(0, 0, 1, 0))
+	a.replayPeriodBlur(hero, id)
 	a.noteReplayLayoutEl(key, hero)
 	hero.Children(func() {
 		ui.DynamicOn(func() int {
@@ -157,10 +160,11 @@ func (a *App) replaySummary(p *domain.ReplayPeriod, idx *domain.ReplayIndex, id 
 func (a *App) replayWatchButton(id string) {
 	ui.DynamicOn(func() string {
 		_ = a.sig.revReplayUI.Get()
-		if a.replay.highlightsWatched[id] {
+		saved := a.replayBookmarkFor(id)
+		if saved.chapter == slideOutro {
 			return locales.ReplayWatchAgain()
 		}
-		if a.replay.highlightsResume[id] > 0 {
+		if saved.chapter != "" {
 			return locales.ReplayResumeReel()
 		}
 		return locales.ReplayWatchReel()
@@ -186,7 +190,12 @@ func (a *App) replayFan(id string, art []string, side float32, loading, playable
 		}
 		source.Style(s.Width(2.3*side), s.Height(side+20), s.NoShrink(true))
 		if playable && !loading {
-			a.replay.fanSource = source
+			ui.Effect(func() {
+				a.watchReplayRevs()
+				if a.activeReplayPeriodID() == id {
+					a.replay.fanSource = source
+				}
+			})
 			ui.OnCleanup(func() {
 				if a.replay.fanSource == source {
 					a.replay.fanSource = ui.Element{}

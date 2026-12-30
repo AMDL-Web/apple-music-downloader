@@ -353,6 +353,7 @@ func (a *App) downloadReplayPlaylist(pl *domain.ReplayPlaylistRef, storefront st
 func (a *App) replayShelves(p *domain.ReplayPeriod, months *domain.ReplayMonthIndex) {
 	isYear := strings.HasPrefix(p.ID, "year-") || strings.EqualFold(p.Period, "year")
 	rendered := map[string]bool{}
+	band := func(body func()) { a.replayPeriodBand(p.ID, body) }
 	renderKey := func(raw string) {
 		key := canonicalReplaySectionKey(raw)
 		if key == "" || rendered[key] {
@@ -361,58 +362,69 @@ func (a *App) replayShelves(p *domain.ReplayPeriod, months *domain.ReplayMonthIn
 		rendered[key] = true
 		switch key {
 		case "top-artists":
-			if p.TopArtists != nil && len(p.TopArtists.Items) > 0 {
-				a.replayTopArtistsShelf(p, p.TopArtists)
-			} else if len(p.AllTimeTopArtists) > 0 {
-				v := &domain.ReplayView{Name: "all-time-top-artists", Title: locales.ReplaySectionTopArtists(), Items: p.AllTimeTopArtists, Count: len(p.AllTimeTopArtists)}
-				a.replayTopArtistsShelf(p, v)
+			artists := p.TopArtists
+			if (artists == nil || len(artists.Items) == 0) && len(p.AllTimeTopArtists) > 0 {
+				artists = &domain.ReplayView{Name: "all-time-top-artists", Title: locales.ReplaySectionTopArtists(), Items: p.AllTimeTopArtists, Count: len(p.AllTimeTopArtists)}
+			}
+			if artists != nil && len(artists.Items) > 0 {
+				band(func() { a.replayTopArtistsShelf(p, artists) })
 			}
 		case "top-songs":
 			if p.TopSongs != nil && len(p.TopSongs.Items) > 0 {
-				a.replayTopSongsSection(p, p.TopSongs)
+				band(func() { a.replayTopSongsSection(p, p.TopSongs) })
 			}
 		case "top-albums":
 			if p.TopAlbums != nil && len(p.TopAlbums.Items) > 0 {
-				a.replayTopAlbumsShelf(p, p.TopAlbums)
+				band(func() { a.replayTopAlbumsShelf(p, p.TopAlbums) })
 			}
 		case "monthly-rhythm":
 			if isYear && months != nil && len(months.Months) > 0 {
-				a.replayMonthlyRhythmSection(p, months)
+				band(func() { a.replayMonthlyRhythmSection(p, months) })
 			}
 		case "top-artist-by-month":
 			if p.TopArtistByMonth != nil && len(p.TopArtistByMonth.Items) > 0 {
-				a.replayMonthlyChampionsSection(p, replayShelfTitle(p.TopArtistByMonth, locales.ReplaySectionTopArtistByMonth()), p.TopArtistByMonth, "artist")
+				band(func() {
+					a.replayMonthlyChampionsSection(p, replayShelfTitle(p.TopArtistByMonth, locales.ReplaySectionTopArtistByMonth()), p.TopArtistByMonth, "artist")
+				})
 			}
 		case "top-song-by-month":
 			if p.TopSongByMonth != nil && len(p.TopSongByMonth.Items) > 0 {
-				a.replayMonthlyChampionsSection(p, replayShelfTitle(p.TopSongByMonth, locales.ReplaySectionTopSongByMonth()), p.TopSongByMonth, "song")
+				band(func() {
+					a.replayMonthlyChampionsSection(p, replayShelfTitle(p.TopSongByMonth, locales.ReplaySectionTopSongByMonth()), p.TopSongByMonth, "song")
+				})
 			}
 		case "top-album-by-month":
 			if p.TopAlbumByMonth != nil && len(p.TopAlbumByMonth.Items) > 0 {
-				a.replayMonthlyChampionsSection(p, replayShelfTitle(p.TopAlbumByMonth, locales.ReplaySectionTopAlbumByMonth()), p.TopAlbumByMonth, "album")
+				band(func() {
+					a.replayMonthlyChampionsSection(p, replayShelfTitle(p.TopAlbumByMonth, locales.ReplaySectionTopAlbumByMonth()), p.TopAlbumByMonth, "album")
+				})
 			}
 		case "top-genres":
 			if p.TopGenres != nil && len(p.TopGenres.Items) > 0 {
-				a.replayTopGenresSection(p, p.TopGenres)
+				band(func() { a.replayTopGenresSection(p, p.TopGenres) })
 			}
 		case "year-comparison":
 			if p.YearComparison != nil && len(p.YearComparison.Cards) > 0 {
-				a.replayYearComparisonSection(p, p.YearComparison)
+				band(func() { a.replayYearComparisonSection(p, p.YearComparison) })
 			}
 		case "top-playlists":
 			if p.TopPlaylists != nil && len(p.TopPlaylists.Items) > 0 {
-				a.replayTopMediaShelf(p, replayShelfTitle(p.TopPlaylists, locales.ReplaySectionTopPlaylists()), p.TopPlaylists, "playlist")
+				band(func() {
+					a.replayTopMediaShelf(p, replayShelfTitle(p.TopPlaylists, locales.ReplaySectionTopPlaylists()), p.TopPlaylists, "playlist")
+				})
 			}
 		case "top-stations":
 			if p.TopStations != nil && len(p.TopStations.Items) > 0 {
-				a.replayTopMediaShelf(p, replayShelfTitle(p.TopStations, locales.ReplaySectionTopStations()), p.TopStations, "station")
+				band(func() {
+					a.replayTopMediaShelf(p, replayShelfTitle(p.TopStations, locales.ReplaySectionTopStations()), p.TopStations, "station")
+				})
 			}
 		case "milestones":
 			if p.Milestones != nil && len(p.Milestones.Milestones) > 0 {
-				a.replayMilestonesShelf(p, p.Milestones)
+				band(func() { a.replayMilestonesShelf(p, p.Milestones) })
 			} else if len(p.HighestMilestones) > 0 {
 				v := &domain.ReplayView{Name: "milestones", Title: locales.ReplaySectionMilestones(), Milestones: p.HighestMilestones}
-				a.replayMilestonesShelf(p, v)
+				band(func() { a.replayMilestonesShelf(p, v) })
 			}
 		}
 	}
@@ -443,7 +455,7 @@ func (a *App) replayShelves(p *domain.ReplayPeriod, months *domain.ReplayMonthIn
 	}
 
 	if p.Playlist != nil {
-		a.replayPlaylistSuperHero(p, p.Playlist)
+		band(func() { a.replayPlaylistSuperHero(p, p.Playlist) })
 	}
 }
 
@@ -611,8 +623,10 @@ func (a *App) replayTopArtistsShelf(p *domain.ReplayPeriod, view *domain.ReplayV
 				tile.Children(func() {
 					a.replayArtwork(e.Item, 128, radiusFull, p.ID, p.Year, "")
 					ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(2)).Children(func() {
+						// Latin and CJK names use different fallback-font metrics.
+						// Keep the stat line and following shelf on the same baseline.
 						ui.Text(e.Item.Name).Style(
-							style.FontSize(13), style.FontWeight(600),
+							style.FontSize(13), style.FontWeight(600), style.LineHeight(1.5),
 							style.TextColor(adaptiveInk.Fg),
 							style.TextAlign(style.Center),
 							style.SingleLine(true), style.Ellipsis("…"),
@@ -664,11 +678,17 @@ func (a *App) replayTopSongsSection(p *domain.ReplayPeriod, view *domain.ReplayV
 	})
 }
 
+// Leave the column empty when Apple supplies no rank. The position in
+// a filtered or paginated list need not be the position in the chart.
+func replayRankColumn(rank int) {
+	ui.Row().Style(style.Width(28), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
+		if rank > 0 {
+			uikit.MetaText(strconv.Itoa(rank), 12).Style(style.TextColor(adaptiveInk.Faint))
+		}
+	})
+}
+
 func (a *App) replaySongRow(periodID string, year int, storefront string, e domain.ReplayEntry, idx int) {
-	rank := e.Rank
-	if rank <= 0 {
-		rank = idx + 1
-	}
 	canPlay := a.Player != nil && a.Player.Enabled() && e.Item.ID != "" && !e.Item.Unavailable
 	hit := a.replayMediaHit(e.Item, storefront)
 
@@ -687,9 +707,7 @@ func (a *App) replaySongRow(periodID string, year int, storefront string, e doma
 		)
 		row.Children(func() {
 			// Fixed numeric rank column (U-12: never replaced by a play icon).
-			ui.Row().Style(style.Width(28), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
-				uikit.MetaText(strconv.Itoa(rank), 12).Style(style.TextColor(adaptiveInk.Faint))
-			})
+			replayRankColumn(e.Rank)
 			a.replayArtwork(e.Item, 40, radiusInner, periodID, year, "")
 			// Title & artist metadata (click plays full lossless track when playable).
 			body := ui.ButtonBase().Label(e.Item.Name).Style(
@@ -1544,10 +1562,6 @@ func (a *App) replaySeeAllScreen(periodID, viewName string) {
 }
 
 func (a *App) replayRankedEntryRow(periodID string, year int, storefront, sectionKey string, e domain.ReplayEntry, idx int) {
-	rank := e.Rank
-	if rank <= 0 {
-		rank = idx + 1
-	}
 	isArtist := sectionKey == "top-artists" || sectionKey == "top-artist-by-month" || replayMediaTypeNormalized(e.Item.Type) == "artist"
 	isGenre := sectionKey == "top-genres"
 	radius := float32(radiusInner)
@@ -1582,9 +1596,7 @@ func (a *App) replayRankedEntryRow(periodID string, year int, storefront, sectio
 			})
 		}
 		row.Children(func() {
-			ui.Row().Style(style.Width(28), style.Justify(style.Center), style.NoShrink(true)).Children(func() {
-				uikit.MetaText(strconv.Itoa(rank), 12).Style(style.TextColor(adaptiveInk.Faint))
-			})
+			replayRankColumn(e.Rank)
 			if !isGenre {
 				a.replayArtwork(e.Item, 40, radius, periodID, year, "")
 			}

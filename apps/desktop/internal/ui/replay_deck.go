@@ -41,6 +41,20 @@ func (m replayMonthlyArtistItem) sameArtist(n replayMonthlyArtistItem) bool {
 	return m.Month == n.Month || m.ArtistID != "" && m.ArtistID == n.ArtistID
 }
 
+// A calendar selection survives a partial response filling earlier
+// months. Index zero is only a fallback when no matching month remains.
+func (sl *replayHighlightSlide) monthIndex(month int) int {
+	if month == 0 {
+		month = sl.FeaturedMonth
+	}
+	for i, item := range sl.MonthlyArtists {
+		if item.Month == month {
+			return i
+		}
+	}
+	return 0
+}
+
 type replayRankRow struct {
 	Title      string
 	Detail     string
@@ -80,18 +94,15 @@ type replayHighlightSlide struct {
 	Track             *client.ReplayMediaRef
 
 	// Slide-specific structured fields.
-	YearLabel string
-
+	YearLabel     string
 	CoverArtworks []string
-
 	OutroArtworks []string
 	TotalMinutes  int
 	DailyMinutes  int
-	UniqueCount   int
 
-	PrimaryName    string
-	SecondaryName  string
-	ArtworkURL     string
+	PrimaryName   string
+	SecondaryName string
+
 	TopArtistBadge string
 
 	MoodTag            string
@@ -103,11 +114,11 @@ type replayHighlightSlide struct {
 	ListenerTier       string
 	ListenerNum        string
 	ListenerHist       string
-	ListenerCount      int
 	OtherListeners     []replayRankRow
 	RunnerUp           string
 	MinuteLead         int
 	MonthlyArtists     []replayMonthlyArtistItem
+	FeaturedMonth      int
 	Milestones         []client.ReplayMilestone
 	AchievedCount      int
 	MilestoneTotal     int
@@ -157,7 +168,7 @@ func buildReplayHighlightSlides(period *client.ReplayPeriod, abridged *client.Re
 
 	var slides []replayHighlightSlide
 
-	// 1. Cover Slide (always present, silent, rich warm year palette).
+	// 1. Cover Slide (always present, silent).
 	coverArts := collectCoverCollage(topAlbums, topSongs, topArtists, 3)
 	coverPrimary := ""
 	if len(coverArts) > 0 {
@@ -172,23 +183,18 @@ func buildReplayHighlightSlides(period *client.ReplayPeriod, abridged *client.Re
 		DeepRGB:        stop2,
 		PrimaryArtwork: coverPrimary,
 		YearLabel:      yearLabel,
-
-		CoverArtworks: coverArts,
-
-		TotalMinutes: period.ListenTimeInMinutes,
-
+		CoverArtworks:  coverArts,
+		TotalMinutes:   period.ListenTimeInMinutes,
 		AchievedCount:  period.AchievedMilestoneCount,
 		ShareAssetKind: "yearly-summary",
 	})
 
-	// 2. Intro Summary (when total listening minutes > 0, rich warm year palette).
+	// 2. Intro Summary (when total listening minutes > 0).
 	if period.ListenTimeInMinutes > 0 {
 		daily := period.DailyAverageListenTimeInMinutes
 		var topArtistArt string
 		if len(topArtists) > 0 {
-
 			topArtistArt = replayMediaArtwork(topArtists[0].Item)
-
 		}
 		moodTag := ""
 		if len(period.EditorialTags) > 0 {
@@ -211,8 +217,6 @@ func buildReplayHighlightSlides(period *client.ReplayPeriod, abridged *client.Re
 			TotalMinutes:      period.ListenTimeInMinutes,
 			DailyMinutes:      daily,
 
-			ArtworkURL: topArtistArt,
-
 			MoodTag: moodTag,
 		})
 	}
@@ -223,7 +227,9 @@ func buildReplayHighlightSlides(period *client.ReplayPeriod, abridged *client.Re
 		runner, lead := "", 0
 		if len(topArtists) > 1 {
 			other := topArtists[1]
-			if top.Rank == 1 && other.Rank == 2 && other.ListenTimeInMinutes > 0 && top.ListenTimeInMinutes > other.ListenTimeInMinutes && top.Item.ID != "" && other.Item.ID != "" && top.Item.ID != other.Item.ID && strings.TrimSpace(other.Item.Name) != "" {
+			knownIDs := top.Item.ID != "" && other.Item.ID != "" && top.Item.ID != other.Item.ID
+			measured := other.ListenTimeInMinutes > 0 && top.ListenTimeInMinutes > other.ListenTimeInMinutes
+			if top.Rank == 1 && other.Rank == 2 && knownIDs && measured && strings.TrimSpace(other.Item.Name) != "" {
 				runner, lead = strings.TrimSpace(other.Item.Name), top.ListenTimeInMinutes-other.ListenTimeInMinutes
 			}
 		}
@@ -251,29 +257,33 @@ func buildReplayHighlightSlides(period *client.ReplayPeriod, abridged *client.Re
 			PreviewCandidates: artistCands,
 			YearLabel:         yearLabel,
 			PrimaryName:       strings.TrimSpace(top.Item.Name),
-			ArtworkURL:        artistArt,
 			TopArtistBadge:    topBadge,
 			Minutes:           top.ListenTimeInMinutes,
-			UniqueCount:       period.UniqueArtistCount,
 			FirstYear:         firstYear,
-			RunnerUp:          runner, MinuteLead: lead,
+			RunnerUp:          runner,
+			MinuteLead:        lead,
 		})
 	}
 
-	// 4. Monthly Top Artists (from abridged months or TopArtistByMonth fallback, warm year palette).
+	// 4. Monthly Top Artists (from abridged months or TopArtistByMonth fallback).
 	if abridged != nil && year > 0 && abridged.Year > 0 && year != abridged.Year {
 		abridged = nil
 	}
 	monthly := buildMonthlyArtistItems(abridged, period.TopArtistByMonth)
 	if len(monthly) > 0 {
-		monthArt := ""
+		// Continue with the same portrait if the annual winner led a
+		// confirmed month. Otherwise start with the first available month.
+		featured := monthly[0]
 		var monthNames []string
 		for _, m := range monthly {
-			if monthArt == "" && m.ArtworkURL != "" {
-				monthArt = m.ArtworkURL
-			}
-			if m.ArtistName != "" {
-				monthNames = append(monthNames, m.ArtistName)
+			monthNames = append(monthNames, m.ArtistName)
+		}
+		if len(topArtists) > 0 {
+			for _, m := range monthly {
+				if m.ArtistID != "" && m.ArtistID == topArtists[0].Item.ID {
+					featured = m
+					break
+				}
 			}
 		}
 		slides = append(slides, replayHighlightSlide{
@@ -282,7 +292,8 @@ func buildReplayHighlightSlides(period *client.ReplayPeriod, abridged *client.Re
 			FixedColor:        true,
 			FallbackRGB:       stop0,
 			DeepRGB:           stop2,
-			PrimaryArtwork:    monthArt,
+			PrimaryArtwork:    featured.ArtworkURL,
+			FeaturedMonth:     featured.Month,
 			ShareAssetKind:    "yearly-summary",
 			PreviewCandidates: replayCandidatesMatchingArtists(monthNames, topSongs),
 			YearLabel:         yearLabel,
@@ -293,12 +304,6 @@ func buildReplayHighlightSlides(period *client.ReplayPeriod, abridged *client.Re
 	// 5. Top 100 / 500 / 1000 Listener (only when any top artist has InsightKinds).
 	if listener, badge, num, others, ok := pickTopListenerEntries(topArtists); ok {
 		lArt := replayMediaArtwork(listener.Item)
-		occ := 0
-		for _, h := range listener.InsightHistory {
-			if h.OccurrenceCount > occ {
-				occ = h.OccurrenceCount
-			}
-		}
 		slides = append(slides, replayHighlightSlide{
 			Key:               "top-listener",
 			Kind:              slideTopListener,
@@ -310,12 +315,10 @@ func buildReplayHighlightSlides(period *client.ReplayPeriod, abridged *client.Re
 			PreviewCandidates: replayArtistCandidates(listener, topSongs),
 			YearLabel:         yearLabel,
 			PrimaryName:       strings.TrimSpace(listener.Item.Name),
-			ArtworkURL:        lArt,
 			Minutes:           listener.ListenTimeInMinutes,
 			ListenerTier:      badge,
 			ListenerNum:       num,
 			ListenerHist:      replayHighlightFormatHistory(listener.InsightHistory, year),
-			ListenerCount:     occ,
 			OtherListeners:    others,
 		})
 	}
@@ -338,9 +341,7 @@ func buildReplayHighlightSlides(period *client.ReplayPeriod, abridged *client.Re
 			YearLabel:         yearLabel,
 			PrimaryName:       strings.TrimSpace(top.Item.Name),
 			SecondaryName:     strings.TrimSpace(top.Item.ArtistName),
-			ArtworkURL:        songArt,
 			PlayCount:         top.PlayCount,
-			UniqueCount:       period.UniqueSongCount,
 			PeakMonth:         top.PeakMonth,
 		})
 	}
@@ -369,9 +370,7 @@ func buildReplayHighlightSlides(period *client.ReplayPeriod, abridged *client.Re
 			YearLabel:         yearLabel,
 			PrimaryName:       strings.TrimSpace(top.Item.Name),
 			SecondaryName:     strings.TrimSpace(top.Item.ArtistName),
-			ArtworkURL:        albumArt,
 			Minutes:           top.ListenTimeInMinutes,
-			UniqueCount:       period.UniqueAlbumCount,
 			LoopSongName:      loopName,
 		})
 	}
@@ -426,7 +425,7 @@ func buildReplayHighlightSlides(period *client.ReplayPeriod, abridged *client.Re
 		})
 	}
 
-	// 10. Outro Summary (always present, silent, #FF9B24 warm amber backdrop).
+	// 10. End on the year’s playlist.
 	outroArts := collectOutroMosaic(topArtists, topSongs, topAlbums, period.Playlist, 4)
 	slides = append(slides, replayHighlightSlide{
 		Key:            "outro",
@@ -440,8 +439,7 @@ func buildReplayHighlightSlides(period *client.ReplayPeriod, abridged *client.Re
 		ShareAssetKind: "yearly-summary",
 		YearLabel:      yearLabel,
 		TotalMinutes:   period.ListenTimeInMinutes,
-
-		Playlist: period.Playlist,
+		Playlist:       period.Playlist,
 	})
 
 	assignReplayHighlightPreviews(slides, songRefByID)
@@ -996,21 +994,6 @@ func replayHighlightMilestoneTitle(m client.ReplayMilestone) string {
 	default:
 		return formatCommaInt(n)
 	}
-}
-
-func replayHighlightMonthName(month int, short bool) string {
-	if month < 1 || month > 12 {
-		return ""
-	}
-	if locales.IsCJK(locales.Current()) {
-		return strconv.Itoa(month) + "月"
-	}
-	if short {
-		names := [...]string{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"}
-		return names[month-1]
-	}
-	names := [...]string{"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"}
-	return names[month-1]
 }
 
 func replayHighlightFormatTag(tag string) string {

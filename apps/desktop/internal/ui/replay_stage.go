@@ -64,7 +64,7 @@ func (a *App) replayHighlightsOverlay() {
 		return a.replay.highlightsOpen || stage.Get() > 0
 	}, func() {
 		// This slot follows the active deck, not unrelated playback/UI revisions.
-		a.replay.monthFocus = ui.NewSignal(0)
+		a.replay.monthFocus = ui.NewSignal(a.replayBookmarkFor(a.replay.periodID).month)
 		a.replay.monthMix = ui.NewAnimated(1, ui.Animation{Duration: replayMonthDur, Ease: ui.Linear})
 		a.replay.pull = ui.NewAnimated(0, ui.Animation{Duration: 145 * time.Millisecond, Ease: ui.EaseOut})
 		a.replay.slideAnim = ui.NewAnimated(1, ui.Animation{Duration: replaySlideAnimDur, Ease: ui.Linear})
@@ -106,7 +106,11 @@ func (a *App) replayHighlightsOverlay() {
 						a.replayVisuals(layout)
 						ui.For(a.replayVisibleChapters, func(sl *replayHighlightSlide) string { return sl.Key }, func(sl *replayHighlightSlide) {
 							page := replayScene{app: a, slide: sl, layout: layout}
-							page.render()
+							inactive := func() bool {
+								_, deck, i := a.activeHighlightSlide()
+								return !a.replay.highlightsOpen || len(deck) == 0 || deck[i].Key != sl.Key
+							}
+							ui.Box().Style(replayFill()).IgnoreInput(inactive).AccessHidden(inactive).Children(page.render)
 						})
 						ui.Show(func() bool { _, sls, _ := a.activeHighlightSlide(); return len(sls) == 0 }, func() { a.renderReplayHighlightLoading(a.replay.periodID) })
 					})

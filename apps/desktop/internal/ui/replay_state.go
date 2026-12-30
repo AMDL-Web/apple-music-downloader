@@ -8,6 +8,18 @@ import (
 	"amdl/apps/desktop/internal/listening"
 )
 
+// Replay periods have the same identifiers across accounts. A chapter
+// remains stable when later data adds an earlier page to a year's reel.
+type replayStoryKey struct{ account, period string }
+type replayBookmark struct {
+	chapter replayHighlightSlideKind
+	month   int
+}
+
+func (a *App) replayBookmarkFor(periodID string) replayBookmark {
+	return a.replay.bookmarks[replayStoryKey{a.activeReplayAccount(), periodID}]
+}
+
 // replayUIState holds transient UI state for ScreenReplay (Dashboard, drill-in
 // views, share card modal, and the vertical-snap Highlight Reel overlay).
 type replayUIState struct {
@@ -19,10 +31,11 @@ type replayUIState struct {
 	scrollSavedAccount string
 	scrollSavedPeriod  string
 	scrollRestore      bool
-	dashSlide          switchSlide
+	dashSlide          replayPeriodSlide
 
 	// Share card modal state.
 	shareOpen      bool
+	shareRequest   uint64
 	shareAssetKind string
 	shareURL       string
 	shareLoading   bool
@@ -34,8 +47,7 @@ type replayUIState struct {
 	highlightsSlide    int
 	highlightsMuted    bool
 	highlightsExcl     bool // audio.ErrExclusive triggered; Reel stays muted cleanly
-	highlightsResume   map[string]int
-	highlightsWatched  map[string]bool
+	bookmarks          map[replayStoryKey]replayBookmark
 	preview            *listening.PreviewDeck
 	previewSlideURL    string
 	wasMainPlaying     bool
