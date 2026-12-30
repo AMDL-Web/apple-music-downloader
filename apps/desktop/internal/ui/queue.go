@@ -163,7 +163,8 @@ func (a *App) backdrop() {
 			_ = a.sig.revArtist.Get()
 		case ScreenRecognize:
 			_ = a.sig.revRecognize.Get()
-		case ScreenReplay:
+		case ScreenLibrary:
+			_ = a.sig.revLibraryUI.Get()
 			_ = a.sig.revReplay.Get()
 			_ = a.sig.revReplayUI.Get()
 		case ScreenQueue:
@@ -359,7 +360,7 @@ func (a *App) heroCoverBackdropShadows(host ui.Rect, forGrow bool) [2]widgets.Ba
 // list's ground (GroundFeather), which a band ending at the album page's
 // height would cut across.
 func (a *App) screenBackdrop(k *Tokens, s Screen) widgets.Backdrop {
-	if s == ScreenReplay {
+	if s == ScreenLibrary && a.isLibraryReplay() {
 		periodID, year := a.activeReplayBackdropPeriod()
 		b := replayBackdrop(k, periodID, year)
 		b.Height = backdropReach

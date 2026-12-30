@@ -258,11 +258,11 @@ func (a *App) closeArtist(keyed bool) {
 			a.restoreArtistEntry(entry)
 			return
 		case navEntryScreen:
-			if entry.screen == ScreenReplay && a.artistFly.fromReplay() && a.PageMotion && a.artistFly.q > 0 {
+			if entry.screen == ScreenLibrary && a.artistFly.fromReplay() && a.PageMotion && a.artistFly.q > 0 {
 				a.searchSel, a.searchReveal, a.searchKeyed = "", false, false
 				ret := entry.returnTarget
 				ret.keyed, ret.seq = ret.keyed || keyed, a.inputSeq
-				a.pendingDetailReturn, a.pendingDetailReturnTo = &ret, ScreenReplay
+				a.pendingDetailReturn, a.pendingDetailReturnTo = &ret, ScreenLibrary
 				a.beginMotionCapture("Artist close", 800*time.Millisecond)
 				f := &a.artistFly
 				f.leaving = ar
@@ -271,7 +271,7 @@ func (a *App) closeArtist(keyed bool) {
 					f.ready, f.matched, f.srcOK = false, false, false
 				}
 				s.OpenArtist("")
-				a.setScreen(ScreenReplay)
+				a.setScreen(ScreenLibrary)
 				a.Sync()
 				return
 			}
@@ -329,11 +329,11 @@ func (a *App) reopenArtist() {
 	if f.fromReplay() {
 		// Reverse the same flight, retaining both the original navigation
 		// entry and the in-flight spring instead of resetting the avatar.
-		if f.leaving.ID == "" || a.Screen != ScreenReplay {
+		if f.leaving.ID == "" || a.Screen != ScreenLibrary {
 			return
 		}
 		origin := a.leaveRoute(false)
-		if a.pendingDetailReturn != nil && a.pendingDetailReturnTo == ScreenReplay {
+		if a.pendingDetailReturn != nil && a.pendingDetailReturnTo == ScreenLibrary {
 			origin.returnTarget = *a.pendingDetailReturn
 			a.pendingDetailReturn = nil
 		}

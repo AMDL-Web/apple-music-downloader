@@ -174,7 +174,7 @@ func TestReplayDashboardShelvesRoutesMilestonesAndShare(t *testing.T) {
 	a, run := demoOver(t, map[string]http.HandlerFunc{
 		"GET /api/v1/accounts": func(w http.ResponseWriter, _ *http.Request) {
 			testkit.Reply(w, http.StatusOK, client.AccountList{
-				Accounts: []client.Account{{ID: "a1", Region: "jp", Default: true, Enabled: true, State: client.AccountActive}},
+				Accounts: []client.Account{{ID: "a1", Region: "jp", Default: true, Enabled: true, AppleLibrary: true, State: client.AccountActive}},
 			})
 		},
 		"GET /api/v1/replay/index": func(w http.ResponseWriter, _ *http.Request) {
@@ -217,7 +217,7 @@ func TestReplayDashboardShelvesRoutesMilestonesAndShare(t *testing.T) {
 	}
 
 	until(func() bool { return a.Store.ReplayAvailable() })
-	a.Go(ScreenReplay)
+	a.openReplayScreen()
 	until(func() bool {
 		return tt.HasText("126,483") && tt.HasText("Aimer") && tt.HasText("Zankyosanka") && tt.HasText("Open a Door") && tt.HasText("J-Pop")
 	})
@@ -237,8 +237,8 @@ func TestReplayDashboardShelvesRoutesMilestonesAndShare(t *testing.T) {
 	}
 	a.Back()
 	tt.Frame()
-	if a.Screen != ScreenReplay {
-		t.Fatalf("Back from album landed on %v, want ScreenReplay", a.Screen)
+	if !a.libraryReplayActive() {
+		t.Fatalf("Back from album landed on screen=%v replay=%v, want Library Replay tab", a.Screen, a.lib.replay)
 	}
 
 	// Route deep-link to Milestones loads timeline + historical Top-3 snapshot.
@@ -454,7 +454,7 @@ func TestReplayDashboardPolishRegressions(t *testing.T) {
 	a, run := demoOver(t, map[string]http.HandlerFunc{
 		"GET /api/v1/accounts": func(w http.ResponseWriter, _ *http.Request) {
 			testkit.Reply(w, http.StatusOK, client.AccountList{
-				Accounts: []client.Account{{ID: "a1", Region: "cn", Default: true, Enabled: true, State: client.AccountActive}},
+				Accounts: []client.Account{{ID: "a1", Region: "cn", Default: true, Enabled: true, AppleLibrary: true, State: client.AccountActive}},
 			})
 		},
 		"GET /api/v1/replay/index": func(w http.ResponseWriter, _ *http.Request) {
@@ -490,7 +490,7 @@ func TestReplayDashboardPolishRegressions(t *testing.T) {
 	}
 
 	until(func() bool { return a.Store.ReplayAvailable() })
-	a.Go(ScreenReplay)
+	a.openReplayScreen()
 	until(func() bool {
 		return tt.HasText("126,483") && tt.HasText("Nov") && tt.HasText("Dec")
 	})
@@ -781,7 +781,7 @@ func TestReplayDashboardTrackpadScrollAxisAndSquarePlaylistHero(t *testing.T) {
 	routes := map[string]http.HandlerFunc{
 		"GET /api/v1/accounts": func(w http.ResponseWriter, _ *http.Request) {
 			testkit.Reply(w, http.StatusOK, client.AccountList{
-				Accounts: []client.Account{{ID: "a1", Region: "cn", Default: true, Enabled: true, State: client.AccountActive}},
+				Accounts: []client.Account{{ID: "a1", Region: "cn", Default: true, Enabled: true, AppleLibrary: true, State: client.AccountActive}},
 			})
 		},
 		"GET /api/v1/replay/index": func(w http.ResponseWriter, _ *http.Request) {
@@ -803,7 +803,7 @@ func TestReplayDashboardTrackpadScrollAxisAndSquarePlaylistHero(t *testing.T) {
 		run(func() bool { tt.Frame(); return cond() })
 	}
 	until(func() bool { return a.Store.ReplayAvailable() })
-	a.Go(ScreenReplay)
+	a.openReplayScreen()
 	until(func() bool { return tt.HasText("Artist A") && tt.HasText("Track A") })
 
 	// Find the first artist tile inside the horizontal Top Artists strip and send a
@@ -923,7 +923,7 @@ func TestReplayDashboardLoadingSkeletonGeometryParity(t *testing.T) {
 	a, run := demoOver(t, map[string]http.HandlerFunc{
 		"GET /api/v1/accounts": func(w http.ResponseWriter, _ *http.Request) {
 			testkit.Reply(w, http.StatusOK, client.AccountList{
-				Accounts: []client.Account{{ID: "a1", Region: "jp", Default: true, Enabled: true, State: client.AccountActive}},
+				Accounts: []client.Account{{ID: "a1", Region: "jp", Default: true, Enabled: true, AppleLibrary: true, State: client.AccountActive}},
 			})
 		},
 		"GET /api/v1/replay/index": func(w http.ResponseWriter, r *http.Request) {
@@ -1009,7 +1009,7 @@ func TestReplayDashboardLoadingSkeletonGeometryParity(t *testing.T) {
 	}
 
 	until(func() bool { return a.Store.ReplayAvailable() })
-	a.Go(ScreenReplay)
+	a.openReplayScreen()
 	until(func() bool {
 		_, hasSeg := elBounds("replay-period-seg-skeleton")
 		_, hasMonth := elBounds("replay-month-skeleton")

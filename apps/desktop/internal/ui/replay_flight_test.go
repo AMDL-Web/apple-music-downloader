@@ -67,7 +67,7 @@ func TestReplayAlbumCoverTravelsFromTheClickedTileAndBack(t *testing.T) {
 	check(false)
 	a.Back()
 	check(true)
-	if b, ok := tt.AccessNamed("Choice 2"); !ok || b.UnclippedBounds != button || a.Screen != ScreenReplay {
+	if b, ok := tt.AccessNamed("Choice 2"); !ok || b.UnclippedBounds != button || !a.libraryReplayActive() {
 		t.Fatalf("return moved the album: %v -> %v", button, b.UnclippedBounds)
 	}
 }
@@ -97,7 +97,7 @@ func TestReplayArtistAvatarTravelsFromTheClickedTileAndBack(t *testing.T) {
 	}
 	tt.Key(0, ui.KeyEscape)
 	check(true)
-	if b, ok := tt.AccessNamed("Choice 2"); !ok || b.UnclippedBounds != button || a.Screen != ScreenReplay || a.Store.Search.Artist.ID != "" {
+	if b, ok := tt.AccessNamed("Choice 2"); !ok || b.UnclippedBounds != button || !a.libraryReplayActive() || a.Store.Search.Artist.ID != "" {
 		t.Fatalf("return moved the artist: %v -> %v, screen %v", button, b.UnclippedBounds, a.Screen)
 	}
 }
@@ -110,7 +110,7 @@ func TestReplayArtistKeepsItsOriginThroughAlbumDrillIn(t *testing.T) {
 	tt.Advance(time.Second)
 	a.OpenAlbum(client.SearchHit{Type: "album", ID: "98765", Name: "Record"})
 	tt.Advance(time.Second)
-	if a.Screen != ScreenAlbum || a.navScreen() != ScreenReplay {
+	if a.Screen != ScreenAlbum || a.navScreen() != ScreenLibrary {
 		t.Fatalf("album lost its Replay route: %v via %v", a.Screen, a.navScreen())
 	}
 	a.Back()
@@ -125,7 +125,7 @@ func TestReplayArtistKeepsItsOriginThroughAlbumDrillIn(t *testing.T) {
 	}
 	tt.Advance(time.Second)
 	item, ok := tt.AccessNamed("Choice 2")
-	if !ok || item.UnclippedBounds != b || !item.Focused || a.Screen != ScreenReplay || len(a.navStack) != 0 {
+	if !ok || item.UnclippedBounds != b || !item.Focused || !a.libraryReplayActive() || len(a.navStack) != 0 {
 		t.Fatalf("lost the originating artist on keyboard return: %v -> %v, focus %v, screen %v, stack %d", b, item.UnclippedBounds, item.Focused, a.Screen, len(a.navStack))
 	}
 }
@@ -210,7 +210,7 @@ func TestReplayArtistReverseAndInterruptionKeepNavigation(t *testing.T) {
 	a, tt, b := replayMediaFixture(t, "artist")
 	tt.ClickAt(b.Center())
 	tt.Advance(180 * time.Millisecond)
-	if !a.artistFly.active() || a.navScreen() != ScreenReplay {
+	if !a.artistFly.active() || a.navScreen() != ScreenLibrary {
 		t.Fatalf("portrait left Replay navigation during lift: %v", a.navScreen())
 	}
 	tt.Key(0, ui.KeyEscape)
@@ -224,7 +224,7 @@ func TestReplayArtistReverseAndInterruptionKeepNavigation(t *testing.T) {
 		t.Fatalf("reopening reset the portrait: %.3f -> %.3f on %v", q, a.artistFly.q, a.Screen)
 	}
 	tt.Advance(time.Second)
-	if len(a.navStack) != 1 || a.backTo() != ScreenReplay {
+	if len(a.navStack) != 1 || a.backTo() != ScreenLibrary {
 		t.Fatalf("interruption corrupted return route: %+v", a.navStack)
 	}
 	tt.Key(0, ui.KeyEscape)
@@ -247,7 +247,7 @@ func TestReplayReducedMotionSkipsMediaTravel(t *testing.T) {
 			tt.SetReduceMotion(true)
 			tt.Frame()
 			tt.ClickAt(b.Center())
-			if a.Screen == ScreenReplay {
+			if a.libraryReplayActive() {
 				t.Fatal("reduced motion suppressed navigation")
 			}
 			for range 14 {
@@ -258,8 +258,8 @@ func TestReplayReducedMotionSkipsMediaTravel(t *testing.T) {
 			}
 			tt.Key(0, ui.KeyEscape)
 			tt.Advance(time.Second)
-			if a.Screen != ScreenReplay {
-				t.Fatalf("reduced-motion return went to %v", a.Screen)
+			if !a.libraryReplayActive() {
+				t.Fatalf("reduced-motion return went to %v (replay=%v)", a.Screen, a.lib.replay)
 			}
 		})
 	}

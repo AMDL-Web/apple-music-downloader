@@ -115,7 +115,7 @@ func TestReplayScreensShowNoSpatialOrChromaticBanding(t *testing.T) {
 	}
 
 	a.Store.Server.Accounts = []client.Account{{
-		ID: p.AccountID, Region: p.Storefront, Default: true, Enabled: true, State: client.AccountActive,
+		ID: p.AccountID, Region: p.Storefront, Default: true, Enabled: true, AppleLibrary: true, State: client.AccountActive,
 	}}
 	a.Store.SetReplayAccount(p.AccountID)
 	rs := &a.Store.Replay
@@ -124,7 +124,7 @@ func TestReplayScreensShowNoSpatialOrChromaticBanding(t *testing.T) {
 	}}
 	rs.Periods[p.ID] = store.ReplayPeriodState{PeriodID: p.ID, Loaded: true, Data: p}
 	rs.Abridged[p.Year] = store.ReplayAbridgedState{Year: p.Year, Loaded: true, Data: abridged}
-	a.Go(ScreenReplay)
+	a.openReplayScreen()
 
 	tt := ui.NewTester(a.View, 1280, 800)
 	t.Cleanup(tt.Close)

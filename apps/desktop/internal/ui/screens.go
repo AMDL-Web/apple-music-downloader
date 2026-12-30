@@ -38,10 +38,11 @@ func (a *App) screens(page func() float32) {
 		if sc == ScreenAlbum {
 			sc = f.under
 		}
-		// An artist reached from Replay uses Home's existing artist body.
-		// Keep the originating shelf mounted under it, just as for albums.
+		// An artist reached from Library's Replay tab uses Home's existing
+		// artist body. Keep the originating shelf mounted under it, just as
+		// for albums.
 		if sc == ScreenHome && a.artistFly.fromReplay() {
-			return ScreenReplay
+			return ScreenLibrary
 		}
 		return sc
 	}
@@ -69,7 +70,7 @@ func (a *App) screens(page func() float32) {
 			if runtime.GOOS != "js" {
 				l.Blur(func() float64 {
 					_ = a.sig.fly.Get()
-					if u == ScreenReplay && !a.replay.highlightsOpen {
+					if u == ScreenLibrary && a.isLibraryReplayTracked() && !a.replay.highlightsOpen {
 						if r := a.replayShareBlur(); r > 0 {
 							return r
 						}
@@ -92,10 +93,10 @@ func (a *App) screens(page func() float32) {
 				if a.pendingDetailReturn == nil || a.fly.moving || a.artistFly.moving {
 					return
 				}
-				// Home's artist stage can be mounted inside Replay when
-				// coming back from an album. Focus the actual active route.
+				// Home's artist stage can be mounted inside Library's Replay
+				// tab when coming back from an album. Focus the actual route.
 				target := u
-				if u == ScreenReplay && a.Screen == ScreenHome && a.artistFly.fromReplay() {
+				if u == ScreenLibrary && a.Screen == ScreenHome && a.artistFly.fromReplay() {
 					target = ScreenHome
 				}
 				if a.Screen != target || a.pendingDetailReturnTo != target {
@@ -213,11 +214,9 @@ func (a *App) screen(s Screen, page func() float32) {
 	case ScreenQueue:
 		a.queueScreen(a.compact)
 	case ScreenLibrary:
-		a.libraryScreen(a.compact)
+		a.libraryArtistLayers(page)
 	case ScreenRecognize:
 		a.recognizeScreen()
-	case ScreenReplay:
-		a.replayArtistLayers(page)
 	default:
 		a.home(page)
 	}

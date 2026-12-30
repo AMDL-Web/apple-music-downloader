@@ -45,13 +45,13 @@ func TestAccountRowsNameEachAccountWithItsState(t *testing.T) {
 	ui.TakeTurn(t)
 	t.Run("none", func(t *testing.T) {
 		_, tt := accountsSettings([]client.Account{})
-		if tt.HasText("Browse library") || !tt.HasText("Log in with the Apple ID") {
+		if tt.HasText("Personal library") || !tt.HasText("Log in with the Apple ID") {
 			t.Errorf("no account: the login, no list: %q", tt.Texts())
 		}
 	})
 	t.Run("one", func(t *testing.T) {
 		_, tt := accountsSettings(threeAccounts()[:1])
-		for _, want := range []string{"a@icloud.com · United States", "Auto-download", "Browse library", "Add account"} {
+		for _, want := range []string{"a@icloud.com · United States", "Auto-download", "Personal library", "Add account"} {
 			if !tt.HasText(want) {
 				t.Errorf("no %q: %q", want, tt.Texts())
 			}
@@ -266,7 +266,7 @@ func TestAccountSwitchesSendTheChangeAndTakeItBackWhenRefused(t *testing.T) {
 	}
 
 	tt.Frame()
-	if err := tt.Click("Browse library for a@icloud.com · United States"); err != nil {
+	if err := tt.Click("Personal library for a@icloud.com · United States"); err != nil {
 		t.Fatal(err)
 	}
 	if sv.Accounts[0].AppleLibrary {

@@ -595,51 +595,59 @@ func TestAlbumGlassSidebarStageBarAvoidsFullSidebarFBO(t *testing.T) {
 	}
 }
 
-func TestSidebarReplayFollowsActiveAccountAndRedirects(t *testing.T) {
+func TestLibraryReplayTabFollowsPersonalLibraryAccountAndRedirects(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
 	tt := stillTester(a.View, 1280, 800)
 	defer tt.Close()
 
-	hasReplay := func() bool {
-		return tt.HasText(locales.NavReplay())
-	}
-
-	// No active unlocked account -> Replay item stays hidden.
+	// Replay is not a standalone sidebar item; it lives inside Library.
 	a.Store.Server.Accounts = []client.Account{
-		{ID: "a1", Region: "jp", Default: true, Enabled: true, NeedsLogin: true, State: client.AccountActive},
+		{ID: "a1", Region: "jp", Default: true, Enabled: true, AppleLibrary: false, State: client.AccountActive},
 	}
 	a.Sync()
 	tt.Frame()
-	if hasReplay() {
-		t.Fatalf("Replay nav item shown for account needing login: %q", tt.Texts())
+	if tt.HasText(locales.NavLibrary()) || tt.HasText(locales.NavReplay()) {
+		t.Fatalf("Library/Replay shown with Personal library disabled: %q", tt.Texts())
 	}
 
-	// Account becomes active -> Replay item appears and opens ScreenReplay.
-	a.Store.Server.Accounts[0].NeedsLogin = false
+	// Enabling Personal library reveals Library in sidebar (still no separate Replay sidebar item).
+	a.Store.Server.Accounts[0].AppleLibrary = true
 	a.Sync()
 	tt.Frame()
-	if !hasReplay() {
-		t.Fatalf("Replay nav item missing with active account: %q", tt.Texts())
+	if !tt.HasText(locales.NavLibrary()) {
+		t.Fatalf("Library nav item missing with Personal library enabled: %q", tt.Texts())
 	}
-	a.Go(ScreenReplay)
-	tt.Frame()
-	if a.Screen != ScreenReplay {
-		t.Fatalf("screen = %v, want ScreenReplay", a.Screen)
+	if tt.HasText(locales.NavReplay()) {
+		t.Fatalf("Replay should not appear as a standalone sidebar item on Home: %q", tt.Texts())
 	}
 
-	// Last eligible account disabled -> redirects back to ScreenHome and hides Replay.
-	a.Store.Server.Accounts[0].Enabled = false
+	// Inside Library, Replay appears as the 5th segmented tab and switches cleanly.
+	a.Go(ScreenLibrary)
+	tt.Frame()
+	if !tt.HasText(locales.NavReplay()) {
+		t.Fatalf("Replay tab missing inside Library: %q", tt.Texts())
+	}
+	if err := tt.Click(locales.NavReplay()); err != nil {
+		t.Fatalf("click Replay tab: %v", err)
+	}
+	tt.Frame()
+	if !a.libraryReplayActive() {
+		t.Fatalf("expected Library Replay tab active, got screen=%v replay=%v", a.Screen, a.lib.replay)
+	}
+
+	// Disabling Personal library on the last account redirects back to Home.
+	a.Store.Server.Accounts[0].AppleLibrary = false
 	a.Sync()
 	tt.Frame()
 	tt.Frame()
-	if a.Screen != ScreenHome || hasReplay() {
-		t.Fatalf("screen = %v, hasReplay = %v after disabling last eligible account", a.Screen, hasReplay())
+	if a.Screen != ScreenHome || tt.HasText(locales.NavLibrary()) {
+		t.Fatalf("screen = %v, hasLibrary = %v after disabling Personal library", a.Screen, tt.HasText(locales.NavLibrary()))
 	}
 }
 
-func TestSidebarSixNavItemsFitInside560DIPWithPlayerAndFooterCards(t *testing.T) {
+func TestSidebarFiveNavItemsFitInside560DIPWithPlayerAndFooterCards(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
@@ -664,7 +672,7 @@ func TestSidebarSixNavItemsFitInside560DIPWithPlayerAndFooterCards(t *testing.T)
 	tt.Advance(sidebarSlide)
 	tt.Frame()
 
-	for _, lbl := range []string{locales.NavLibrary(), locales.NavReplay(), locales.NavRecognize(), locales.NavSettings()} {
+	for _, lbl := range []string{locales.NavLibrary(), locales.NavRecognize(), locales.NavSettings()} {
 		if !tt.HasText(lbl) {
 			t.Fatalf("missing sidebar nav item %q at 1280x560", lbl)
 		}

@@ -180,7 +180,8 @@ func (s *Store) bumpReplay() {
 }
 
 // ReplayAvailable reports whether at least one listed account is eligible to
-// serve Apple Music Replay (enabled, active, unlocked, and not needing login).
+// serve Apple Music Replay (enabled, personal library on, active, unlocked,
+// and not needing login).
 func (s *Store) ReplayAvailable() bool {
 	if s == nil {
 		return false
@@ -209,7 +210,7 @@ func (s *Store) ReplayAccounts() []client.Account {
 }
 
 func isReplayEligibleAccount(a client.Account) bool {
-	return a.Enabled && !a.NeedsLogin && !a.Locked && a.State == client.AccountActive
+	return a.Enabled && a.AppleLibrary && !a.NeedsLogin && !a.Locked && a.State == client.AccountActive
 }
 
 // ReplayState returns a snapshot of the current Replay state with cloned map

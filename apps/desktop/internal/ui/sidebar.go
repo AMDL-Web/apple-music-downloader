@@ -132,14 +132,6 @@ func (a *App) sidebarContent(vib ui.Reader[bool], isDrawer bool) {
 						a.navItem(navSel, ScreenLibrary, icShelf, "library", locales.NavLibrary(), nil)
 					})
 				})
-				ui.Show(func() bool {
-					_ = a.sig.revServer.Get()
-					return a.Store != nil && a.Store.ReplayAvailable()
-				}, func() {
-					ui.Column().Style(a.revealMotion()).Children(func() {
-						a.navItem(navSel, ScreenReplay, icReplay, "replay", locales.NavReplay(), nil)
-					})
-				})
 				a.navItem(navSel, ScreenRecognize, icRecognize, "recognize", locales.NavRecognize(), nil)
 				a.navItem(navSel, ScreenSettings, icSettings, "settings", locales.NavSettings(), nil)
 			})

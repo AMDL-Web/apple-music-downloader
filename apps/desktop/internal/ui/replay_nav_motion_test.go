@@ -100,8 +100,8 @@ func replayNavRichFixture(t *testing.T, extra map[string]http.HandlerFunc) (*App
 
 	routes := map[string]http.HandlerFunc{
 		"GET /api/v1/accounts": reply(client.AccountList{Accounts: []client.Account{
-			{ID: "a", Region: "jp", Default: true, Enabled: true, State: client.AccountActive},
-			{ID: "b", Region: "us", Enabled: true, State: client.AccountActive},
+			{ID: "a", Region: "jp", Default: true, Enabled: true, AppleLibrary: true, State: client.AccountActive},
+			{ID: "b", Region: "us", Enabled: true, AppleLibrary: true, State: client.AccountActive},
 		}}),
 		"GET /api/v1/replay/index": func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("account") == "b" {
@@ -160,7 +160,7 @@ func replayNavRichFixture(t *testing.T, extra map[string]http.HandlerFunc) (*App
 		run(func() bool { tt.Frame(); return cond() })
 	}
 	until(a.Store.ReplayAvailable)
-	a.Go(ScreenReplay)
+	a.openReplayScreen()
 	until(func() bool {
 		return tt.HasText("10,093") && tt.HasText("Y2026 Song 1") && a.Store.Replay.Months[2026].Loaded
 	})

@@ -3,6 +3,7 @@ package ui
 import (
 	"cmp"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -114,14 +115,15 @@ func ParseRouteHash(rawHash string) (Route, bool) {
 		}
 		return Route{Kind: RouteQueue}, true
 	case "library":
+		if len(segs) >= 2 && strings.EqualFold(segs[1], "replay") {
+			return parseReplayRoute(segs[2:]), true
+		}
 		if len(segs) == 2 && segs[1] == "detail" {
 			return Route{Kind: RouteLibraryDetail}, true
 		}
 		return Route{Kind: RouteLibrary}, true
 	case "recognize":
 		return Route{Kind: RouteRecognize}, true
-	case "replay":
-		return parseReplayRoute(segs[1:]), true
 	case "settings":
 		sec := ""
 		if len(segs) >= 2 {
@@ -253,9 +255,9 @@ func (r Route) Hash() string {
 	case RouteReplay:
 		id := strings.TrimSpace(r.ID)
 		if id == "" {
-			return "#/replay"
+			return "#/library/replay"
 		}
-		base := "#/replay/" + url.PathEscape(id)
+		base := "#/library/replay/" + url.PathEscape(id)
 		sec := strings.TrimSpace(r.Section)
 		switch {
 		case sec == "highlights":
@@ -367,18 +369,20 @@ func (a *App) CurrentRoute() (Route, bool) {
 	case ScreenQueue:
 		return Route{Kind: RouteQueue}, true
 	case ScreenLibrary:
+		_ = a.sig.revLibraryUI.Get()
+		if a.lib.replay {
+			_ = a.sig.revReplayUI.Get()
+			_ = a.sig.revReplay.Get()
+			id := a.activeReplayPeriodID()
+			sec := a.replay.section
+			if a.replay.highlightsOpen {
+				sec = "highlights"
+			}
+			return Route{Kind: RouteReplay, ID: id, Section: sec}, true
+		}
 		return Route{Kind: RouteLibrary}, true
 	case ScreenRecognize:
 		return Route{Kind: RouteRecognize}, true
-	case ScreenReplay:
-		_ = a.sig.revReplayUI.Get()
-		_ = a.sig.revReplay.Get()
-		id := a.activeReplayPeriodID()
-		sec := a.replay.section
-		if a.replay.highlightsOpen {
-			sec = "highlights"
-		}
-		return Route{Kind: RouteReplay, ID: id, Section: sec}, true
 	case ScreenSettings:
 		sec := a.set.PageSig.Get()
 		if a.isPhone() {
@@ -484,13 +488,14 @@ func (a *App) VideoReturnRoute() Route {
 	}
 	switch a.rootTab() {
 	case ScreenLibrary:
+		if a.lib.replay {
+			return Route{Kind: RouteReplay, ID: a.activeReplayPeriodID()}
+		}
 		return Route{Kind: RouteLibrary}
 	case ScreenQueue:
 		return Route{Kind: RouteQueue}
 	case ScreenRecognize:
 		return Route{Kind: RouteRecognize}
-	case ScreenReplay:
-		return Route{Kind: RouteReplay, ID: a.activeReplayPeriodID()}
 	}
 	return Route{Kind: RouteHome}
 }
@@ -529,6 +534,15 @@ func (a *App) ApplyHistoryRoute(r Route, fromBrowser bool, stateKey string, vide
 		case RouteRecognize:
 			target = ScreenRecognize
 		}
+		if r.Kind == RouteLibrary && a.lib.replay {
+			idx := 0
+			if s != nil {
+				if k := slices.Index(libraryKinds, s.Library.Kind()); k >= 0 {
+					idx = k
+				}
+			}
+			a.selectLibraryMediaTab(idx, false)
+		}
 		if a.Screen == target {
 			return RouteApplied
 		}
@@ -548,10 +562,10 @@ func (a *App) ApplyHistoryRoute(r Route, fromBrowser bool, stateKey string, vide
 		return RouteApplied
 
 	case RouteReplay:
-		wasOnReplay := a.Screen == ScreenReplay
+		wasOnReplay := a.Screen == ScreenLibrary && a.lib.replay
 		if !wasOnReplay {
 			handled := false
-			if fromBrowser && a.backTo() == ScreenReplay {
+			if fromBrowser && a.backTo() == ScreenLibrary && a.lib.replay {
 				if a.Screen == ScreenAlbum {
 					a.fly.instant = true
 					a.Back()
@@ -563,7 +577,10 @@ func (a *App) ApplyHistoryRoute(r Route, fromBrowser bool, stateKey string, vide
 				}
 			}
 			if !handled {
-				a.goScreen(ScreenReplay, false)
+				a.selectLibraryReplayTab(false)
+				if a.Screen != ScreenLibrary {
+					a.goScreen(ScreenLibrary, false)
+				}
 			}
 		}
 		periodID := strings.TrimSpace(r.ID)

@@ -376,15 +376,15 @@ func (a *App) closeReplayShare() {
 	a.bumpReplayUI()
 }
 
-// replayView is the native ScreenReplay view: Dashboard, Milestones timeline
-// drill-in, or See-All paginated list inside a single ambient scroll stage.
+// replayView renders Replay inside Library's Replay tab: Dashboard, Milestones
+// timeline drill-in, or See-All paginated list inside a single scroll stage.
 func (a *App) replayView() {
 	a.ensureSignals()
 	c := ui.Current()
 
 	// Automatically trigger index -> default period -> months fetches as data arrives.
 	ui.Effect(func() {
-		if a.sig.screen.Get() != ScreenReplay {
+		if a.sig.screen.Get() != ScreenLibrary || !a.isLibraryReplayTracked() {
 			return
 		}
 		_ = a.sig.revServer.Get()
@@ -394,34 +394,21 @@ func (a *App) replayView() {
 		a.ensureReplayLoaded()
 	})
 
-	ui.Show(func() bool {
-		_ = a.sig.revConn.Get()
-		return a.Store != nil && a.Store.Conn.Phase == client.Offline
-	}, func() {
-		a.offlineBanner()
-	})
-
 	padX := func() float32 {
-		if a.isPhone() {
-			return 16
-		}
-		if a.isCompact() {
-			return 20
-		}
-		return 32
+		return a.libraryGutterX()
 	}
 
 	a.bindReplayScrollRestoreEffect(a.scrollState("replay"))
 
-	a.scrollArea("replay", 0, func() {
+	scroll := a.scrollArea("replay", 0, func() {
 		ui.Column().Style(
 			style.Width(style.Fill),
-			style.Align(style.Center),
+			style.Align(style.Start),
 			style.Dynamic(func() style.Attr {
 				return style.Padding(0, padX(), a.pageBottomInset()+36, padX())
 			}),
 		).Children(func() {
-			ui.Column().Style(style.Width(style.Fill), style.MaxWidth(1040), style.MinWidth(0)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.MaxWidth(1120), style.MinWidth(0)).Children(func() {
 				type replayModeKey struct {
 					offline     bool
 					unavailable bool
@@ -472,7 +459,14 @@ func (a *App) replayView() {
 				})
 			})
 		})
-	}).Style(style.Grow(1), style.Width(style.Fill))
+	})
+	scroll.Style(style.Grow(1), style.Width(style.Fill))
+	a.replay.viewport = scroll
+	ui.OnCleanup(func() {
+		if a.replay.viewport == scroll {
+			a.replay.viewport = ui.Element{}
+		}
+	})
 }
 
 func (a *App) replayEmptyState(message string, showSettings bool) {
@@ -502,7 +496,6 @@ func (a *App) replayEmptyState(message string, showSettings bool) {
 }
 
 func (a *App) replayDashboard() {
-	a.replayHeaderBar()
 	a.replayPeriodStrip()
 	// A new account never shares layers with the previous account.
 	ui.DynamicOn(func() string { a.watchReplayRevs(); return a.activeReplayAccount() }, func(string) {
@@ -578,94 +571,24 @@ func (a *App) replayErrorState(errMsg string) {
 	})
 }
 
-func (a *App) replayHeaderBar() {
-	hdr := ui.Row().Key("replay-header").Style(
-		style.Width(style.Fill),
-		// Reserve the same toolbar height while account and share actions load.
-		style.MinHeight(58),
-		style.Padding(12, 0, 10, 0),
-		style.Gap(12),
-		style.Align(style.Center),
-		style.AlignContent(style.Center),
-		style.Justify(style.SpaceBetween),
-		style.Wrap(true),
-	)
-	a.noteReplayLayoutEl("replay-header", hdr)
-	hdr.Children(func() {
-		ui.Row().Style(style.Gap(14), style.Align(style.Center), style.MinWidth(0), style.Shrink(1), style.Wrap(true)).Children(func() {
-			uikit.Display(locales.ReplayTitle(), 28).Style(style.SingleLine(true), style.NoShrink(true))
-			a.replayAccountSwitcher()
-		})
-		ui.DynamicOn(func() *domain.ReplayPeriod {
-			a.watchReplayRevs()
-			if a.Store == nil {
-				return nil
-			}
-			return a.Store.Replay.Periods[a.activeReplayPeriodID()].Data
-		}, func(p *domain.ReplayPeriod) {
-			if p != nil && (p.ListenTimeInMinutes > 0 || p.TopSongs != nil || p.TopArtists != nil) {
-				button(buttonPlain, locales.ReplayShare(), icUpload).Key("replay-share-btn").
-					Style(style.Height(34), style.Radius(radiusFull), style.Padding(0, 14)).
-					OnClick(func() { a.openReplayShare(p.ID, p.Period) })
-			}
-		})
-	})
-}
-
-func (a *App) replayAccountSwitcher() {
-	ui.DynamicOn(func() string {
+func (a *App) replayShareHeaderAction() {
+	ui.DynamicOn(func() *domain.ReplayPeriod {
+		a.watchReplayRevs()
+		_ = a.sig.revConn.Get()
 		_ = a.sig.revServer.Get()
-		if a.Store == nil {
-			return ""
+		if a.Store == nil || a.Store.Client() == nil || a.Store.Conn.Phase == client.Offline || !a.Store.ReplayAvailable() {
+			return nil
 		}
-		accts := a.Store.ReplayAccounts()
-		if len(accts) < 2 {
-			return ""
+		if replayContentSection(a.replay.section) != "" {
+			return nil
 		}
-		var sb strings.Builder
-		for _, ac := range accts {
-			sb.WriteString(ac.ID)
-			sb.WriteByte(':')
-			sb.WriteString(ac.Region)
-			sb.WriteByte(',')
+		return a.Store.Replay.Periods[a.activeReplayPeriodID()].Data
+	}, func(p *domain.ReplayPeriod) {
+		if p != nil && (p.ListenTimeInMinutes > 0 || p.TopSongs != nil || p.TopArtists != nil) {
+			button(buttonPlain, locales.ReplayShare(), icUpload).Key("replay-share-btn").
+				Style(style.Radius(radiusFull), style.Padding(0, 14)).
+				OnClick(func() { a.openReplayShare(p.ID, p.Period) })
 		}
-		return sb.String()
-	}, func(key string) {
-		if key == "" || a.Store == nil {
-			return
-		}
-		accts := a.Store.ReplayAccounts()
-		if len(accts) < 2 {
-			return
-		}
-		labels, tips := replayAccountLabels(accts)
-		findSel := func() int {
-			cur := a.activeReplayAccount()
-			for i, ac := range accts {
-				if ac.ID == cur {
-					return i
-				}
-			}
-			return 0
-		}
-		selSig := ui.NewSignal(findSel())
-		ui.Watch(func() uint64 {
-			return a.sig.revReplayUI.Get() ^ a.sig.revReplay.Get()
-		}, func(_, _ uint64) {
-			if idx := findSel(); selSig.Peek() != idx {
-				selSig.Set(idx)
-			}
-		})
-		ui.Watch(selSig.Get, func(sel, _ int) {
-			if sel < 0 || sel >= len(accts) {
-				return
-			}
-			if accts[sel].ID == a.activeReplayAccount() {
-				return
-			}
-			a.switchReplayAccount(accts[sel].ID)
-		})
-		uikit.SegmentedTips("replay-account-seg", selSig, labels, labels, nil, tips)
 	})
 }
 
@@ -737,7 +660,7 @@ func buildReplayPeriodTabs(idx *domain.ReplayIndex) []replayPeriodTab {
 }
 
 func (a *App) replayPeriodStrip() {
-	ui.Column().Style(style.Width(style.Fill), style.Gap(10), style.Padding(2, 0, 6, 0)).Children(func() {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(10), style.Padding(8, 0, 6, 0)).Children(func() {
 		// Top segmented period strip: All Time, 2026, 2025, 2024...
 		type periodSegKey struct {
 			account string

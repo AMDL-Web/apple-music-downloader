@@ -657,11 +657,11 @@ func TestWallpaperAdaptiveBareInkAndBorderlessTopFeather(t *testing.T) {
 	}
 }
 
-// TestJapaneseLibraryMV1280NoTruncation reproduces blind-review #2 (07):
-// At 1280x800 in Japanese with 3 accounts (JP/CN/US) on the Music Videos tab,
-// neither the count label ("1件のミュージックビデオ") nor the filter placeholder
-// ("MVを絞り込む") may truncate with an ellipsis, and the storefront switcher
-// must stay completely inside 1280 DIP.
+// TestJapaneseLibraryMV1280NoTruncation reproduces blind-review #2 (07) and
+// guards the 5-tab Library toolbar (Albums/Songs/Playlists/Music Videos/Replay)
+// with inline filter count: at 1280x800 in Japanese with 3 accounts (JP/CN/US),
+// the 5th Replay tab, inline count inside the search field, filter placeholder
+// ("MVを絞り込む"), and the storefront switcher must all fit without clipping.
 func TestJapaneseLibraryMV1280NoTruncation(t *testing.T) {
 	// Serial: SetLocale overrides process-wide catalog state.
 
@@ -690,14 +690,9 @@ func TestJapaneseLibraryMV1280NoTruncation(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	wantCount := appleKindCount("music-videos", 1)
-	countRect, ok := tt.Find(wantCount)
+	replayTab, ok := tt.Find(locales.NavReplay())
 	if !ok {
-		t.Fatalf("Japanese MV count %q not found on 1280x800: texts=%v", wantCount, tt.Texts())
-	}
-	countNeeded := a.uiCtx().ShapeText(wantCount, style.Of(style.FontSize(11.5), style.SingleLine(true)), 0).Width
-	if countRect.W+0.5 < countNeeded {
-		t.Fatalf("Japanese MV count %q truncated: boxW=%.1f < needed=%.1f", wantCount, countRect.W, countNeeded)
+		t.Fatalf("Japanese 5th tab %q not found on 1280x800: texts=%v", locales.NavReplay(), tt.Texts())
 	}
 
 	wantPH := locales.LibraryFilterMusicVideos()
@@ -708,10 +703,21 @@ func TestJapaneseLibraryMV1280NoTruncation(t *testing.T) {
 	if !ok {
 		t.Fatalf("Japanese MV filter input %q not found", wantPH)
 	}
+	if filterNode.Bounds.X < replayTab.X+replayTab.W {
+		t.Fatalf("filter field %v overlapped 5th Replay tab %v", filterNode.Bounds, replayTab)
+	}
 	phNeeded := a.uiCtx().ShapeText(wantPH, style.Of(style.FontSize(12.5), style.SingleLine(true)), 0).Width
-	// TextInput has 16px horizontal padding (6 left + 10 right).
-	if filterNode.Bounds.W < phNeeded+16 {
-		t.Fatalf("Japanese MV filter input too narrow for placeholder %q: inputW=%.1f < needed=%.1f", wantPH, filterNode.Bounds.W, phNeeded+16)
+	// TextInput has 12px horizontal padding (6 left + 6 right) beside the inline count badge.
+	if filterNode.Bounds.W < phNeeded+12 {
+		t.Fatalf("Japanese MV filter input too narrow for placeholder %q: inputW=%.1f < needed=%.1f", wantPH, filterNode.Bounds.W, phNeeded+12)
+	}
+
+	countRect, ok := tt.Find("1")
+	if !ok {
+		t.Fatalf("inline count badge \"1\" not found inside filter field: texts=%v", tt.Texts())
+	}
+	if countRect.X < filterNode.Bounds.X+filterNode.Bounds.W-2 {
+		t.Fatalf("inline count badge %v overlapped text input %v", countRect, filterNode.Bounds)
 	}
 
 	usPill, ok := tt.Find("アメリカ合衆国")

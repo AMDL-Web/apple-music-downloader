@@ -11065,25 +11065,25 @@ func (msgs Messages) AccountLibrarySyncTip() string {
 	return Catalog.Format(msgs.locale, "accountLibrarySyncTip", nil)
 }
 
-// AccountAppleLibrary says "Browse library"
+// AccountAppleLibrary says "Personal library"
 // in the language the app shows.
 func AccountAppleLibrary() string {
 	return Catalog.Say("accountAppleLibrary", nil)
 }
 
-// AccountAppleLibrary says "Browse library"
+// AccountAppleLibrary says "Personal library"
 // in the language of msgs.
 func (msgs Messages) AccountAppleLibrary() string {
 	return Catalog.Format(msgs.locale, "accountAppleLibrary", nil)
 }
 
-// AccountAppleLibraryTip says "Browse this account's Apple Music library in the Library tab"
+// AccountAppleLibraryTip says "View this account's library and Replay in the Library tab"
 // in the language the app shows.
 func AccountAppleLibraryTip() string {
 	return Catalog.Say("accountAppleLibraryTip", nil)
 }
 
-// AccountAppleLibraryTip says "Browse this account's Apple Music library in the Library tab"
+// AccountAppleLibraryTip says "View this account's library and Replay in the Library tab"
 // in the language of msgs.
 func (msgs Messages) AccountAppleLibraryTip() string {
 	return Catalog.Format(msgs.locale, "accountAppleLibraryTip", nil)
@@ -11185,13 +11185,13 @@ func (msgs Messages) AccountLibrarySyncFor(name string) string {
 	return Catalog.Format(msgs.locale, "accountLibrarySyncFor", map[string]any{"name": name})
 }
 
-// AccountAppleLibraryFor says "Browse library for {name}"
+// AccountAppleLibraryFor says "Personal library for {name}"
 // in the language the app shows.
 func AccountAppleLibraryFor(name string) string {
 	return Catalog.Say("accountAppleLibraryFor", map[string]any{"name": name})
 }
 
-// AccountAppleLibraryFor says "Browse library for {name}"
+// AccountAppleLibraryFor says "Personal library for {name}"
 // in the language of msgs.
 func (msgs Messages) AccountAppleLibraryFor(name string) string {
 	return Catalog.Format(msgs.locale, "accountAppleLibraryFor", map[string]any{"name": name})

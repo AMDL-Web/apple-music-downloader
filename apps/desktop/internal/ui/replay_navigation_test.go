@@ -26,7 +26,7 @@ func replayNavigationFixture(t *testing.T) (*App, *ui.Tester, func(func() bool))
 		return func(w http.ResponseWriter, _ *http.Request) { testkit.Reply(w, http.StatusOK, v) }
 	}
 	routes := map[string]http.HandlerFunc{
-		"GET /api/v1/accounts":                                 reply(client.AccountList{Accounts: []client.Account{{ID: "a", Region: "cn", Default: true, Enabled: true, State: client.AccountActive}}}),
+		"GET /api/v1/accounts":                                 reply(client.AccountList{Accounts: []client.Account{{ID: "a", Region: "cn", Default: true, Enabled: true, AppleLibrary: true, State: client.AccountActive}}}),
 		"GET /api/v1/replay/index":                             reply(client.ReplayIndex{AccountID: "a", DefaultPeriodID: "year-2026", Years: []int{2026, 2025}}),
 		"GET /api/v1/replay/periods/year-2026/views/top-songs": reply(client.ReplayViewPage{PeriodID: "year-2026", ReplayView: client.ReplayView{Name: "top-songs", Count: 1, Items: []client.ReplayEntry{{Rank: 1, Item: client.ReplayMediaRef{Type: "songs", ID: "11", Name: "Detail song"}}}}}),
 	}
@@ -42,7 +42,7 @@ func replayNavigationFixture(t *testing.T) (*App, *ui.Tester, func(func() bool))
 	t.Cleanup(tt.Close)
 	until := func(cond func() bool) { t.Helper(); run(func() bool { tt.Frame(); return cond() }) }
 	until(a.Store.ReplayAvailable)
-	a.Go(ScreenReplay)
+	a.openReplayScreen()
 	until(func() bool { return tt.HasText("10,093") && tt.HasText("Song 1") && a.Store.Replay.Months[2026].Loaded })
 	tt.Advance(time.Second)
 	return a, tt, until
@@ -110,5 +110,59 @@ func TestReplayCachedPeriodFollowsTabDirection(t *testing.T) {
 		if moved < 2 {
 			t.Errorf("year %s should come from the selected side, x=%v", tc.year, positions)
 		}
+	}
+}
+
+func TestLibraryReplayTabSwitchZeroJitterAndCleansOverlays(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt, _ := replayNavigationFixture(t)
+
+	// Start on Replay tab inside Library.
+	replayTabBefore, ok := tt.Find(locales.NavReplay())
+	if !ok {
+		t.Fatalf("missing Replay tab inside Library: %v", tt.Texts())
+	}
+	if !tt.HasText(locales.ReplayShare()) || tt.HasText(locales.LibrarySyncNow()) {
+		t.Fatalf("Replay tab header should show Share and hide Sync now: %v", tt.Texts())
+	}
+	if r, ok := a.CurrentRoute(); !ok || r.Hash() != "#/library/replay/year-2026" {
+		t.Fatalf("Replay tab route = (%+v, %v), hash=%q", r, ok, r.Hash())
+	}
+
+	// Switch Replay -> Albums via segmented tab -> 0px vertical shift and header swaps Share -> Sync now.
+	if err := tt.Click(locales.SearchGroupAlbums()); err != nil {
+		t.Fatalf("click Albums tab: %v", err)
+	}
+	tt.Advance(time.Second)
+	if a.libraryReplayActive() {
+		t.Fatalf("switching to Albums left replay=%v", a.lib.replay)
+	}
+	if !tt.HasText(locales.LibrarySyncNow()) || tt.HasText(locales.ReplayShare()) {
+		t.Fatalf("Albums tab header should show Sync now and hide Share: %v", tt.Texts())
+	}
+	if r, ok := a.CurrentRoute(); !ok || r.Hash() != "#/library" {
+		t.Fatalf("Albums tab route = (%+v, %v), hash=%q", r, ok, r.Hash())
+	}
+	replayTabAfter, ok := tt.Find(locales.NavReplay())
+	if !ok {
+		t.Fatal("Replay tab disappeared after switching to Albums")
+	}
+	if dy := replayTabAfter.Y - replayTabBefore.Y; dy < -0.5 || dy > 0.5 {
+		t.Fatalf("segmented bar shifted vertically between Replay and Albums: before=%v after=%v (dy=%.2f)", replayTabBefore, replayTabAfter, dy)
+	}
+
+	// Re-enter Replay, open Share overlay, and verify leaving Library dismisses it cleanly.
+	if err := tt.Click(locales.NavReplay()); err != nil {
+		t.Fatalf("click Replay tab: %v", err)
+	}
+	tt.Advance(time.Second)
+	a.replay.shareOpen = true
+	a.bumpReplayUI()
+	tt.Frame()
+	a.Go(ScreenHome)
+	tt.Frame()
+	if a.replay.shareOpen {
+		t.Fatal("leaving Library did not dismiss Replay share modal")
 	}
 }

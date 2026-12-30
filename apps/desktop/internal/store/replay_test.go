@@ -21,10 +21,11 @@ func TestReplayAvailableAndAccounts(t *testing.T) {
 	}
 
 	s.Server.Accounts = []client.Account{
-		{ID: "disabled", Enabled: false, State: client.AccountActive},
-		{ID: "needs-login", Enabled: true, NeedsLogin: true, State: client.AccountActive},
-		{ID: "locked", Enabled: true, Locked: true, State: client.AccountActive},
-		{ID: "missing", Enabled: true, State: client.AccountMissing},
+		{ID: "disabled", Enabled: false, AppleLibrary: true, State: client.AccountActive},
+		{ID: "library-off", Enabled: true, AppleLibrary: false, State: client.AccountActive},
+		{ID: "needs-login", Enabled: true, AppleLibrary: true, NeedsLogin: true, State: client.AccountActive},
+		{ID: "locked", Enabled: true, AppleLibrary: true, Locked: true, State: client.AccountActive},
+		{ID: "missing", Enabled: true, AppleLibrary: true, State: client.AccountMissing},
 	}
 	if s.ReplayAvailable() {
 		t.Fatal("ineligible accounts should not report ReplayAvailable")
@@ -34,10 +35,10 @@ func TestReplayAvailableAndAccounts(t *testing.T) {
 	}
 
 	s.Server.Accounts = append(s.Server.Accounts, client.Account{
-		ID: "ok-cn", Region: "cn", Enabled: true, State: client.AccountActive,
+		ID: "ok-cn", Region: "cn", Enabled: true, AppleLibrary: true, State: client.AccountActive,
 	})
 	if !s.ReplayAvailable() {
-		t.Fatal("active unlocked enabled account should report ReplayAvailable")
+		t.Fatal("active unlocked enabled personal-library account should report ReplayAvailable")
 	}
 	if got := s.ReplayAccounts(); len(got) != 1 || got[0].ID != "ok-cn" {
 		t.Fatalf("ReplayAccounts = %+v, want [ok-cn]", got)

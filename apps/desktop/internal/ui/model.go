@@ -707,6 +707,7 @@ func (a *App) dismissScreenDialogs(prev, next Screen) {
 		if a.lib.bulkOpen != nil && a.lib.bulkOpen.Peek() {
 			a.lib.bulkOpen.Set(false)
 		}
+		a.leaveReplayTabState()
 	case ScreenSettings:
 		if a.Store != nil {
 			a.Store.DismissMediaCDNCheck()
@@ -714,11 +715,6 @@ func (a *App) dismissScreenDialogs(prev, next Screen) {
 		a.set.DismissSyncGuide()
 		a.set.Edit.CloseConfirm()
 		a.dismissAccountSectionDialogs()
-	case ScreenReplay:
-		a.closeReplayShare()
-		if a.replay.highlightsOpen {
-			a.closeReplayHighlights(false)
-		}
 	}
 }
 
@@ -820,8 +816,7 @@ func (a *App) enterScreenNow(s Screen, focusHome bool) {
 	a.setScreen(s)
 	if s != ScreenLibrary {
 		a.Store.CloseLibrary()
-	}
-	if s == ScreenReplay {
+	} else if a.lib.replay {
 		a.ensureReplayLoaded()
 	}
 	if s == ScreenHome && focusHome {
@@ -973,7 +968,7 @@ func (a *App) focusAdjacentSidebar(keyed bool) bool {
 		el.Focus(opts)
 		return true
 	}
-	for _, sc := range []Screen{ScreenSettings, ScreenRecognize, ScreenReplay, ScreenLibrary, ScreenQueue, ScreenHome} {
+	for _, sc := range []Screen{ScreenSettings, ScreenRecognize, ScreenLibrary, ScreenQueue, ScreenHome} {
 		if el, ok := a.sidebarNavEl[sc]; ok && el.Valid() {
 			el.Focus(opts)
 			return true
@@ -1039,10 +1034,10 @@ func (a *App) backTo() Screen {
 	return ScreenQueue
 }
 
-// An artist opened from Replay lives on Home's search stage, but its
-// origin stays selected, just like an album opened from the same shelf.
+// An artist opened from Library's Replay tab lives on Home's search stage, but
+// its origin stays selected, just like an album opened from the same shelf.
 func (a *App) navScreen() Screen {
-	if a.Screen == ScreenAlbum || a.Screen == ScreenHome && a.rootTab() == ScreenReplay {
+	if a.Screen == ScreenAlbum || a.Screen == ScreenHome && a.rootTab() == ScreenLibrary {
 		return a.rootTab()
 	}
 	return a.Screen

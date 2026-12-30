@@ -45,7 +45,7 @@ func (a *App) replayHoverMotion(button ui.Element) {
 // focus target separate from the moving graphic.
 func (a *App) replayRecordLink(c replayCover, slot, id string, open func()) func(ui.Element) {
 	from := c.source(slot, id)
-	a.inScreen(ScreenReplay, func() {
+	a.inScreen(ScreenLibrary, func() {
 		a.flySourceCover(c.el, from, c.radius, 1, 0, 0, uikit.LightCoverBorder(), func() string { return c.artwork(a) })
 	})
 	return func(button ui.Element) {
@@ -89,10 +89,10 @@ func (a *App) replayMediaButton(button ui.Element, c replayCover, slot, kind str
 	}
 }
 
-// replayArtistLayers keeps exactly one copy of each layer. The overlay is
-// relative to the entire main pane, clear of both the shelf and the search
-// scroll clips. The ordinary artist view remains the real route and target.
-func (a *App) replayArtistLayers(page func() float32) {
+// libraryArtistLayers keeps exactly one copy of each layer so an artist
+// opened from Library's Replay tab flies over the mounted Library surface
+// cleanly, clear of both shelf and search scroll clips.
+func (a *App) libraryArtistLayers(page func() float32) {
 	f := &a.artistFly
 	artistMounted := func() bool {
 		_ = a.sig.screen.Get()
@@ -103,13 +103,7 @@ func (a *App) replayArtistLayers(page func() float32) {
 	list := ui.Column().Style(style.Grow(1), style.MinHeight(0), style.Width(style.Fill))
 	list.Hidden(func() bool { return artistMounted() && !f.moving })
 	a.styleArtistResults(list)
-	a.replay.viewport = list
-	ui.OnCleanup(func() {
-		if a.replay.viewport == list {
-			a.replay.viewport = ui.Element{}
-		}
-	})
-	list.Children(a.replayView)
+	list.Children(func() { a.libraryScreen(a.compact) })
 	ui.Show(artistMounted, func() {
 		surface := ui.Column().Style(replayFill())
 		a.replay.artistSurface = surface

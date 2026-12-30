@@ -87,16 +87,6 @@ func (a *App) View() {
 		}
 	})
 
-	// Redirect away from Replay if no Replay-eligible account remains.
-	ui.Watch(func() bool {
-		_ = a.sig.revServer.Get()
-		return a.sig.screen.Get() == ScreenReplay && a.Store.Server.Accounts != nil && !a.Store.ReplayAvailable()
-	}, func(leave, _ bool) {
-		if leave {
-			a.Go(ScreenHome)
-		}
-	})
-
 	// Release a deferred first entry into Settings the moment its initial
 	// Server/Config snapshot arrives (or if the backend becomes unreachable).
 	ui.OnCleanup(a.cancelSettingsWarm)

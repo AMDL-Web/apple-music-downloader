@@ -50,7 +50,7 @@ func runGPUDiffReplay(sess *gpuDiffSession, theme string) {
 			Item: client.ReplayMediaRef{ID: fmt.Sprintf("artist-%d", i), Type: "artists", Name: fmt.Sprintf("Artist %02d", i), ArtworkURL: abridged.Months[i-1].TopArtists[0].ArtworkURL},
 		})
 	}
-	a.Store.Server.Accounts = []client.Account{{ID: p.AccountID, Region: p.Storefront, Default: true, Enabled: true, State: client.AccountActive}}
+	a.Store.Server.Accounts = []client.Account{{ID: p.AccountID, Region: p.Storefront, Default: true, Enabled: true, AppleLibrary: true, State: client.AccountActive}}
 	a.Store.SetReplayAccount(p.AccountID)
 	state := &a.Store.Replay
 	state.Index = store.ReplayIndexState{Loaded: true, Data: &client.ReplayIndex{
@@ -67,7 +67,7 @@ func runGPUDiffReplay(sess *gpuDiffSession, theme string) {
 	state.Periods[m.ID] = store.ReplayPeriodState{PeriodID: m.ID, Loaded: true, Data: &client.ReplayPeriod{
 		ID: m.ID, Period: "month", Year: m.Year, Month: m.Month, ListenTimeInMinutes: m.ListenTimeInMinutes, TopSongs: p.TopSongs,
 	}}
-	a.Go(ScreenReplay)
+	a.openReplayScreen()
 	const w, h = 1280, 800
 	tt := ui.NewTester(a.View, w, h)
 	defer tt.Close()
@@ -80,7 +80,7 @@ func runGPUDiffReplay(sess *gpuDiffSession, theme string) {
 		})
 	}
 	gpuDiffSettleWithArt(art, tt, 5)
-	if !tt.HasText(locales.ReplayWatchReel()) || a.Screen != ScreenReplay {
+	if !tt.HasText(locales.ReplayWatchReel()) || !a.libraryReplayActive() {
 		sess.t.Fatal("Replay dashboard did not load")
 	}
 	frame("year", "Year summary with mixed-script artist shelf", locales.ReplayWatchReel(), locales.ReplaySectionTopArtists())

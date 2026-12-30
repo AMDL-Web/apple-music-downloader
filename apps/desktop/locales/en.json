@@ -2336,8 +2336,8 @@
   "accountCancelSignIn": "Cancel sign-in",
   "accountLibrarySync": "Auto-download",
   "accountLibrarySyncTip": "Automatically download new albums added to this Apple Music library",
-  "accountAppleLibrary": "Browse library",
-  "accountAppleLibraryTip": "Browse this account's Apple Music library in the Library tab",
+  "accountAppleLibrary": "Personal library",
+  "accountAppleLibraryTip": "View this account's library and Replay in the Library tab",
   "accountStatusActive": "Active",
   "accountStatusDisabled": "Disabled",
   "accountStatusMissing": "Missing",
@@ -2360,7 +2360,7 @@
       }
     }
   },
-  "accountAppleLibraryFor": "Browse library for {name}",
+  "accountAppleLibraryFor": "Personal library for {name}",
   "@accountAppleLibraryFor": {
     "placeholders": {
       "name": {

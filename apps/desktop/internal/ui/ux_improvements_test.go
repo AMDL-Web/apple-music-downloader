@@ -281,8 +281,8 @@ func TestAppleLibraryFilterAndSuffixStripping(t *testing.T) {
 	}
 	tt := ui.NewTester(a.View, 1280, 800)
 	tt.Frame()
-	if !tt.HasText("2 albums") {
-		t.Errorf("missing total count '2 albums': %q", tt.Texts())
+	if !tt.HasText("2") {
+		t.Errorf("missing inline total count '2': %q", tt.Texts())
 	}
 	if tt.HasText("Idol - Single") || !tt.HasText("Idol") || !tt.HasText("YOASOBI · Single") {
 		t.Errorf("did not strip - Single suffix cleanly: %q", tt.Texts())
@@ -292,7 +292,7 @@ func TestAppleLibraryFilterAndSuffixStripping(t *testing.T) {
 	}
 	tt.Type("yorushika")
 	tt.Frame()
-	if !tt.HasText("1 of 2 albums") || tt.HasText("Idol") || !tt.HasText("Elma") {
+	if !tt.HasText("1/2") || tt.HasText("Idol") || !tt.HasText("Elma") {
 		t.Errorf("filter did not narrow list cleanly: %q", tt.Texts())
 	}
 }

@@ -680,9 +680,10 @@ func (a *App) artistBackCopy() artistBackCopy {
 			case ScreenQueue:
 				return artistBackCopy{locales.NavQueue(), locales.NavQueue()}
 			case ScreenLibrary:
+				if a.isLibraryReplay() {
+					return artistBackCopy{locales.NavReplay(), locales.NavReplay()}
+				}
 				return artistBackCopy{locales.NavLibrary(), locales.NavLibrary()}
-			case ScreenReplay:
-				return artistBackCopy{locales.NavReplay(), locales.NavReplay()}
 			case ScreenRecognize:
 				return artistBackCopy{locales.NavRecognize(), locales.NavRecognize()}
 			case ScreenSettings:

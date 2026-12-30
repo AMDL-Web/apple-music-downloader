@@ -300,9 +300,10 @@ func (a *App) backLabel() string {
 	case ScreenSettings:
 		return locales.NavSettings()
 	case ScreenLibrary:
+		if a.isLibraryReplay() {
+			return locales.NavReplay()
+		}
 		return locales.NavLibrary()
-	case ScreenReplay:
-		return locales.NavReplay()
 	case ScreenRecognize:
 		return locales.NavRecognize()
 	}
@@ -2543,7 +2544,7 @@ func (a *App) openArtistDirectFrom(h client.SearchHit, storefront string, source
 		a.savedHomeView = nil
 	}
 	a.Store.OpenArtistIn(h, storefront)
-	if prev == ScreenReplay && source != nil && source.el.Valid() && h.ArtworkURL != "" && a.PageMotion && !a.replayReduceMotion() && !a.isPhoneNow() {
+	if prev == ScreenLibrary && a.isLibraryReplay() && source != nil && source.el.Valid() && h.ArtworkURL != "" && a.PageMotion && !a.replayReduceMotion() && !a.isPhoneNow() {
 		a.beginMotionCapture("Artist open", 800*time.Millisecond)
 		f := &a.artistFly
 		f.instant, f.moving = false, true

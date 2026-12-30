@@ -17,6 +17,4 @@ const (
 	ScreenLibrary
 	// ScreenRecognize identifies songs from audio clips.
 	ScreenRecognize
-	// ScreenReplay shows Apple Music Replay summaries and Highlight Reels.
-	ScreenReplay
 )

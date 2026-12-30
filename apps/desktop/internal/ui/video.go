@@ -231,7 +231,8 @@ func (a *App) openVideoPreviewFrom(h client.SearchHit, account string, back Rout
 		case RouteRecognize:
 			origin.screen = ScreenRecognize
 		case RouteReplay:
-			origin.screen = ScreenReplay
+			a.selectLibraryReplayTab(false)
+			origin.screen = ScreenLibrary
 		case RouteArtist:
 			if back.ID != "" {
 				origin = navEntry{kind: navEntryArtist, screen: ScreenHome, storefront: back.Storefront,
