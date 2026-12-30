@@ -186,11 +186,35 @@ BEFORE_BIN="$RUN_TMP_HOST/amdl-desktop-before${BIN_EXT}"
 build_bin() {
   local dir="$1"
   local out="$2"
-  if [[ ${#GO_BUILD_FLAGS_ARR[@]} -gt 0 ]]; then
-    (cd "$dir" && "$GO_BIN" build "${GO_BUILD_FLAGS_ARR[@]}" -o "$out" ./apps/desktop)
-  else
-    (cd "$dir" && "$GO_BIN" build -o "$out" ./apps/desktop)
-  fi
+  local flags=()
+  local tags=""
+  local i=0
+  while [[ $i -lt ${#GO_BUILD_FLAGS_ARR[@]} ]]; do
+    local arg="${GO_BUILD_FLAGS_ARR[$i]}"
+    case "$arg" in
+      -tags=*|--tags=*)
+        local v="${arg#*=}"
+        [[ -n "$v" ]] && tags="${tags:+${tags},}${v}"
+        ;;
+      -tags|--tags)
+        if [[ $((i + 1)) -lt ${#GO_BUILD_FLAGS_ARR[@]} ]]; then
+          i=$((i + 1))
+          local v="${GO_BUILD_FLAGS_ARR[$i]}"
+          [[ -n "$v" ]] && tags="${tags:+${tags},}${v}"
+        fi
+        ;;
+      *)
+        flags+=("$arg")
+        ;;
+    esac
+    i=$((i + 1))
+  done
+  case ",${tags}," in
+    *,mygo_nowebview,*) ;;
+    *) tags="${tags:+${tags},}mygo_nowebview" ;;
+  esac
+  flags+=("-tags=${tags}")
+  (cd "$dir" && "$GO_BIN" build "${flags[@]}" -o "$out" ./apps/desktop)
 }
 
 T_BUILD_START="$(now_ms)"

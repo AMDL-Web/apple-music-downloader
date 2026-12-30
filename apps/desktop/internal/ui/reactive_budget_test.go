@@ -85,6 +85,9 @@ func assertZeroDiagnostics(t *testing.T, tt *ui.Tester, label string) {
 	if sw := tt.StoreWrites(); len(sw) > 0 {
 		t.Errorf("[%s] StoreWrites (%d): %v", label, len(sw), sw)
 	}
+	if dm := tt.DisposedMemos(); len(dm) > 0 {
+		t.Errorf("[%s] DisposedMemos (%d): %v", label, len(dm), dm)
+	}
 }
 
 func settleTester(tt *ui.Tester) {
@@ -662,6 +665,48 @@ func TestTrackRowAdjacentNextLitBorderUpdatesUnderItemRev(t *testing.T) {
 		t.Errorf("Track One's bottom border did not restore after Track Two completed under itemRev")
 	}
 	assertZeroDiagnostics(t, tt, "adjacent-next-lit")
+}
+
+// TestReactiveBudgetEmbeddedTagToggleO1 verifies that toggling a single
+// embedded tag in TagSettings wakes O(1) bindings via ui.NewSet rather than
+// re-evaluating all ~30 tag cells.
+func TestReactiveBudgetEmbeddedTagToggleO1(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, run := demoApp(t)
+	a.GoSettings("files")
+	tt := stillTester(a.View, 1280, 1750)
+	t.Cleanup(tt.Close)
+	tt.Frame()
+	run(func() bool { return a.Store.Config.Values != nil })
+	settleTester(tt)
+
+	const key = "download.disabled_tags"
+	sig := a.sig.configSigs[key]
+	if sig == nil {
+		t.Fatalf("missing config signal for %s", key)
+	}
+	// Pre-populate one disabled tag so the Reset button is already mounted
+	// (isolating steady-state single-tag toggle fanout).
+	sig.Set([]any{"ALBUMSORT"})
+	tt.Frame()
+
+	before := tt.Stats()
+	sig.Set([]any{"ALBUMSORT", "ARTISTSORT"})
+	tt.Frame()
+	d := statsDelta(before, tt.Stats())
+	t.Logf("single tag toggle delta: made=%d bindings=%d restyled=%d", d.Made, d.Bindings, d.Restyled)
+	if d.Made != 0 {
+		t.Errorf("single tag toggle rebuilt %d elements (want 0)", d.Made)
+	}
+	// Without ui.NewSet, ~30 tag cells × 2 bindings (Checked + LiveOpacity) wake
+	// (~60+ bindings). With ui.NewSet, only WatchFunc + 1 toggled tag + counter
+	// + reset Show wake (<= 10 bindings).
+	if d.Bindings > 10 {
+		t.Errorf("single tag toggle woke %d bindings (want <= 10 O(1) via ui.NewSet)", d.Bindings)
+	}
+	assertZeroDiagnostics(t, tt, "embedded-tag-set-o1")
 }
 
 // BenchmarkSyncProgressTick observes per-tick reactive + frame latency on the

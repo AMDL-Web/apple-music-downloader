@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"reflect"
 
 	"github.com/egoist/mygo/ui"
@@ -8,6 +10,7 @@ import (
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
+	"amdl/internal/client"
 	"amdl/internal/domain"
 )
 
@@ -114,6 +117,9 @@ type appSignals struct {
 	revOmni            *ui.Signal[uint64]
 	revLibrary         *ui.Signal[uint64]
 	revServer          *ui.Signal[uint64]
+	revStatus          *ui.Signal[uint64]
+	serverStructHash   [32]byte
+	serverStructReady  bool
 	noLocalAccount     *ui.Signal[bool]
 	librarySyncBusy    *ui.Signal[bool]
 	syncMasterUnloaded *ui.Signal[bool]
@@ -271,6 +277,11 @@ func (a *App) ensureSignals() {
 	a.sig.revOmni = ui.NewSignal(uint64(1))
 	a.sig.revLibrary = ui.NewSignal(uint64(1))
 	a.sig.revServer = ui.NewSignal(uint64(1))
+	a.sig.revStatus = ui.NewSignal(uint64(1))
+	if a.Store != nil {
+		a.sig.serverStructHash = a.serverStructuralDigest()
+		a.sig.serverStructReady = true
+	}
 	a.sig.noLocalAccount = ui.NewSignal(a.computeLocalAccountMissing())
 	a.sig.librarySyncBusy = ui.NewSignal(a.computeLibrarySyncBusy())
 	a.sig.syncMasterUnloaded = ui.NewSignal(a.computeSyncMasterUnloaded())
@@ -798,7 +809,10 @@ func (a *App) flushStoreDelta(delta store.DirtyDelta) {
 			bumpSignal(a.sig.revLibrary)
 		}
 		if mask&store.DirtyServer != 0 {
-			bumpSignal(a.sig.revServer)
+			bumpSignal(a.sig.revStatus)
+			if a.serverStructuralChanged() || delta.Reset {
+				bumpSignal(a.sig.revServer)
+			}
 			a.sig.noLocalAccount.Set(a.computeLocalAccountMissing())
 			a.sig.librarySyncBusy.Set(a.computeLibrarySyncBusy())
 			a.sig.syncMasterUnloaded.Set(a.computeSyncMasterUnloaded())
@@ -909,6 +923,120 @@ func (a *App) flushStoreDelta(delta store.DirtyDelta) {
 		// Reconcile mounted bounded ui.Store lists only for their dirty domains.
 		a.reconcileBoundedLists(mask, delta.AllJobs || delta.Reset)
 	})
+}
+
+// serverStructuralDigest hashes the non-telemetry portion of Store's server
+// state so periodic status-board telemetry ticks (Errors, Active samples,
+// System.Jobs/Pools/UptimeSeconds, Stats) update revStatus without waking the
+// ~30 unrelated RevServer() Show/Text bindings across Settings and Sidebar.
+func (a *App) serverStructuralDigest() [32]byte {
+	if a.Store == nil {
+		return [32]byte{}
+	}
+	s := a.Store
+	sv := &s.Server
+	var sysCopy *client.SystemInfo
+	if sv.System != nil {
+		cp := *sv.System
+		cp.UptimeSeconds = 0
+		cp.Jobs = struct {
+			Workers         int `json:"workers"`
+			Active          int `json:"active"`
+			QueueDepth      int `json:"queue_depth"`
+			QueueCapacity   int `json:"queue_capacity"`
+			RecoveryBacklog int `json:"recovery_backlog"`
+		}{}
+		cp.Pools = struct {
+			Downloads       int `json:"downloads"`
+			Decrypts        int `json:"decrypts"`
+			WrapperRequests int `json:"wrapper_requests"`
+		}{}
+		sysCopy = &cp
+	}
+	snap := struct {
+		ReadReady          bool
+		ServerInvSeq       uint64
+		ServerDirtyDomains store.ServerDomain
+		ServerStale        bool
+		ServerSystemStale  bool
+		AccountsInvSeq     uint64
+		AccountsStale      bool
+		AccountsKnown      bool
+		FailedDomains      store.ServerDomain
+		Health             *client.Health
+		HealthErr          string
+		System             *client.SystemInfo
+		SystemErr          string
+		Wrapper            *client.WrapperStatus
+		WrapperErr         string
+		Accounts           []client.Account
+		Sync               *client.LibrarySync
+		SyncErr            string
+		Hooks              *client.Hooks
+		HooksErr           string
+		HookPresets        []client.HookPreset
+		Rules              *client.Rules
+		RulesErr           string
+		RuleCatalog        []client.RuleProcessor
+		Startup            *store.Startup
+		StorageProbe       store.StorageProbeState
+		Upgrades           store.UpgradesState
+		UpgradesNeedsLoad  bool
+		UpgradesStale      bool
+		UpgradesPolling    bool
+		DeviceSlots        store.DeviceSlotsState
+		AccountSubs        map[string]store.AccountSubState
+		AccountChanging    bool
+	}{
+		ReadReady:          !sv.Read.IsZero(),
+		ServerInvSeq:       sv.InvSeq(),
+		ServerDirtyDomains: sv.DirtyDomains(),
+		ServerStale:        sv.Stale(),
+		ServerSystemStale:  sv.SystemStale(),
+		AccountsInvSeq:     s.AccountsInvSeq(),
+		AccountsStale:      s.AccountsStale(),
+		AccountsKnown:      s.AccountsKnown(),
+		FailedDomains:      sv.FailedDomains,
+		Health:             sv.Health,
+		HealthErr:          sv.HealthErr,
+		System:             sysCopy,
+		SystemErr:          sv.SystemErr,
+		Wrapper:            sv.Wrapper,
+		WrapperErr:         sv.WrapperErr,
+		Accounts:           sv.Accounts,
+		Sync:               sv.Sync,
+		SyncErr:            sv.SyncErr,
+		Hooks:              sv.Hooks,
+		HooksErr:           sv.HooksErr,
+		HookPresets:        sv.HookPresets,
+		Rules:              sv.Rules,
+		RulesErr:           sv.RulesErr,
+		RuleCatalog:        sv.RuleCatalog,
+		Startup:            sv.Startup,
+		StorageProbe:       sv.StorageProbe,
+		Upgrades:           s.Upgrades,
+		UpgradesNeedsLoad:  s.Upgrades.NeedsLoad(),
+		UpgradesStale:      s.Upgrades.Stale(),
+		UpgradesPolling:    s.Upgrades.Polling(),
+		DeviceSlots:        s.DeviceSlots,
+		AccountSubs:        s.AccountSubs,
+		AccountChanging:    s.AccountChanging(),
+	}
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		// Fail open on unexpected marshal error so UI updates are never dropped.
+		a.sig.serverStructReady = false
+		return [32]byte{}
+	}
+	return sha256.Sum256(raw)
+}
+
+func (a *App) serverStructuralChanged() bool {
+	next := a.serverStructuralDigest()
+	changed := !a.sig.serverStructReady || next != a.sig.serverStructHash
+	a.sig.serverStructHash = next
+	a.sig.serverStructReady = a.Store != nil
+	return changed
 }
 
 // syncSearchSel mirrors search selection and artist-layer state into targeted

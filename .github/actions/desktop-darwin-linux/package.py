@@ -36,6 +36,20 @@ def parse_main_flag():
     raise SystemExit(f"Invalid MAIN flag: {raw!r}")
 
 
+def with_build_tag(goflags, tag):
+    """Merge tag into GOFLAGS's -tags= flag while preserving existing flags/tags."""
+    other, tags = [], []
+    for flag in (goflags or "").split():
+        if flag.startswith("-tags=") or flag.startswith("--tags="):
+            tags.extend(t for t in flag.split("=", 1)[1].split(",") if t)
+        else:
+            other.append(flag)
+    if tag not in tags:
+        tags.append(tag)
+    other.append(f"-tags={','.join(tags)}")
+    return " ".join(other)
+
+
 def validate_build_date(date):
     if not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", date):
         raise SystemExit("Invalid build identity")
@@ -108,7 +122,9 @@ def build():
         stream.flush()
         env = dict(os.environ, AMDL_DARWIN_RC_DIR=str(work),
                    AMDL_SIGNING_FD=f"/proc/{os.getpid()}/fd/{stream.fileno()}",
-                   DESKTOP_VERSION=version[1:], MYGO_LDFLAGS=flags, MYGO_UPDATER_DELTAS="0",
+                   DESKTOP_VERSION=version[1:],
+                   GOFLAGS=with_build_tag(os.environ.get("GOFLAGS", ""), "mygo_nowebview"),
+                   MYGO_LDFLAGS=flags, MYGO_UPDATER_DELTAS="0",
                    MYGO_UPDATER_PRIVATE_KEY=private, MACOS_PROVISIONING_PROFILE=str(profile),
                    MACOS_SHARE_EXTENSION=str(work / EXT))
         if updates_url is not None:
