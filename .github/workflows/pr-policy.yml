@@ -1,7 +1,7 @@
 name: PR Policy
 
 on:
-  pull_request:
+  pull_request_target:
     types:
       - opened
       - edited
@@ -11,53 +11,71 @@ on:
       - unlabeled
       - ready_for_review
       - converted_to_draft
+  pull_request:
+    paths:
+      - '.github/workflows/pr-policy.yml'
+      - '.github/scripts/issue-intake/review-gate.mjs'
+      - '.github/scripts/pr-ui-evidence.mjs'
+  pull_request_review:
+    types:
+      - submitted
+      - dismissed
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Pull request number to evaluate and publish pr-policy status'
+        required: true
+        type: number
 
 permissions: {}
 
 concurrency:
-  group: pr-policy-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: pr-policy-${{ github.event.pull_request.number || inputs.pr_number }}
+  cancel-in-progress: false
 
 jobs:
-  # Required check on `main`:
-  # 1. Blocks any PR carrying the `do-not-merge` label.
-  # 2. Blocks auto-opened issue-intake / `lyjw131[bot]` PRs (`intake/*`,
-  #    `intake: auto-pr`, or author `lyjw131[bot]`) until they are Ready for
-  #    Review AND carry at least one non-bot human maintainer APPROVED review
-  #    (carried over across verified `lyjw131[bot]` / maintainer follow-up
-  #    commits such as review fixes or main syncs, while still blocking any
-  #    CHANGES_REQUESTED, manual DISMISSED, force-push, or untrusted commits).
-  # 3. Ensures Ready PRs touching visible UI surfaces embed real visual
-  #    evidence in the PR description (or declare a `no-visual-change` waiver).
-  pr-policy:
+  # Evaluates merge/review gate + UI visual evidence on live PR state and
+  # publishes a single authoritative `pr-policy` Commit Status (`statuses: write`,
+  # attributed to `github-actions[bot]` / app_id 15368) on the PR's current head SHA.
+  # Using Commit Statuses instead of manual `GITHUB_TOKEN` CheckRuns avoids
+  # CheckSuite attribution mismatches ("Check runs created with GITHUB_TOKEN stay Expected")
+  # and eliminates duplicate/conflicting `pr-policy` records on simultaneous events.
+  evaluate-pr-policy:
+    name: Evaluate PR Policy
+    if: >-
+      (
+        github.event_name != 'pull_request' ||
+        github.event.pull_request.head.repo.full_name == github.repository
+      ) &&
+      (
+        github.event_name != 'pull_request_review' ||
+        (
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.review.user.type == 'User' &&
+          (
+            github.event.action == 'dismissed' ||
+            github.event.review.state == 'approved' ||
+            github.event.review.state == 'changes_requested'
+          )
+        )
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
+      statuses: write
     steps:
-      - name: Checkout trusted main branch
+      - name: Checkout policy scripts (trusted main, or same-repo self-test ref)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: main
+          ref: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.sha || 'main' }}
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Evaluate merge & review gate
-        timeout-minutes: 2
+      - name: Evaluate and publish pr-policy status
+        timeout-minutes: 3
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HAS_DO_NOT_MERGE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'do-not-merge') }}
-        run: |
-          if [ -f .github/scripts/issue-intake/review-gate.mjs ]; then
-            node .github/scripts/issue-intake/review-gate.mjs check
-          elif [ "$HAS_DO_NOT_MERGE_LABEL" = "true" ]; then
-            echo "::error::This PR carries the do-not-merge label. Remove the label before merging."
-            exit 1
-          fi
-
-      - name: Check UI visual evidence
-        timeout-minutes: 2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node .github/scripts/pr-ui-evidence.mjs
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+        run: node .github/scripts/issue-intake/review-gate.mjs publish

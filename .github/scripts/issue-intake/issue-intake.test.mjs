@@ -96,7 +96,14 @@ import {
   validateReproTestInput,
 } from './sandbox-guard.mjs';
 import { validateCaseSummarySchema } from './session-store.mjs';
-import { evaluateReviewGate, isAutoIntakePr } from './review-gate.mjs';
+import {
+  combinePrPolicyResults,
+  evaluateReviewGate,
+  executePublishFlow,
+  formatStatusDescription,
+  isAutoIntakePr,
+  publishPrPolicyStatus,
+} from './review-gate.mjs';
 import { resolveAnalyzeTarget, runTriage, verifyDeterministicAttackTargets } from './triage.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1082,6 +1089,100 @@ test('review-gate: blocks do-not-merge label and enforces human maintainer appro
     evaluateReviewGate({ pr: humanIntakePr, reviews: validReviews }).reasonCode,
     'AUTO_PR_REVIEW_REQUIRED',
   );
+
+  // External fork PR naming its fork branch `intake/*` is not classified as internal auto-intake PR
+  const forkSpoofPr = {
+    draft: false,
+    user: { login: 'external-contributor', type: 'User' },
+    head: { ref: 'intake/spoof', sha: headSha, repo: { full_name: 'external-contributor/apple-music-downloader' } },
+    base: { ref: 'main', repo: { full_name: 'AMDL-Web/apple-music-downloader' } },
+    labels: [],
+  };
+  assert.equal(isAutoIntakePr(forkSpoofPr), false);
+  assert.equal(evaluateReviewGate({ pr: forkSpoofPr, reviews: [] }).reasonCode, 'STANDARD_PR_PASS');
+});
+
+test('review-gate publish: posts idempotent pr-policy Commit Status (<=140 chars) and overwrites stale green status with error on downstream API failure', async () => {
+  const headSha = 'abcdef0123456789abcdef0123456789abcdef01';
+  const postedStatuses = [];
+
+  const fetchOk = async (url, init = {}) => {
+    const method = init.method || 'GET';
+    const body = init.body ? JSON.parse(init.body) : null;
+    if (method === 'POST' && String(url).endsWith(`/statuses/${headSha}`)) {
+      postedStatuses.push(body);
+      return new Response(JSON.stringify({ id: 9001, ...body }), { status: 201 });
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  const longBlocked = combinePrPolicyResults(
+    { ok: false, reasonCode: 'AUTO_PR_REVIEW_REQUIRED', message: 'A'.repeat(220) },
+    { ok: true, status: 'not_applicable', message: 'No UI files.' },
+  );
+  assert.equal(longBlocked.ok, false);
+  assert.ok(longBlocked.description.length <= 140);
+  assert.equal(formatStatusDescription('X'.repeat(300)).length <= 140, true);
+
+  const pub1 = await publishPrPolicyStatus({
+    repo: 'AMDL-Web/apple-music-downloader',
+    headSha,
+    token: 'tok',
+    state: 'failure',
+    description: longBlocked.description,
+    targetUrl: 'https://github.com/AMDL-Web/apple-music-downloader/actions/runs/123',
+    fetchImpl: fetchOk,
+  });
+  assert.equal(pub1.state, 'failure');
+  assert.equal(postedStatuses.length, 1);
+  assert.equal(postedStatuses[0].context, 'pr-policy');
+  assert.ok(postedStatuses[0].description.length <= 140);
+
+  // Downstream failure after reading PR headSha (e.g. do-not-merge added, then /files returns 403)
+  // MUST overwrite any previous green status on headSha with `state: 'error'` before failing!
+  const failStatuses = [];
+  const fetchFiles403 = async (url, init = {}) => {
+    const u = String(url);
+    const method = init.method || 'GET';
+    if (method === 'GET' && u.endsWith('/pulls/999')) {
+      return new Response(
+        JSON.stringify({
+          number: 999,
+          state: 'open',
+          draft: false,
+          user: { login: 'LYJW131', type: 'User' },
+          head: { ref: 'fix/demo', sha: headSha },
+          labels: [{ name: 'do-not-merge' }],
+        }),
+        { status: 200 },
+      );
+    }
+    if (method === 'GET' && u.includes('/pulls/999/files')) {
+      return new Response(JSON.stringify({ message: 'Forbidden' }), { status: 403 });
+    }
+    if (method === 'POST' && u.endsWith(`/statuses/${headSha}`)) {
+      const payload = JSON.parse(init.body);
+      failStatuses.push(payload);
+      return new Response(JSON.stringify({ id: 9002, ...payload }), { status: 201 });
+    }
+    return new Response('[]', { status: 200 });
+  };
+
+  await assert.rejects(
+    () =>
+      executePublishFlow({
+        repo: 'AMDL-Web/apple-music-downloader',
+        prNumber: 999,
+        token: 'tok',
+        fetchImpl: fetchFiles403,
+        sleepImpl: async () => {},
+      }),
+    /Failed to fetch PR #999 files \(HTTP 403\)/,
+  );
+  assert.equal(failStatuses.length, 1);
+  assert.equal(failStatuses[0].context, 'pr-policy');
+  assert.equal(failStatuses[0].state, 'error');
+  assert.match(failStatuses[0].description, /PR_POLICY_EVALUATION_ERROR/);
 });
 
 test('multimodal issue images and videos: extracts bare GitHub asset URLs, blocks SSRF, and decodes video contact sheets via ffmpeg', async () => {
@@ -1272,15 +1373,22 @@ test('workflows: issue-intake and pr-policy guard upstream job results and buffe
   assert.match(triageBlock, /timeout-minutes:\s*15/);
 
   const prPolicyYml = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'pr-policy.yml'), 'utf8');
+  assert.match(prPolicyYml, /pull_request_target:/);
+  assert.match(prPolicyYml, /pull_request_review:/);
+  assert.match(prPolicyYml, /workflow_dispatch:/);
+  assert.match(prPolicyYml, /cancel-in-progress:\s*false/);
+  assert.match(prPolicyYml, /evaluate-pr-policy:/);
+  assert.match(prPolicyYml, /statuses:\s*write/);
+  assert.doesNotMatch(prPolicyYml, /checks:\s*write/);
   assert.match(prPolicyYml, /timeout-minutes:\s*10/);
-  assert.match(prPolicyYml, /review-gate\.mjs check/);
-  assert.match(prPolicyYml, /pr-ui-evidence\.mjs/);
-
-  const dnmSyncYml = fs.readFileSync(path.join(repoRoot, '.github', 'workflows', 'do-not-merge-review-sync.yml'), 'utf8');
-  assert.match(dnmSyncYml, /timeout-minutes:\s*10/);
-  assert.match(dnmSyncYml, /github\.event\.review\.user\.type == 'User'/);
-  assert.match(dnmSyncYml, /github\.event\.review\.state == 'approved'/);
-  assert.match(dnmSyncYml, /github\.event\.review\.state == 'changes_requested'/);
+  assert.match(prPolicyYml, /review-gate\.mjs publish/);
+  assert.match(prPolicyYml, /github\.event\.review\.user\.type == 'User'/);
+  assert.match(prPolicyYml, /github\.event\.review\.state == 'approved'/);
+  assert.match(prPolicyYml, /github\.event\.review\.state == 'changes_requested'/);
+  assert.equal(
+    fs.existsSync(path.join(repoRoot, '.github', 'workflows', 'do-not-merge-review-sync.yml')),
+    false,
+  );
 
   // Issue intake supports release_tag backfill with dry-run default and isolates triage
   assert.match(intakeYml, /release_tag:/);
