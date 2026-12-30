@@ -51,10 +51,9 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		col += curr * CurrWeight
 	}
 	col = mix(col, Veil.rgb, Veil.a)
-	n := (fract(52.982919*fract(dot(dst.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0
-	return vec4(clamp(col+vec3(n), vec3(0), vec3(1)), 1)
+	return finishBackdrop(vec4(col, 1.0), dst.xy)
 }
-`)
+` + widgets.BackdropOutput)
 	WallpaperBlur16Veil       = WallpaperBlur16Shader.Uniform("Veil")
 	WallpaperBlur16PrevWeight = WallpaperBlur16Shader.Uniform("PrevWeight")
 	WallpaperBlur16CurrWeight = WallpaperBlur16Shader.Uniform("CurrWeight")
@@ -72,7 +71,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	if bg.a < 1 {
 		return vec4(Veil.rgb * Veil.a, Veil.a)
 	}
-	return finishBackdrop(vec4(mix(bg.rgb, Veil.rgb, Veil.a), 1), dst.xy)
+	return finishBackdrop(vec4(mix(bg.rgb, Veil.rgb, Veil.a), 1), dst.yx)
 }
 `)
 	wallpaperDimVeil = wallpaperDim.Uniform("Veil")

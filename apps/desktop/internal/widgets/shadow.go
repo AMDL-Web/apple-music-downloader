@@ -78,7 +78,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	c := mix(Ground.rgb, ShadowColor.rgb, sa)
 	return finishBackdrop(vec4(c, 1.0), dst.xy)
 }
-` + backdropOutput)
+` + BackdropOutput)
 
 // softShadowBackdrop composites onto an arbitrary live backdrop (wallpaper,
 // radial glow, or translucent offscreen glass card) in float32 before a single
@@ -102,7 +102,7 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	bg := backdropAt(pos)
 	if bg.a >= 0.999 {
 		c := mix(bg.rgb, ShadowColor.rgb, sa)
-		return finishBackdrop(vec4(c, 1.0), dst.xy)
+		return finishBackdrop(vec4(c, 1.0), dst.yx)
 	}
 	// Inside a translucent offscreen layer (e.g. a modal scrim with
 	// wallpaperScrimSurface or a Settings wallpaperGlass card), MyGo blends
@@ -110,7 +110,9 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	// composites in float32 over the wallpaper. Output only the premultiplied
 	// shadow contribution (never re-adding bg) with IGN dither scaled for the
 	// remaining (1 - bg.a) headroom so the layer alpha stays staircase-free.
-	n := (fract(52.982919 * fract(dot(dst.xy, vec2(0.06711056, 0.00583715)))) - 0.5) * (254.0 / 255.0) / 255.0
+	fracA := abs(sa*255.0 - floor(sa*255.0+0.5))
+	maskA := clamp(fracA*250.0, 0.0, 1.0)
+	n := (fract(52.982919*fract(dot(dst.xy, vec2(0.06711056, 0.00583715)))) - 0.5) * maskA * ((254.0 / 255.0) / 255.0)
 	da := clamp(sa + n / max(1.0 - bg.a, 0.25), 0.0, 1.0)
 	return vec4(ShadowColor.rgb * da, da)
 }

@@ -162,12 +162,9 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		c = c + (vec3(l)-c)*lit
 	}
 
-	// Minimal triangular dither to keep smooth dark glass banding-free.
-	h := fract(sin(dot(dst.xy, vec2(12.9898, 78.233))) * 43758.5453)
-	c = clamp(c+(h-0.5)/255.0, vec3(0.0), vec3(1.0))
-	return vec4(c*a, a)
+	return finishBackdrop(vec4(c*a, a), dst.xy)
 }
-`)
+` + widgets.BackdropOutput)
 
 var (
 	dagTime     = deckAlbumGlassShader.Uniform("Time")
