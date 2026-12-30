@@ -81,6 +81,26 @@ func TestConvertSendsTheChosenAlbumsAndProfile(t *testing.T) {
 	}
 }
 
+func TestConvertOffersOriginalOnlyWhereTheFormatTakesIt(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt := convertTestApp(t, nil)
+	waitText(t, tt, "Construção")
+	convertClick(t, tt, locales.ConvertOriginal())
+	if c := a.Settings.Convert; c.Channels != convert.Original {
+		t.Fatalf("Original not kept: %+v", c)
+	}
+	convertClick(t, tt, "MP3")
+	if c := a.Settings.Convert; c.Channels != 2 {
+		t.Fatalf("MP3 kept Original: %+v", c)
+	}
+	_ = tt.Click(locales.ConvertOriginal()) // disabled, so refused or ignored
+	tt.Frame()
+	if c := a.Settings.Convert; c.Channels != 2 {
+		t.Fatalf("MP3 took Original: %+v", c)
+	}
+}
+
 func TestConvertStopsAndLetsTheScreenChange(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)

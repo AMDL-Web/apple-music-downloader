@@ -234,21 +234,24 @@ func (a *App) convertOptions(source func() string, running func() bool) {
 		bitrate, rate    string
 	}
 	formatSig := ui.NewSignal(max(0, slices.Index(formats, p.Format)))
-	channelSig := ui.NewSignal(2 - p.Channels)
+	channels := []int{2, 1, convert.Original}
+	channelSig := ui.NewSignal(slices.Index(channels, p.Channels))
 	bitrateSig := ui.NewSignal(strconv.Itoa(p.Bitrate))
 	rateSig := ui.NewSignal(strconv.Itoa(p.SampleRate))
 	profile := func(c choice) convert.Profile {
 		bitrate, _ := strconv.Atoi(c.bitrate)
 		rate, _ := strconv.Atoi(c.rate)
-		return convert.Profile{Format: formats[c.format], Bitrate: bitrate, SampleRate: rate, Channels: 2 - c.channels}.Fit()
+		return convert.Profile{Format: formats[c.format], Bitrate: bitrate, SampleRate: rate, Channels: channels[c.channels]}.Fit()
 	}
 	current := func() choice {
 		return choice{formatSig.Get(), channelSig.Get(), bitrateSig.Get(), rateSig.Get()}
 	}
 	ui.Watch(current, func(next, _ choice) {
 		p := profile(next)
-		// The encoder may not take the old bitrate with the new choices.
+		// The encoder may not take the old values with the new choices.
+		rateSig.Set(strconv.Itoa(p.SampleRate))
 		bitrateSig.Set(strconv.Itoa(p.Bitrate))
+		channelSig.Set(slices.Index(channels, p.Channels))
 		a.saveConvert(func(c *mode.ConvertSettings) {
 			c.Format, c.Bitrate, c.SampleRate, c.Channels = string(p.Format), p.Bitrate, p.SampleRate, p.Channels
 		})
@@ -266,12 +269,16 @@ func (a *App) convertOptions(source func() string, running func() bool) {
 				return out
 			}).Disabled(running)
 		})
-		rates := make([]settingsChoice, len(convert.SampleRates))
-		for i, r := range convert.SampleRates {
-			rates[i] = settingsChoice{Value: strconv.Itoa(r), Label: strconv.FormatFloat(float64(r)/1000, 'f', -1, 64) + " kHz"}
-		}
-		uikit.SettingsSelect("convert-rate", locales.ConvertSampleRate(), 116, rateSig, rates).Disabled(running)
-		uikit.SettingsSegmentsDisabled("convert-channels", channelSig, []string{locales.ConvertStereo(), locales.ConvertMono()}, func(int) bool { return running() })
+		uikit.SettingsSelectOptions("convert-rate", locales.ConvertSampleRate(), 116, rateSig, ui.SelectBase(rateSig), func() []settingsChoice {
+			var out []settingsChoice
+			for _, r := range formats[formatSig.Get()].SampleRates() {
+				out = append(out, settingsChoice{Value: strconv.Itoa(r), Label: strconv.FormatFloat(float64(r)/1000, 'f', -1, 64) + " kHz"})
+			}
+			return out
+		}).Disabled(running)
+		uikit.SettingsSegmentsDisabled("convert-channels", channelSig, []string{locales.ConvertStereo(), locales.ConvertMono(), locales.ConvertOriginal()}, func(i int) bool {
+			return running() || !slices.Contains(formats[formatSig.Get()].Channels(), channels[i])
+		})
 	})
 	replace := ui.NewSignal(a.convert.replace)
 	ui.Watch(replace.Get, func(next, _ bool) { a.convert.replace = next })
@@ -454,7 +461,7 @@ func (a *App) convertFooter(running func() bool) {
 				_ = rev.Get()
 				return s.ended && s.progress.Done+s.progress.Skipped > 0
 			}, func() {
-				button(buttonPlain, locales.ConvertShow(), icFolder).Key("convert-show").OnClick(func() { a.Act.Reveal(s.runDest) })
+				button(buttonPlain, revealLabel(), icFolder).Key("convert-show").OnClick(func() { a.Act.Reveal(s.runDest) })
 			})
 			ui.DynamicOn(running, func(on bool) {
 				if on {

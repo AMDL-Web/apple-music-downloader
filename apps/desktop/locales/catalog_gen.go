@@ -25237,6 +25237,18 @@ func (msgs Messages) ConvertMono() string {
 	return Catalog.Format(msgs.locale, "convertMono", nil)
 }
 
+// ConvertOriginal says "Original"
+// in the language the app shows.
+func ConvertOriginal() string {
+	return Catalog.Say("convertOriginal", nil)
+}
+
+// ConvertOriginal says "Original"
+// in the language of msgs.
+func (msgs Messages) ConvertOriginal() string {
+	return Catalog.Format(msgs.locale, "convertOriginal", nil)
+}
+
 // ConvertReplace says "Replace existing copies"
 // in the language the app shows.
 func ConvertReplace() string {
@@ -25391,18 +25403,6 @@ func ConvertStop() string {
 // in the language of msgs.
 func (msgs Messages) ConvertStop() string {
 	return Catalog.Format(msgs.locale, "convertStop", nil)
-}
-
-// ConvertShow says "Show in Finder"
-// in the language the app shows.
-func ConvertShow() string {
-	return Catalog.Say("convertShow", nil)
-}
-
-// ConvertShow says "Show in Finder"
-// in the language of msgs.
-func (msgs Messages) ConvertShow() string {
-	return Catalog.Format(msgs.locale, "convertShow", nil)
 }
 
 // ConvertProgress says "{done} of {total} · {name}"

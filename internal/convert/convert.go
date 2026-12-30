@@ -3,8 +3,10 @@
 // versions. It never writes to the source library and records nothing in
 // amdl.db: the copies belong to the user, not to the download engine.
 //
-// Encoding uses the tools of macOS (afconvert) and, for MP3, an installed
-// lame. Elsewhere Formats is empty and the feature stays hidden.
+// The conversion runs in pure Go on every system: decoding, mixing, resampling
+// and the AAC, MP3, FLAC, AIFF and WAV encoders. Where they exist, two better
+// or additional encoders are used instead: afconvert of macOS for AAC, HE-AAC
+// and Apple Lossless, and an installed lame for MP3.
 package convert
 
 import (
@@ -14,7 +16,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -38,8 +39,6 @@ const (
 	WAV   Format = "wav"
 )
 
-var allFormats = []Format{AAC, HEAAC, MP3, ALAC, FLAC, AIFF, WAV}
-
 // Lossy reports whether f takes a bitrate.
 func (f Format) Lossy() bool { return f == AAC || f == HEAAC || f == MP3 }
 
@@ -60,22 +59,101 @@ func (f Format) ext() string {
 // Profile is what every copy of a run is encoded as. Lossless copies are
 // 16-bit, the most every iPod plays.
 type Profile struct {
-	Format     Format
-	Bitrate    int // kbps, for lossy formats
+	Format Format
+	// Bitrate is in kbps, for lossy formats. With Original it is the bitrate
+	// of a stereo song; other layouts get the same per channel.
+	Bitrate    int
 	SampleRate int // Hz
-	Channels   int // 1 or 2
+	Channels   int // 1, 2 or Original
 }
+
+// Original keeps each song's own mono, stereo or 5.1 layout. Any other layout
+// becomes stereo: Apple's ALAC encoder loses channels of 4.0, 6.1 and 7.1.
+const Original = -1
+
+const surround = 6 // 5.1
 
 // DefaultProfile plays on every iPod with a dock connector or later and on
 // every iTunes since version 4.
 var DefaultProfile = Profile{Format: AAC, Bitrate: 128, SampleRate: 44100, Channels: 2}
 
-// SampleRates lists the rates every format takes and iPods play.
-var SampleRates = []int{48000, 44100, 32000, 22050}
+// encoders are the external encoders of a computer. The zero value has the
+// built-in ones only.
+type encoders struct{ afconvert, lame string }
+
+var system = sync.OnceValue(func() encoders {
+	var e encoders
+	if runtime.GOOS == "darwin" {
+		e.afconvert = findTool("afconvert", "/usr/bin")
+	}
+	// An app started from Finder has no Homebrew directories on its PATH.
+	e.lame = findTool("lame", "/opt/homebrew/bin", "/usr/local/bin")
+	return e
+})
+
+// Formats lists the formats this computer can encode.
+func Formats() []Format { return system().formats() }
+
+// SampleRates lists the rates this computer can encode f at, in Hz. None is
+// above 48000, the most iPods play.
+func (f Format) SampleRates() []int { return system().sampleRates(f) }
+
+// Channels lists what Profile.Channels can be for f on this computer.
+func (f Format) Channels() []int { return system().channels(f) }
 
 // Bitrates lists the constant bitrates the encoder of p.Format accepts at
 // p.SampleRate and p.Channels, in kbps, ascending.
-func (p Profile) Bitrates() []int {
+func (p Profile) Bitrates() []int { return p.bitrates() }
+
+// Fit returns p with its bitrate moved to the nearest one its other choices
+// allow, and values unknown or impossible for its format replaced by the
+// defaults.
+func (p Profile) Fit() Profile { return system().fit(p) }
+
+func (e encoders) formats() []Format {
+	if e.afconvert == "" {
+		return []Format{AAC, MP3, FLAC, AIFF, WAV}
+	}
+	return []Format{AAC, HEAAC, MP3, ALAC, FLAC, AIFF, WAV}
+}
+
+func (e encoders) sampleRates(f Format) []int {
+	switch {
+	case f == MP3: // MPEG-1 Layer III
+		return []int{48000, 44100, 32000}
+	case f == AAC && e.afconvert == "":
+		return []int{48000, 44100}
+	}
+	return []int{48000, 44100, 32000, 22050}
+}
+
+func (e encoders) channels(f Format) []int {
+	if f == MP3 || f == AAC && e.afconvert == "" { // two channels at most
+		return []int{2, 1}
+	}
+	return []int{2, 1, Original}
+}
+
+func (e encoders) fit(p Profile) Profile {
+	if !slices.Contains(e.formats(), p.Format) {
+		p.Format = DefaultProfile.Format
+	}
+	if !slices.Contains(e.sampleRates(p.Format), p.SampleRate) {
+		p.SampleRate = DefaultProfile.SampleRate
+	}
+	if !slices.Contains(e.channels(p.Format), p.Channels) {
+		p.Channels = DefaultProfile.Channels
+	}
+	if p.Bitrate <= 0 {
+		p.Bitrate = DefaultProfile.Bitrate
+	}
+	return p.nearestBitrate()
+}
+
+func (p Profile) bitrates() []int {
+	if p.Channels == surround {
+		return p.surroundBitrates()
+	}
 	switch p.Format {
 	case AAC:
 		// What Apple's AAC-LC encoder accepts; it refuses others outright.
@@ -101,29 +179,44 @@ func (p Profile) Bitrates() []int {
 		}
 		return stereo
 	case MP3:
-		if p.SampleRate < 32000 { // MPEG-2 Layer III ends at 160 kbps.
-			return []int{32, 64, 96, 128, 160}
-		}
 		return []int{64, 96, 128, 160, 192, 256, 320}
 	}
 	return nil
 }
 
-// Fit returns p with its bitrate moved to the nearest one its other choices
-// allow, and unknown values replaced by the defaults.
-func (p Profile) Fit() Profile {
-	if !slices.Contains(allFormats, p.Format) {
-		p.Format = DefaultProfile.Format
+func (p Profile) surroundBitrates() []int {
+	switch p.Format {
+	case AAC:
+		switch p.SampleRate {
+		case 32000:
+			return []int{128, 160, 192, 256, 320, 384, 448}
+		case 22050:
+			return []int{96, 128, 160, 192, 256, 320}
+		}
+		return []int{160, 192, 256, 320, 384, 448, 512, 576, 640, 768}
+	case HEAAC:
+		if p.SampleRate == 22050 {
+			return []int{64, 80, 96, 128, 160}
+		}
+		return []int{80, 96, 128, 160, 192}
 	}
-	if !slices.Contains(SampleRates, p.SampleRate) {
-		p.SampleRate = DefaultProfile.SampleRate
+	return nil
+}
+
+// forSource returns p with Original resolved for a song of n channels.
+func (p Profile) forSource(n int) Profile {
+	if p.Channels != Original {
+		return p
 	}
-	if p.Channels != 1 && p.Channels != 2 {
-		p.Channels = DefaultProfile.Channels
+	p.Channels = 2
+	if n == 1 || n == surround {
+		p.Channels = n
 	}
-	if p.Bitrate <= 0 {
-		p.Bitrate = DefaultProfile.Bitrate
-	}
+	p.Bitrate = p.Bitrate * p.Channels / 2
+	return p.nearestBitrate()
+}
+
+func (p Profile) nearestBitrate() Profile {
 	if rates := p.Bitrates(); len(rates) > 0 {
 		best := rates[0]
 		for _, r := range rates {
@@ -135,22 +228,6 @@ func (p Profile) Fit() Profile {
 	}
 	return p
 }
-
-// Formats lists the formats this computer can encode.
-var Formats = sync.OnceValue(func() []Format {
-	if runtime.GOOS != "darwin" || afconvertPath() == "" {
-		return nil
-	}
-	if lamePath() == "" {
-		return slices.DeleteFunc(slices.Clone(allFormats), func(f Format) bool { return f == MP3 })
-	}
-	return allFormats
-})
-
-var afconvertPath = sync.OnceValue(func() string { return findTool("afconvert", "/usr/bin") })
-
-// An app started from Finder has no Homebrew directories on its PATH.
-var lamePath = sync.OnceValue(func() string { return findTool("lame", "/opt/homebrew/bin", "/usr/local/bin") })
 
 func findTool(name string, dirs ...string) string {
 	for _, dir := range dirs {
@@ -203,8 +280,12 @@ func (p Progress) Finished() int { return p.Done + p.Skipped + p.Failed }
 // A track that fails does not stop the others. The error is about the run
 // itself: a bad destination, or ctx's when it is cancelled.
 func Run(ctx context.Context, r Request, report func(Progress)) (Progress, error) {
+	return system().run(ctx, r, report)
+}
+
+func (e encoders) run(ctx context.Context, r Request, report func(Progress)) (Progress, error) {
 	p := Progress{Total: len(r.Tracks)}
-	if !slices.Contains(Formats(), r.Profile.Format) {
+	if !slices.Contains(e.formats(), r.Profile.Format) {
 		return p, errNoEncoder
 	}
 	if st, err := os.Stat(r.Dest); err != nil {
@@ -223,7 +304,7 @@ func Run(ctx context.Context, r Request, report func(Progress)) (Progress, error
 	}
 	defer os.RemoveAll(scratch)
 
-	r.Profile = r.Profile.Fit()
+	r.Profile = e.fit(r.Profile)
 	var (
 		mu    sync.Mutex
 		wg    sync.WaitGroup
@@ -233,7 +314,7 @@ func Run(ctx context.Context, r Request, report func(Progress)) (Progress, error
 		wg.Go(func() {
 			wav := filepath.Join(scratch, strconv.Itoa(i)+".wav")
 			for t := range queue {
-				skipped, err := convertTrack(ctx, r, t, wav)
+				skipped, err := e.convertTrack(ctx, r, t, wav)
 				if ctx.Err() != nil {
 					continue
 				}
@@ -277,7 +358,7 @@ func destPath(dest string, t Track, f Format) string {
 	return filepath.Join(dest, filepath.FromSlash(strings.TrimSuffix(rel, filepath.Ext(rel))+f.ext()))
 }
 
-func convertTrack(ctx context.Context, r Request, t Track, wav string) (skipped bool, err error) {
+func (e encoders) convertTrack(ctx context.Context, r Request, t Track, wav string) (skipped bool, err error) {
 	out := destPath(r.Dest, t, r.Profile.Format)
 	if st, err := os.Lstat(out); err == nil {
 		if !r.Replace {
@@ -288,25 +369,6 @@ func convertTrack(ctx context.Context, r Request, t Track, wav string) (skipped 
 			return false, errors.New("the existing file cannot be replaced")
 		}
 	}
-	channels, err := sourceChannels(ctx, t.Path)
-	if err != nil {
-		return false, err
-	}
-	// Resampling and channel mixing go through PCM: afconvert refuses, or
-	// silently drops a channel, when asked to do them while encoding.
-	depth := "LEI24"
-	if !r.Profile.Format.Lossy() {
-		depth = "LEI16"
-	}
-	args := []string{"-f", "WAVE", "-d", depth + "@" + strconv.Itoa(r.Profile.SampleRate), "-c", strconv.Itoa(r.Profile.Channels)}
-	if channels > r.Profile.Channels {
-		args = append(args, "--mix")
-	}
-	defer os.Remove(wav)
-	if err := run(ctx, afconvertPath(), append(args, t.Path, wav)...); err != nil {
-		return false, err
-	}
-
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		return false, err
 	}
@@ -318,7 +380,7 @@ func convertTrack(ctx context.Context, r Request, t Track, wav string) (skipped 
 	}
 	defer os.RemoveAll(stage)
 	tmp := filepath.Join(stage, "track"+r.Profile.Format.ext())
-	if err := encode(ctx, r.Profile, wav, tmp); err != nil {
+	if err := e.encodeFile(ctx, r.Profile, t.Path, wav, tmp); err != nil {
 		return false, err
 	}
 	if r.CopyTags != nil {
@@ -327,57 +389,6 @@ func convertTrack(ctx context.Context, r Request, t Track, wav string) (skipped 
 		}
 	}
 	return false, os.Rename(tmp, out)
-}
-
-func encode(ctx context.Context, p Profile, wav, out string) error {
-	bps := strconv.Itoa(p.Bitrate * 1000)
-	switch p.Format {
-	case AAC:
-		return run(ctx, afconvertPath(), "-f", "m4af", "-d", "aac", "-b", bps, "-s", "0", "-q", "127", "--soundcheck-generate", wav, out)
-	case HEAAC:
-		return run(ctx, afconvertPath(), "-f", "m4af", "-d", "aach", "-b", bps, "-s", "0", "-q", "127", "--soundcheck-generate", wav, out)
-	case ALAC:
-		return run(ctx, afconvertPath(), "-f", "m4af", "-d", "alac", "--soundcheck-generate", wav, out)
-	case FLAC:
-		return run(ctx, afconvertPath(), "-f", "flac", "-d", "flac", wav, out)
-	case AIFF:
-		return run(ctx, afconvertPath(), "-f", "AIFF", "-d", "BEI16", wav, out)
-	case WAV:
-		return run(ctx, afconvertPath(), "-f", "WAVE", "-d", "LEI16", wav, out)
-	case MP3:
-		mode := "j"
-		if p.Channels == 1 {
-			mode = "m"
-		}
-		return run(ctx, lamePath(), "--silent", "--cbr", "-b", strconv.Itoa(p.Bitrate), "-q", "2", "-m", mode, "--resample", strconv.FormatFloat(float64(p.SampleRate)/1000, 'f', -1, 64), wav, out)
-	}
-	return errNoEncoder
-}
-
-var channelCount = regexp.MustCompile(`Data format:\s+(\d+) ch`)
-
-func sourceChannels(ctx context.Context, path string) (int, error) {
-	out, err := exec.CommandContext(ctx, filepath.Join(filepath.Dir(afconvertPath()), "afinfo"), path).Output()
-	if err != nil {
-		return 0, errors.New("macOS cannot read this file")
-	}
-	m := channelCount.FindSubmatch(out)
-	if m == nil {
-		return 0, errors.New("macOS found no audio in this file")
-	}
-	return strconv.Atoi(string(m[1]))
-}
-
-func run(ctx context.Context, tool string, args ...string) error {
-	out, err := exec.CommandContext(ctx, tool, args...).CombinedOutput()
-	if err == nil {
-		return nil
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
-	return fmt.Errorf("%s: %s (%w)", filepath.Base(tool), line, err)
 }
 
 // within reports whether dir is root or below it, through links and on

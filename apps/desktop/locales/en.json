@@ -5183,6 +5183,7 @@
   "convertSampleRate": "Sample rate",
   "convertStereo": "Stereo",
   "convertMono": "Mono",
+  "convertOriginal": "Original",
   "convertReplace": "Replace existing copies",
   "convertChoose": "Choose…",
   "convertNoFolder": "No folder chosen",
@@ -5213,7 +5214,6 @@
   },
   "convertStart": "Convert",
   "convertStop": "Stop",
-  "convertShow": "Show in Finder",
   "convertProgress": "{done} of {total} · {name}",
   "@convertProgress": {
     "placeholders": {

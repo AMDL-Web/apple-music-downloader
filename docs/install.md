@@ -170,14 +170,22 @@ Windows installer where NSIS is installed.
 
 ### Copies for iPods and old iTunes
 
-On macOS, **Convert** in the sidebar (or **AMDL › Convert Library…**) makes copies of the
+**Convert** in the sidebar (on macOS also **AMDL › Convert Library…**) makes copies of the
 M4A and FLAC songs in your download folder, or in any other folder, for players that
-cannot use the originals. Choose the albums, a destination, and:
+cannot use the originals. It works on macOS, Windows, and Linux with nothing else to
+install. Choose the albums, a destination, and:
 
-- **Format**: AAC, MP3, Apple Lossless, or AIFF for iPods and iTunes. MP3 needs `lame`
-  (`brew install lame`). WAV plays there too, but iTunes shows no tags for it. HE-AAC and
-  FLAC are for other players: iPods and iTunes do not open FLAC.
-- **Quality**: bitrate for AAC, HE-AAC, and MP3, sample rate, and stereo or mono. Lossless copies are 16-bit.
+- **Format**: AAC, MP3, or AIFF for iPods and iTunes. WAV plays there too, but iTunes shows
+  no tags for it. FLAC is for other players. macOS adds Apple Lossless and HE-AAC, whose
+  encoders come with the system.
+- **Quality**: bitrate for AAC, HE-AAC, and MP3, sample rate, and stereo, mono, or the
+  original channels. Lossless copies are 16-bit. **Original** keeps mono, stereo, and 5.1
+  (other layouts become stereo) and gives each channel the same share of the bitrate, so
+  128 kbps means 384 kbps for a 5.1 song. MP3, and AAC outside macOS, end at two channels.
+
+Dolby Atmos songs convert from their 5.1 bed, without the height objects. AAC uses Apple's
+encoder on macOS. The built-in MP3 encoder is slow; with `lame` installed, MP3 copies take
+a fraction of the time.
 
 AAC at 128 kbps, 44.1 kHz, stereo is the default and plays on every iPod. Copies keep the
 artist and album folders, the standard tags, plain lyrics, and the cover at up to 600 px.
