@@ -32,6 +32,8 @@ type replayUIState struct {
 	scrollSavedPeriod  string
 	scrollRestore      bool
 	dashSlide          replayPeriodSlide
+	shelfPage          replayStoryKey
+	shelfScrolls       map[string]*ui.ScrollState
 
 	// Share card modal state.
 	shareOpen      bool

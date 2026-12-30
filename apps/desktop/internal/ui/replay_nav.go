@@ -175,6 +175,7 @@ func (a *App) resetReplayScroll() {
 }
 
 func (a *App) clearSavedReplayScroll() {
+	a.replay.shelfScrolls = nil
 	a.replay.scrollY = 0
 	a.replay.scrollSavedAccount = ""
 	a.replay.scrollSavedPeriod = ""
@@ -423,7 +424,9 @@ func (a *App) replayPeriodStage() {
 		}
 		return []string{id}
 	}
-	ui.Box().Key("replay-dashboard-body").Style(style.Width(style.Fill), style.When(func() bool { active, _, _ := slide.Eval(a.PageMotion); return active }, style.Overflow(style.Clip))).Children(func() {
+	// Let the translation and blur extend into the page gutters. The outer
+	// scroll area already clips the viewport.
+	ui.Box().Key("replay-dashboard-body").Style(style.Width(style.Fill)).Children(func() {
 		ui.For(layers, func(id string) string { return id }, func(id string) {
 			outgoing := func() bool { a.watchReplayRevs(); return id != a.activeReplayPeriodID() }
 			ui.Column().Key(id).IgnoreInput(outgoing).AccessHidden(outgoing).Style(style.Width(style.Fill),

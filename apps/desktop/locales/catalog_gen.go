@@ -24145,6 +24145,30 @@ func (msgs Messages) ReplayExporting() string {
 	return Catalog.Format(msgs.locale, "replayExporting", nil)
 }
 
+// ReplayScrollLeft says "Scroll left"
+// in the language the app shows.
+func ReplayScrollLeft() string {
+	return Catalog.Say("replayScrollLeft", nil)
+}
+
+// ReplayScrollLeft says "Scroll left"
+// in the language of msgs.
+func (msgs Messages) ReplayScrollLeft() string {
+	return Catalog.Format(msgs.locale, "replayScrollLeft", nil)
+}
+
+// ReplayScrollRight says "Scroll right"
+// in the language the app shows.
+func ReplayScrollRight() string {
+	return Catalog.Say("replayScrollRight", nil)
+}
+
+// ReplayScrollRight says "Scroll right"
+// in the language of msgs.
+func (msgs Messages) ReplayScrollRight() string {
+	return Catalog.Format(msgs.locale, "replayScrollRight", nil)
+}
+
 // ReplaySeeAll says "See All"
 // in the language the app shows.
 func ReplaySeeAll() string {

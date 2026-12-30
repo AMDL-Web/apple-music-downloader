@@ -2010,6 +2010,8 @@
   "replayWatchAgain": "再看一次",
   "replayExportCard": "匯出分享卡片",
   "replayExporting": "正在匯出…",
+  "replayScrollLeft": "向左捲動",
+  "replayScrollRight": "向右捲動",
   "replaySeeAll": "顯示全部",
   "replayBack": "返回",
   "replayKpiMinutes": "聆聽時間",

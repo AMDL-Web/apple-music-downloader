@@ -829,10 +829,13 @@ func (a *App) replayPeriodStrip() {
 				}
 				a.selectReplayPeriod(want.id, true)
 			})
-			strip := uikit.ScrollXStrip("replay-period-scroll", func() {
-				uikit.Segmented("replay-period-seg", selSig, labels, nil)
-			}).Style(style.Width(style.Fill))
-			a.noteReplayLayoutEl("replay-period-scroll", strip)
+			a.replayDateStrip("replay-period-scroll", locales.ReplaySectionYearInReview(), selSig, func() (ui.Element, []ui.Element) {
+				names := make([]func() string, len(labels))
+				for i, label := range labels {
+					names[i] = func() string { return label }
+				}
+				return uikit.BuildSegments("replay-period-seg", selSig, names, nil, nil, nil, uikit.SegmentSlide)
+			})
 		})
 
 		// Secondary 28px sub-range strip directly beneath the period bar:
@@ -974,7 +977,7 @@ func (a *App) replayPeriodStrip() {
 				}
 			})
 			selIdx := ui.NewSelector(selSig)
-			strip := uikit.ScrollXStrip("replay-month-scroll", func() {
+			a.replayDateStrip("replay-month-scroll", locales.ReplaySectionMonthlyHighlights(), selSig, func() (ui.Element, []ui.Element) {
 				pills := make([]ui.Element, 1+len(months))
 				row := ui.Row().Style(style.Gap(4), style.Align(style.Center))
 				still := a.bindReplayMonthPillSelection(row, selSig, pills)
@@ -992,8 +995,8 @@ func (a *App) replayPeriodStrip() {
 						})
 					}
 				})
-			}).Style(style.Width(style.Fill))
-			a.noteReplayLayoutEl("replay-month-scroll", strip)
+				return row, pills
+			})
 		})
 	})
 }

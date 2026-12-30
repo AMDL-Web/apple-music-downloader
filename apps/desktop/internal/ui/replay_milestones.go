@@ -104,8 +104,7 @@ func (a *App) replayMilestonesScreen(periodID string) {
 			a.replayEmptyState(locales.LibraryNothingHere(), false)
 			return
 		}
-		c := ui.Current()
-		accent := replayAccentColor(periodID, year, a.isDark(c))
+		accent := replayInk(periodID, year).accent
 		sf := msSt.Data.Storefront
 
 		ui.Column().Key("replay-milestones-timeline").Style(style.Width(style.Fill), style.Gap(0)).Children(func() {

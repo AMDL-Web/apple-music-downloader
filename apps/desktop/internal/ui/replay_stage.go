@@ -222,7 +222,7 @@ func (a *App) mountReplayPalette() [2]*ui.AnimatedColor {
 		}
 		return a.replayInks(p, slides[idx])
 	}
-	col := current()
+	col := ui.Untrack(current)
 	anim := a.tune.slowed(ui.Animation{Duration: replayColorAnimDur, Ease: uikit.RevealEase})
 	ink := [2]*ui.AnimatedColor{ui.NewAnimatedColor(col[0], anim), ui.NewAnimatedColor(col[1], anim)}
 	ui.Watch(current, func(next, prev [2]s.Color) {

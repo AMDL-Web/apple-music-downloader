@@ -4931,6 +4931,8 @@
   "replayWatchAgain": "Watch Again",
   "replayExportCard": "Export Share Card",
   "replayExporting": "Exporting…",
+  "replayScrollLeft": "Scroll left",
+  "replayScrollRight": "Scroll right",
   "replaySeeAll": "See All",
   "replayBack": "Back",
   "replayKpiMinutes": "Minutes Listened",

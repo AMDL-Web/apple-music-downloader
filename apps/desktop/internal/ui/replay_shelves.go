@@ -64,8 +64,7 @@ func firstGraphicRune(s string) rune {
 // primary ArtworkURL -> FallbackArtworkURL -> deterministic period-tinted
 // initials monogram (zero broken images even on 404 artist portraits).
 func (a *App) replayArtwork(ref domain.ReplayMediaRef, size, radius float32, periodID string, year int, motionMaster string) {
-	c := ui.Current()
-	accent := replayAccentColor(periodID, year, a.isDark(c))
+	accent := replayInk(periodID, year).accent
 	bg := accent.Alpha(0.18)
 	if ref.ArtworkColors != nil && ref.ArtworkColors.Bg != "" {
 		if pal := ParsePalette(ref.ArtworkColors.Bg, "", "", "", ""); pal.OK {
@@ -96,46 +95,31 @@ func (a *App) replayArtwork(ref domain.ReplayMediaRef, size, radius float32, per
 			style.TextColor(adaptiveInk.Fg.Alpha(0.82)),
 			style.SingleLine(true),
 		)
+		cover := widgets.Cover{
+			ArtPx: px, HoldArt: a.holdArt, ArtKey: artKey, UpdateArtSource: a.updateArtSource,
+			Placeholder: style.Transparent, Size: size, Radius: radius, Color: 1,
+		}
 		if fallback != "" {
 			ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0)).Children(func() {
-				widgets.ShowCover(func() widgets.Cover {
-					return widgets.Cover{
-						ArtTemplate:     fallback,
-						ArtPx:           px,
-						HoldArt:         a.holdArt,
-						ArtKey:          artKey,
-						UpdateArtSource: a.updateArtSource,
-						EntityKey:       "replay-fb:" + ref.Type + ":" + ref.ID,
-						Placeholder:     style.Transparent,
-						Size:            size,
-						Radius:          radius,
-						Color:           1,
-					}
-				})
+				cv := cover
+				cv.ArtTemplate, cv.EntityKey = fallback, "replay-fb:"+ref.Type+":"+ref.ID
+				cv.Show()
 			})
 		}
 		if primary != "" || motionMaster != "" {
 			ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0)).Children(func() {
+				cv := cover
+				cv.ArtTemplate, cv.EntityKey = primary, "replay:"+ref.Type+":"+ref.ID
+				cv.Border = uikit.LightCoverBorder()
+				if motionMaster == "" || a.Motion == nil || a.NoMotion {
+					cv.Show()
+					return
+				}
 				widgets.ShowCover(func() widgets.Cover {
-					var video *ui.VideoPlayer
-					if motionMaster != "" {
-						video = a.motionPlayer(motionMaster)
-					}
-					return widgets.Cover{
-						ArtTemplate:     primary,
-						ArtPx:           px,
-						HoldArt:         a.holdArt,
-						ArtKey:          artKey,
-						UpdateArtSource: a.updateArtSource,
-						EntityKey:       "replay:" + ref.Type + ":" + ref.ID,
-						Placeholder:     style.Transparent,
-						Size:            size,
-						Radius:          radius,
-						Color:           1,
-						Border:          uikit.LightCoverBorder(),
-						Video:           video,
-						HoldVideo:       a.holdMotion,
-					}
+					moving := cv
+					moving.Video = a.motionPlayer(motionMaster)
+					moving.HoldVideo = a.holdMotion
+					return moving
 				})
 			})
 		}
@@ -143,16 +127,8 @@ func (a *App) replayArtwork(ref domain.ReplayMediaRef, size, radius float32, per
 }
 
 func (a *App) replayMilestoneArtwork(m domain.ReplayMilestone, size float32, periodID string, year int) {
-	c := ui.Current()
-	dark := a.isDark(c)
-	artURL := strings.TrimSpace(m.ArtworkDarkURL)
-	if !dark && strings.TrimSpace(m.ArtworkLightURL) != "" {
-		artURL = strings.TrimSpace(m.ArtworkLightURL)
-	}
-	if artURL == "" {
-		artURL = cmp.Or(strings.TrimSpace(m.ArtworkDarkURL), strings.TrimSpace(m.ArtworkLightURL))
-	}
-	accent := replayAccentColor(periodID, year, dark)
+	light, dark := strings.TrimSpace(m.ArtworkLightURL), strings.TrimSpace(m.ArtworkDarkURL)
+	accent := replayInk(periodID, year).accent
 	ui.Box().Style(
 		style.Width(size), style.Height(size),
 		style.Radius(radiusControl), style.Overflow(style.Clip),
@@ -161,24 +137,27 @@ func (a *App) replayMilestoneArtwork(m domain.ReplayMilestone, size float32, per
 		style.NoShrink(true),
 	).Children(func() {
 		ui.Icon(icReplay).Style(style.FontSize(size*0.36), style.TextColor(accent))
-		if artURL != "" {
-			ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0)).Children(func() {
-				widgets.ShowCover(func() widgets.Cover {
-					return widgets.Cover{
-						ArtTemplate:     artURL,
-						ArtPx:           max(128, int(size*2)),
-						HoldArt:         a.holdArt,
-						ArtKey:          artKey,
-						UpdateArtSource: a.updateArtSource,
-						EntityKey:       "replay-ms:" + m.ID,
-						Placeholder:     style.Transparent,
-						Size:            size,
-						Radius:          radiusControl,
-						Color:           1,
-					}
-				})
-			})
+		if light == "" && dark == "" {
+			return
 		}
+		ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0)).Children(func() {
+			cv := widgets.Cover{
+				ArtTemplate: cmp.Or(light, dark), ArtPx: max(128, int(size*2)),
+				HoldArt: a.holdArt, ArtKey: artKey, UpdateArtSource: a.updateArtSource,
+				EntityKey: "replay-ms:" + m.ID, Placeholder: style.Transparent, Size: size, Radius: radiusControl, Color: 1,
+			}
+			if light == "" || dark == "" || light == dark {
+				cv.Show()
+				return
+			}
+			c := ui.Current()
+			cv.ShowArtwork(func() (string, int) {
+				if a.isDark(c) {
+					return dark, cv.ArtPx
+				}
+				return light, cv.ArtPx
+			})
+		})
 	})
 }
 
@@ -551,6 +530,10 @@ func replayHighlightKindBadge(label string) ui.Element {
 }
 
 func (a *App) replaySectionHeader(title string, highlights []domain.ReplayViewHighlight, onSeeAll func()) {
+	a.replaySectionHeading(title, highlights, onSeeAll, nil)
+}
+
+func (a *App) replaySectionHeading(title string, highlights []domain.ReplayViewHighlight, onSeeAll func(), pager *replayPager) {
 	ui.Row().Style(
 		style.Width(style.Fill),
 		style.Padding(26, 0, 12, 0),
@@ -567,7 +550,16 @@ func (a *App) replaySectionHeader(title string, highlights []domain.ReplayViewHi
 				}
 			}
 		})
-		if onSeeAll != nil {
+		if pager == nil && onSeeAll == nil {
+			return
+		}
+		ui.Row().Style(style.Height(28), style.Align(style.Center), style.Gap(8), style.NoShrink(true)).Children(func() {
+			if pager != nil {
+				ui.Show(func() bool { return pager.state.MaxX() > .5 }, func() { pager.controls(a, title) })
+			}
+			if onSeeAll == nil {
+				return
+			}
 			seeAll := ui.ButtonBase().Label(locales.ReplaySeeAll()).Group().Style(
 				style.Height(28), style.Padding(0, 6), style.Gap(4),
 				style.Radius(radiusControl), style.Align(style.Center),
@@ -582,7 +574,7 @@ func (a *App) replaySectionHeader(title string, highlights []domain.ReplayViewHi
 				)
 				ui.Icon(icForward).Style(style.FontSize(12), uikit.StGhostChildInk)
 			})
-		}
+		})
 	})
 }
 
@@ -599,16 +591,16 @@ func (a *App) replayTopArtistsShelf(p *domain.ReplayPeriod, view *domain.ReplayV
 	if view.Name != "" && (view.Next != "" || view.Count > len(shown) || len(items) > 10) {
 		seeAll = func() { a.openReplayView(p.ID, view.Name) }
 	}
-	a.replaySectionHeader(replayShelfTitle(view, locales.ReplaySectionTopArtists()), view.Highlights, seeAll)
 
-	uikit.ScrollXStrip("replay-top-artists-strip", func() {
-		ui.Row().Style(style.Gap(18), style.Padding(4, 2, 8, 2), style.Align(style.Start)).Children(func() {
+	const tileWidth, tileGap = 136, 18
+	a.replayShelf(p.ID, "replay-top-artists-strip", replayShelfTitle(view, locales.ReplaySectionTopArtists()), view, seeAll, tileWidth+tileGap, func() {
+		ui.Row().Style(style.Gap(tileGap), style.Padding(4, 2, 8, 2), style.Align(style.Start)).Children(func() {
 			for i, entry := range shown {
 				e := entry
 				tile := ui.ButtonBase().Key(fmt.Sprintf("artist-%d-%s", i, e.Item.ID)).
 					Label(e.Item.Name).
 					Style(
-						style.Width(136),
+						style.Width(tileWidth),
 						style.Direction(style.Vertical),
 						style.Align(style.Center),
 						style.Gap(8),
@@ -656,7 +648,7 @@ func (a *App) replayTopArtistsShelf(p *domain.ReplayPeriod, view *domain.ReplayV
 				})
 			}
 		})
-	}).Style(style.Width(style.Fill))
+	})
 }
 
 func (a *App) replayTopSongsSection(p *domain.ReplayPeriod, view *domain.ReplayView) {
@@ -809,16 +801,16 @@ func (a *App) replayTopAlbumsShelf(p *domain.ReplayPeriod, view *domain.ReplayVi
 	if view.Name != "" && (view.Next != "" || view.Count > len(shown) || len(items) > 10) {
 		seeAll = func() { a.openReplayView(p.ID, view.Name) }
 	}
-	a.replaySectionHeader(replayShelfTitle(view, locales.ReplaySectionTopAlbums()), view.Highlights, seeAll)
 
-	uikit.ScrollXStrip("replay-top-albums-strip", func() {
-		ui.Row().Style(style.Gap(16), style.Padding(4, 2, 8, 2), style.Align(style.Start)).Children(func() {
+	const tileWidth, tileGap = 164, 16
+	a.replayShelf(p.ID, "replay-top-albums-strip", replayShelfTitle(view, locales.ReplaySectionTopAlbums()), view, seeAll, tileWidth+tileGap, func() {
+		ui.Row().Style(style.Gap(tileGap), style.Padding(4, 2, 8, 2), style.Align(style.Start)).Children(func() {
 			for i, entry := range shown {
 				e := entry
 				tile := ui.ButtonBase().Key(fmt.Sprintf("album-%d-%s", i, e.Item.ID)).
 					Label(e.Item.Name).
 					Style(
-						style.Width(164),
+						style.Width(tileWidth),
 						style.Direction(style.Vertical),
 						style.Align(style.Start),
 						style.Gap(8),
@@ -846,12 +838,11 @@ func (a *App) replayTopAlbumsShelf(p *domain.ReplayPeriod, view *domain.ReplayVi
 				})
 			}
 		})
-	}).Style(style.Width(style.Fill))
+	})
 }
 
 func (a *App) replayMonthlyRhythmSection(p *domain.ReplayPeriod, months *domain.ReplayMonthIndex) {
-	c := ui.Current()
-	accent := replayAccentColor(p.ID, p.Year, a.isDark(c))
+	accent := replayInk(p.ID, p.Year).accent
 	maxMin := 0
 	for _, m := range months.Months {
 		if m.ListenTimeInMinutes > maxMin {
@@ -929,21 +920,21 @@ func (a *App) replayMonthlyChampionsSection(p *domain.ReplayPeriod, title string
 	if len(items) == 0 {
 		return
 	}
-	a.replaySectionHeader(title, view.Highlights, nil)
 
 	radius := float32(radiusControl)
 	if kind == "artist" {
 		radius = radiusFull
 	}
-	uikit.ScrollXStrip("replay-monthly-"+kind, func() {
-		ui.Row().Style(style.Gap(14), style.Padding(2, 2, 6, 2), style.Align(style.Start)).Children(func() {
+	const tileWidth, tileGap = 216, 14
+	a.replayShelf(p.ID, "replay-monthly-"+kind, title, view, nil, tileWidth+tileGap, func() {
+		ui.Row().Style(style.Gap(tileGap), style.Padding(2, 2, 6, 2), style.Align(style.Start)).Children(func() {
 			for i, entry := range items {
 				e := entry
 				monthsLabel := formatReplayMonthsList(e.Months)
 				card := ui.ButtonBase().Key(fmt.Sprintf("champ-%s-%d", kind, i)).
 					Label(e.Item.Name).
 					Style(
-						style.Width(216),
+						style.Width(tileWidth),
 						style.Padding(8, 10),
 						style.Gap(10),
 						style.Radius(radiusControl),
@@ -980,7 +971,7 @@ func (a *App) replayMonthlyChampionsSection(p *domain.ReplayPeriod, title string
 				})
 			}
 		})
-	}).Style(style.Width(style.Fill))
+	})
 }
 
 func formatReplayMonthsList(months []int) string {
@@ -1001,8 +992,7 @@ func (a *App) replayTopGenresSection(p *domain.ReplayPeriod, view *domain.Replay
 	if len(items) == 0 {
 		return
 	}
-	c := ui.Current()
-	stops := replayPaletteStops(p.ID, p.Year, a.isDark(c))
+	stops := replayInk(p.ID, p.Year).stops
 	palette := []style.Color{
 		stops[0],
 		stops[1],
@@ -1245,16 +1235,16 @@ func (a *App) replayTopMediaShelf(p *domain.ReplayPeriod, title string, view *do
 	if view.Name != "" && (view.Next != "" || view.Count > len(shown) || len(items) > 10) {
 		seeAll = func() { a.openReplayView(p.ID, view.Name) }
 	}
-	a.replaySectionHeader(title, view.Highlights, seeAll)
 
-	uikit.ScrollXStrip("replay-top-"+kind+"-strip", func() {
-		ui.Row().Style(style.Gap(16), style.Padding(4, 2, 8, 2), style.Align(style.Start)).Children(func() {
+	const tileWidth, tileGap = 164, 16
+	a.replayShelf(p.ID, "replay-top-"+kind+"-strip", title, view, seeAll, tileWidth+tileGap, func() {
+		ui.Row().Style(style.Gap(tileGap), style.Padding(4, 2, 8, 2), style.Align(style.Start)).Children(func() {
 			for i, entry := range shown {
 				e := entry
 				tile := ui.ButtonBase().Key(fmt.Sprintf("%s-%d-%s", kind, i, e.Item.ID)).
 					Label(e.Item.Name).
 					Style(
-						style.Width(164),
+						style.Width(tileWidth),
 						style.Direction(style.Vertical),
 						style.Align(style.Start),
 						style.Gap(8),
@@ -1285,7 +1275,7 @@ func (a *App) replayTopMediaShelf(p *domain.ReplayPeriod, title string, view *do
 				})
 			}
 		})
-	}).Style(style.Width(style.Fill))
+	})
 }
 
 func (a *App) replayMilestonesShelf(p *domain.ReplayPeriod, view *domain.ReplayView) {
@@ -1297,10 +1287,10 @@ func (a *App) replayMilestonesShelf(p *domain.ReplayPeriod, view *domain.ReplayV
 	if p.Year > 0 {
 		seeAll = func() { a.openReplayMilestones(p.ID) }
 	}
-	a.replaySectionHeader(replayShelfTitle(view, locales.ReplaySectionMilestones()), view.Highlights, seeAll)
 
-	uikit.ScrollXStrip("replay-milestones-strip", func() {
-		ui.Row().Style(style.Gap(12), style.Padding(2, 2, 8, 2), style.Align(style.Stretch)).Children(func() {
+	const tileWidth, tileGap = 214, 12
+	a.replayShelf(p.ID, "replay-milestones-strip", replayShelfTitle(view, locales.ReplaySectionMilestones()), view, seeAll, tileWidth+tileGap, func() {
+		ui.Row().Style(style.Gap(tileGap), style.Padding(2, 2, 8, 2), style.Align(style.Stretch)).Children(func() {
 			for i, item := range ms {
 				m := item
 				inProgress := strings.Contains(strings.ToLower(m.Status), "progress") || m.DateReached == ""
@@ -1308,7 +1298,7 @@ func (a *App) replayMilestonesShelf(p *domain.ReplayPeriod, view *domain.ReplayV
 				card := ui.ButtonBase().Key(fmt.Sprintf("ms-%d-%s", i, m.ID)).
 					Label(title).
 					Style(
-						style.Width(214),
+						style.Width(tileWidth),
 						style.Padding(12),
 						style.Gap(12),
 						style.Radius(radiusTile),
@@ -1342,7 +1332,7 @@ func (a *App) replayMilestonesShelf(p *domain.ReplayPeriod, view *domain.ReplayV
 				})
 			}
 		})
-	}).Style(style.Width(style.Fill))
+	})
 }
 
 func (a *App) replayPlaylistSuperHero(p *domain.ReplayPeriod, pl *domain.ReplayPlaylistRef) {

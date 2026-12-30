@@ -10,6 +10,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 )
@@ -323,5 +324,37 @@ func TestReplayPeriodTransitionIncludesSongHeading(t *testing.T) {
 	tt.Frame()
 	if mid := edges(); sharp < 40 || mid > sharp/14 {
 		t.Fatalf("song title edges remained sharp during handoff: peak %d, resting %d", mid, sharp)
+	}
+}
+
+func TestReplayArtistMinutesAlignAcrossWritingSystems(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(mode.Settings{})
+	a.Art = nil
+	p, _ := makeFull2026ReplayFixture()
+	first, second := &p.TopArtists.Items[0], &p.TopArtists.Items[1]
+	first.Item.Name, second.Item.Name = "LiSA", "羊文学"
+	first.ListenTimeInMinutes, second.ListenTimeInMinutes = 10406, 10094
+	tt := ui.NewTester(func() {
+		a.attachCtx(ui.Current())
+		ui.Column().Style(style.Width(style.Fill)).Children(func() {
+			a.replayTopArtistsShelf(p, p.TopArtists)
+		})
+	}, 1280, 560)
+	defer tt.Close()
+	tt.SetScale(2)
+	tt.Advance(time.Second)
+	nameRow := func(minutes int) ui.Rect {
+		t.Helper()
+		b, ok := tt.Find(locales.ReplayCountMinutes(minutes))
+		if !ok || b.Empty() {
+			t.Fatalf("missing listening time for artist with %d minutes", minutes)
+		}
+		return b
+	}
+	x, y := nameRow(10406), nameRow(10094)
+	if x.X >= y.X || x.Y != y.Y || x.H != y.H {
+		t.Fatalf("Latin and CJK names displaced the same artist metric: %v vs %v", x, y)
 	}
 }

@@ -95,6 +95,25 @@ test('compileProbeBinary: same-source overlay sync, read-only trees, MV omission
   }
 });
 
+test('Replay probes run on revisions with the screen and leave earlier desktop probes intact', async (t) => {
+  const root = mkTmp(t), head = path.join(root, 'head');
+  const replay = { 'replay.go': 'package ui\nfunc replayID() string { return "replay" }\n' };
+  writePkg(head, 'head', {
+    ...replay,
+    'gpu_visual_diff_test.go': makeProbe('current'),
+    'gpu_visual_diff_replay_test.go': 'package ui\nfunc init() { extraIDs = append(extraIDs, replayID()) }\n',
+  });
+  for (const present of [false, true]) {
+    const base = path.join(root, present ? 'with-replay' : 'before-replay');
+    const bin = path.join(base, 'probe.test');
+    writePkg(base, 'base', { 'gpu_visual_diff_test.go': makeProbe('old'), ...(present ? replay : {}) });
+    await withEnv({ GOWORK: 'off', GOMAXPROCS: '2', GO_BUILD_FLAGS: '-trimpath' },
+      () => gpuDiff.compileProbeBinary(base, bin, { probeSourceRoot: head }));
+    const { manifest } = await gpuDiff.executeProbeBinary(bin, base, path.join(base, 'out'), RUN);
+    assert.deepEqual(manifest.scenes.map((s) => s.id).sort(), present ? ['current', 'replay'] : ['current']);
+  }
+});
+
 test('cross-revision GPU builds isolate the geometry audit tied to each revision', async (t) => {
   const root = mkTmp(t), head = path.join(root, 'head'), base = path.join(root, 'base');
   const bin = path.join(root, 'probe.test');

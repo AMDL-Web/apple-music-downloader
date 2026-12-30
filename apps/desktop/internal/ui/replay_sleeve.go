@@ -38,19 +38,12 @@ func replayFanPose(i, n int, side float32) replayArtPose {
 	return pose
 }
 
-func (a *App) replaySleeve(url string, video func() *ui.VideoPlayer, side float32, px int, radius func() float32) ui.Element {
-	img := a.peekArtOrPreview(url, px)
-	return widgets.ShowCover(func() widgets.Cover {
-		var motion *ui.VideoPlayer
-		if video != nil && a.Motion != nil && !a.NoMotion {
-			motion = video()
-		}
-		return widgets.Cover{
-			Image: img, ArtTemplate: url, ArtPx: px, HoldArt: a.holdArt, ArtKey: artKey, UpdateArtSource: a.updateArtSource,
-			Placeholder: s.RGB(54, 49, 62), Size: side, Radius: radius(), Color: 1,
-			Border: replayWhite.Alpha(.14), Video: motion, HoldVideo: a.holdMotion,
-		}
-	})
+func (a *App) replaySleeve(url string, side float32, px int, radius float32) widgets.Cover {
+	return widgets.Cover{
+		Image: a.peekArtOrPreview(url, px), ArtTemplate: url, ArtPx: px, HoldArt: a.holdArt, ArtKey: artKey, UpdateArtSource: a.updateArtSource,
+		Placeholder: s.RGB(54, 49, 62), Size: side, Radius: radius, Color: 1,
+		Border: replayWhite.Alpha(.14), HoldVideo: a.holdMotion,
+	}
 }
 
 type replayLayout struct {
@@ -233,7 +226,7 @@ func (a *App) replayVisuals(l replayLayout) {
 	// Stable keys and order across parent repaints keep decoded artwork and
 	// video players alive during a chapter handoff.
 	ui.For(visible, func(url string) string { return url }, func(url string) {
-		_, slides, _ := a.activeHighlightSlide()
+		_, slides := a.replayDeck(r.periodID)
 		px := replayArtResolution(url, slides, l.w >= 860)
 		const slot = float32(512)
 		frame := ui.NewMemo(func() replayArtFrame {
@@ -312,13 +305,19 @@ func (a *App) replayVisuals(l replayLayout) {
 				return s.Transform{X: p.x - slot*.5, Y: p.y - slot*.5, Scale: max(.001, p.size/slot), Rotate: p.angle}
 			}), ui.LiveOpacity(func() float32 { return frame.Get().alpha }))
 		el.Children(func() {
-			a.replaySleeve(url, func() *ui.VideoPlayer {
-				_, sls, i := a.activeHighlightSlide()
-				if len(sls) > 0 && a.replay.highlightsOpen && sls[i].PrimaryArtwork == url && sls[i].MotionVideoURL != "" {
-					return a.motionPlayer(sls[i].MotionVideoURL)
+			base := a.replaySleeve(url, slot, px, 0)
+			widgets.ShowCover(func() widgets.Cover {
+				cv := base
+				p := frame.Get()
+				cv.Radius = p.radius * slot / max(1, p.size)
+				if a.Motion != nil && !a.NoMotion {
+					_, sls, i := a.activeHighlightSlide()
+					if len(sls) > 0 && a.replay.highlightsOpen && sls[i].PrimaryArtwork == url && sls[i].MotionVideoURL != "" {
+						cv.Video = a.motionPlayer(sls[i].MotionVideoURL)
+					}
 				}
-				return nil
-			}, slot, px, func() float32 { p := frame.Get(); return p.radius * slot / max(1, p.size) })
+				return cv
+			})
 		})
 	})
 }

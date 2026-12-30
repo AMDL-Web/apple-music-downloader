@@ -100,6 +100,33 @@ func replayPaletteStops(periodID string, year int, dark bool) [3]style.Color {
 	}
 }
 
+// Build the bounded set of light/dark pairs once. MyGo resolves these
+// at paint time, including when an already mounted dashboard changes theme.
+type replayShelfInk struct {
+	accent style.Color
+	stops  [3]style.Color
+}
+
+var replayShelfInks = func() [len(replayDarkSchemes) + 1]replayShelfInk {
+	var inks [len(replayDarkSchemes) + 1]replayShelfInk
+	for i := range inks {
+		year := 0 // All-time occupies slot zero.
+		if i > 0 {
+			year = 2015 + i - 1
+		}
+		inks[i].accent = style.LightDark(replayAccentColor("", year, false), replayAccentColor("", year, true))
+		light, dark := replayPaletteStops("", year, false), replayPaletteStops("", year, true)
+		for j := range light {
+			inks[i].stops[j] = style.LightDark(light[j], dark[j])
+		}
+	}
+	return inks
+}()
+
+func replayInk(periodID string, year int) replayShelfInk {
+	return replayShelfInks[replayPaletteScheme(periodID, year)+1]
+}
+
 // replayBackdropPalette returns a theme.Palette derived from Apple Replay's
 // deterministic period colors so Replay Dashboard plugs directly into
 // paletteBackdrop and widgets.ShowBackdrop with zero custom shader code.

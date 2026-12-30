@@ -72,7 +72,7 @@ func (a *App) replaySummary(p *domain.ReplayPeriod, idx *domain.ReplayIndex, id 
 						uikit.Skeleton(76, 13)
 						return
 					}
-					accent := replayAccentColor(p.ID, p.Year, a.isDark(ui.Current()))
+					accent := replayInk(p.ID, p.Year).accent
 					ui.Box().Style(s.Width(7), s.Height(7), s.Radius(radiusFull), s.Background(accent))
 					uikit.Label(replayPeriodEyebrow(p, idx))
 				})
@@ -222,7 +222,7 @@ func (a *App) replayFan(id string, art []string, side float32, loading, playable
 						uikit.Skeleton(pos.size, pos.size).Style(s.Radius(pos.radius))
 						return
 					}
-					a.replaySleeve(art[i], nil, pos.size, 320, func() float32 { return pos.radius })
+					a.replaySleeve(art[i], pos.size, 320, pos.radius).Show()
 				})
 			}
 		})

@@ -2010,6 +2010,8 @@
   "replayWatchAgain": "もう一度見る",
   "replayExportCard": "共有カードを書き出す",
   "replayExporting": "書き出し中…",
+  "replayScrollLeft": "左へスクロール",
+  "replayScrollRight": "右へスクロール",
   "replaySeeAll": "すべて見る",
   "replayBack": "戻る",
   "replayKpiMinutes": "再生時間",
