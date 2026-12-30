@@ -24721,16 +24721,64 @@ func (msgs Messages) ReplayReelCoverHint() string {
 	return Catalog.Format(msgs.locale, "replayReelCoverHint", nil)
 }
 
-// ReplayReelIntroTitle says "Listening Time"
+// ReplayReelArtistLead says "You listened to {artist} for {minutes} less."
+// in the language the app shows.
+func ReplayReelArtistLead(artist string, minutes string) string {
+	return Catalog.Say("replayReelArtistLead", map[string]any{"artist": artist, "minutes": minutes})
+}
+
+// ReplayReelArtistLead says "You listened to {artist} for {minutes} less."
+// in the language of msgs.
+func (msgs Messages) ReplayReelArtistLead(artist string, minutes string) string {
+	return Catalog.Format(msgs.locale, "replayReelArtistLead", map[string]any{"artist": artist, "minutes": minutes})
+}
+
+// ReplayReelMonthWins says "Most played in {months}"
+// in the language the app shows.
+func ReplayReelMonthWins(months string) string {
+	return Catalog.Say("replayReelMonthWins", map[string]any{"months": months})
+}
+
+// ReplayReelMonthWins says "Most played in {months}"
+// in the language of msgs.
+func (msgs Messages) ReplayReelMonthWins(months string) string {
+	return Catalog.Format(msgs.locale, "replayReelMonthWins", map[string]any{"months": months})
+}
+
+// ReplayReelDaily says "{minutes} per day on average"
+// in the language the app shows.
+func ReplayReelDaily(minutes string) string {
+	return Catalog.Say("replayReelDaily", map[string]any{"minutes": minutes})
+}
+
+// ReplayReelDaily says "{minutes} per day on average"
+// in the language of msgs.
+func (msgs Messages) ReplayReelDaily(minutes string) string {
+	return Catalog.Format(msgs.locale, "replayReelDaily", map[string]any{"minutes": minutes})
+}
+
+// ReplayReelIntroTitle says "Your year in music"
 // in the language the app shows.
 func ReplayReelIntroTitle() string {
 	return Catalog.Say("replayReelIntroTitle", nil)
 }
 
-// ReplayReelIntroTitle says "Listening Time"
+// ReplayReelIntroTitle says "Your year in music"
 // in the language of msgs.
 func (msgs Messages) ReplayReelIntroTitle() string {
 	return Catalog.Format(msgs.locale, "replayReelIntroTitle", nil)
+}
+
+// ReplayReelStreakLabel says "Longest listening streak"
+// in the language the app shows.
+func ReplayReelStreakLabel() string {
+	return Catalog.Say("replayReelStreakLabel", nil)
+}
+
+// ReplayReelStreakLabel says "Longest listening streak"
+// in the language of msgs.
+func (msgs Messages) ReplayReelStreakLabel() string {
+	return Catalog.Format(msgs.locale, "replayReelStreakLabel", nil)
 }
 
 // ReplayReelIntroSummary says "{minutes} minutes total · {daily} min/day"
@@ -24853,13 +24901,13 @@ func (msgs Messages) ReplayAlbumOnLoop(song string) string {
 	return Catalog.Format(msgs.locale, "replayAlbumOnLoop", map[string]any{"song": song})
 }
 
-// ReplayReelMilestonesTitle says "Milestones Unlocked"
+// ReplayReelMilestonesTitle says "Your milestones"
 // in the language the app shows.
 func ReplayReelMilestonesTitle() string {
 	return Catalog.Say("replayReelMilestonesTitle", nil)
 }
 
-// ReplayReelMilestonesTitle says "Milestones Unlocked"
+// ReplayReelMilestonesTitle says "Your milestones"
 // in the language of msgs.
 func (msgs Messages) ReplayReelMilestonesTitle() string {
 	return Catalog.Format(msgs.locale, "replayReelMilestonesTitle", nil)

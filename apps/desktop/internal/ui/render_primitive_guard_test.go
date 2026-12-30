@@ -48,6 +48,7 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 		{"ui/flight_parts.go", "Element.Blur"}:          4, // guarded runtime.GOOS != "js"
 		{"ui/flight_text.go", "Element.Blur"}:           3, // guarded runtime.GOOS != "js"
 		{"ui/hero.go", "Element.Blur"}:                  1, // guarded runtime.GOOS != "js"
+		{"ui/replay_stage.go", "Element.Blur"}:          1, // native only, one bounded chapter text group at a time
 		{"ui/player/player.go", "Element.Blur"}:         1, // guarded runtime.GOOS != "js" (cover play icon shadow)
 		{"ui/player/player_deck.go", "Element.Blur"}:    1, // guarded runtime.GOOS != "js"
 		{"ui/player/player_lyrics.go", "Element.Blur"}:  3, // native skeleton and inactive lines, active halo on both
@@ -95,6 +96,7 @@ func TestRenderPrimitiveAllowlist(t *testing.T) {
 		{"ui/cloud/library.go", "fadeScroll"}:                     1, // cloud track selector
 		{"ui/home.go", "scrollArea"}:                              2, // home-body links/too-long
 		{"ui/home_search.go", "scrollArea"}:                       2, // home-body search & home-artist
+		{"ui/replay.go", "scrollArea"}:                            1, // one shared, viewport-clipped scroll lane for dashboard and drill-ins
 		{"ui/settings_bridge.go", "scrollArea"}:                   1, // Host forwards the call below to App
 		{"ui/settings/settings.go", "scrollArea"}:                 2, // phone Settings index & drill-down detail scroll views (LayoutPhone only; desktop keeps scrollPane)
 		{"ui/settings_bridge.go", "scrollPane"}:                   1, // Host forwards the call below to App

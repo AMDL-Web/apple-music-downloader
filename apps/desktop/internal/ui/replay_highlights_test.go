@@ -364,8 +364,8 @@ func TestReplayHighlightSlidesFull2026Deck(t *testing.T) {
 	if slides[0].FallbackRGB != replayCoverFallbackRGB || len(slides[0].CoverArtworks) != 3 {
 		t.Errorf("cover slide = %+v, want fallback #F28D09 and 3 collage covers", slides[0])
 	}
-	if wantTrio := []string{"LiSA", "crossing field", "HALO - EP"}; !slices.Equal(slides[0].CoverTrio, wantTrio) {
-		t.Errorf("cover slide CoverTrio = %v, want %v", slides[0].CoverTrio, wantTrio)
+	if want := []string{period.TopAlbums.Items[0].Item.ArtworkURL, period.TopSongs.Items[0].Item.ArtworkURL, period.TopArtists.Items[0].Item.ArtworkURL}; !slices.Equal(slides[0].CoverArtworks, want) {
+		t.Errorf("opening sleeves = %v, want album, song and artist artwork %v", slides[0].CoverArtworks, want)
 	}
 	if slides[1].TotalMinutes != 126483 || slides[1].DailyMinutes != 347 || slides[1].MoodTag != "Late Night" {
 		t.Errorf("intro slide = %+v", slides[1])
@@ -376,7 +376,7 @@ func TestReplayHighlightSlidesFull2026Deck(t *testing.T) {
 	if len(slides[3].MonthlyArtists) != 12 {
 		t.Errorf("monthly artists len = %d, want 12", len(slides[3].MonthlyArtists))
 	}
-	if slides[4].ListenerNum != "500" || slides[4].ListenerHist != "2026 Top 500 · 2025 Top 100" || slides[4].MotionVideoURL == "" {
+	if slides[4].ListenerNum != "500" || slides[4].ListenerHist != "2025 · "+locales.ReplayBadgeTop100() || slides[4].MotionVideoURL == "" {
 		t.Errorf("top listener slide = %+v", slides[4])
 	}
 	if slides[5].PrimaryName != "crossing field" || slides[5].PeakMonth != 1 || slides[5].MotionVideoURL == "" {
@@ -747,12 +747,12 @@ func TestReplayHighlightOverlayRenderAndKeyboardNav(t *testing.T) {
 	}, 1280, 800)
 	defer tt.Close()
 
-	// Slide 0: Cover must show year + Top Trio preview and hide outer Share button.
+	// Slide 0: The cover is a visual introduction. Save the names and figures for their chapters.
 	if !tt.HasText("2026") {
 		t.Fatalf("cover slide missing year numeral 2026 in %q", tt.Texts())
 	}
-	if !tt.HasText("LiSA · crossing field · HALO - EP") {
-		t.Errorf("cover slide missing Top Trio preview in %q", tt.Texts())
+	if tt.HasText("LiSA") || tt.HasText("crossing field") || tt.HasText("HALO - EP") || tt.HasText("126,483") {
+		t.Errorf("cover revealed later chapter details in %q", tt.Texts())
 	}
 	if slices.Contains(tt.Texts(), locales.ReplayShare()) {
 		t.Errorf("cover slide must hide outer Share button, found %q in %q", locales.ReplayShare(), tt.Texts())
@@ -760,11 +760,11 @@ func TestReplayHighlightOverlayRenderAndKeyboardNav(t *testing.T) {
 
 	// Step through every slide via Down arrow and verify key slide landmarks.
 	wantPerSlide := []string{
-		"126,483",                     // 1: Intro
-		"LiSA",                        // 2: Top Artist
-		"2026",                        // 3: Monthly Top Artists
-		"2026 Top 500 · 2025 Top 100", // 4: Top Listener
-		"crossing field",              // 5: Top Song
+		"126,483",                               // 1: Intro
+		"LiSA",                                  // 2: Top Artist
+		"2026",                                  // 3: Monthly Top Artists
+		"2025 · " + locales.ReplayBadgeTop100(), // 4: previous tier, in the active locale
+		"crossing field",                        // 5: Top Song
 		"On loop: ミッドナイト・リフレクション", // 6: Top Album
 		"100,000 min",             // 7: Milestones
 		"2026-05-15 – 2026-12-26", // 8: Longest Streak & Top Genres
@@ -799,11 +799,11 @@ func TestReplayHighlightOverlayRenderAndKeyboardNav(t *testing.T) {
 	a.bumpReplayUI()
 	tt.Advance(20 * time.Millisecond)
 
-	// Step back to slide 7 (Milestones) and verify formatted commas + localized units + progress/cumulative minutes.
+	// Step back to slide 7 (Milestones) and verify localized thresholds, completion dates and a single progress count.
 	tt.Key(0, ui.KeyUp) // 8
 	tt.Key(0, ui.KeyUp) // 7
 	tt.Advance(20 * time.Millisecond)
-	for _, wantMS := range []string{"100,000 分钟", "1,000 首歌曲", "500 位艺人", "13 / 20", "65%", "100,063 分钟"} {
+	for _, wantMS := range []string{"100,000 分钟", "1,000 首歌曲", "500 位艺人", "13 / 20", "2026-10-29", "2026-08-03", "2026-11-22"} {
 		if !tt.HasText(wantMS) {
 			t.Errorf("milestones slide (zh-Hans) missing %q in %q", wantMS, tt.Texts())
 		}
@@ -1039,6 +1039,7 @@ func TestReplayHighlightDualLayerSlideTransition(t *testing.T) {
 
 	a, _ := newTestApp(mode.Settings{})
 	a.Art = artwork.NewWith(func(fn func()) { artPosted <- fn }, rt)
+	a.PageMotion = true
 	period, abridged := makeFull2026ReplayFixture()
 	a.Store.Replay.Periods = map[string]store.ReplayPeriodState{
 		"year-2026": {PeriodID: "year-2026", Loaded: true, Data: period},
@@ -1126,7 +1127,7 @@ func TestReplayHighlightDualLayerSlideTransition(t *testing.T) {
 
 	// Jump to Slide 8 (Streak & Genres) then step to Slide 9 (Outro) and verify smooth Share fade-out + unmount.
 	slides := buildReplayHighlightSlides(period, abridged)
-	a.goToReplayHighlightSlide(slides, period, 8)
+	a.goToReplayHighlightSlide(slides, 8)
 	tt.Advance(350 * time.Millisecond)
 	tt.Key(0, ui.KeyDown)
 	tt.Advance(60 * time.Millisecond)
@@ -1171,31 +1172,16 @@ func TestReplayHighlightPrismBackdrop(t *testing.T) {
 		},
 	}
 	for _, tc := range samples {
-		outer := replayPrismColors(tc.col, tc.deep, stops, true)
-		inner := replayPrismColors(tc.col, tc.deep, stops, false)
-		seenOuter := make(map[s.Color]struct{}, 5)
-		seenInner := make(map[s.Color]struct{}, 5)
-		for i := range 5 {
-			if outer[i].A == 0 {
-				t.Errorf("%s outer[%d] has zero alpha: %v", tc.name, i, outer[i])
+		colors := replayPrismColors(tc.col, tc.deep, stops)
+		seen := map[s.Color]bool{}
+		for _, col := range colors {
+			if col.A == 0 || col.A > 153 {
+				t.Errorf("%s needs tinted, translucent stops on the single dark backdrop: %v", tc.name, col)
 			}
-			if inner[i].A == 0 {
-				t.Errorf("%s inner[%d] has zero alpha: %v", tc.name, i, inner[i])
-			}
-			if inner[i].A >= outer[i].A {
-				t.Errorf("%s inner[%d] alpha %d not softer than outer %d", tc.name, i, inner[i].A, outer[i].A)
-			}
-			if inner[i].A > 62 { // <= 0.24 * 255
-				t.Errorf("%s inner[%d] alpha %d exceeds 0.24 contrast cap", tc.name, i, inner[i].A)
-			}
-			seenOuter[outer[i]] = struct{}{}
-			seenInner[inner[i]] = struct{}{}
+			seen[col] = true
 		}
-		if len(seenOuter) != 5 {
-			t.Errorf("%s outer produced %d distinct colors, want 5: %v", tc.name, len(seenOuter), outer)
-		}
-		if len(seenInner) != 5 {
-			t.Errorf("%s inner produced %d distinct colors, want 5: %v", tc.name, len(seenInner), inner)
+		if len(seen) != 5 {
+			t.Errorf("%s didn't produce five distinct stops: %v", tc.name, colors)
 		}
 	}
 

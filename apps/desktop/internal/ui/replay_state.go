@@ -35,10 +35,19 @@ type replayUIState struct {
 	previewSlideURL    string
 	wasMainPlaying     bool
 	windowHidden       bool
-	prevSlideAt        time.Time // ~150ms discrete wheel cooldown
+	prevSlideAt        time.Time // discrete wheel only
+	deck               replayDeckCache
+	chapter            replayHighlightSlideKind
+	gesture            replayGesture
+	fanSource          ui.Element
+	origin             replayArtPose
+	monthFocus         *ui.Signal[int]
+	monthFrom          int
+	monthMix           *ui.Animated
+	stage              *ui.Animated
+	pull               *ui.Animated
 	slideAnim          *ui.Animated
 	slideFrom          int
-	slideDir           int // +1 forward/down, -1 backward/up
-	slideColor         *ui.AnimatedColor
+	slideDir           int                 // +1 forward/down, -1 backward/up
 	sampledColors      map[string][3]uint8 // artworkURL -> extracted RGB
 }

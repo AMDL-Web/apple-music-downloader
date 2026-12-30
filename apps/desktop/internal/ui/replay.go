@@ -544,9 +544,7 @@ func (a *App) replayErrorState(errMsg string) {
 func (a *App) replayHeaderBar() {
 	hdr := ui.Row().Key("replay-header").Style(
 		style.Width(style.Fill),
-		// Border-box min height: 12px top + 36px content + 10px bottom = 58px so
-		// header geometry stays identical before/after right-side Watch Reel (34px)
-		// and Share (34px) buttons appear or disappear across periods.
+		// Reserve the same toolbar height while account and share actions load.
 		style.MinHeight(58),
 		style.Padding(12, 0, 10, 0),
 		style.Gap(12),
@@ -561,67 +559,18 @@ func (a *App) replayHeaderBar() {
 			uikit.Display(locales.ReplayTitle(), 28).Style(style.SingleLine(true), style.NoShrink(true))
 			a.replayAccountSwitcher()
 		})
-		ui.Row().Style(style.Gap(8), style.Align(style.Center), style.NoShrink(true), style.Wrap(true)).Children(func() {
-			type actionState struct {
-				periodID  string
-				canReel   bool
-				reelLabel string
-				canShare  bool
-				kind      string
+		ui.DynamicOn(func() *domain.ReplayPeriod {
+			a.watchReplayRevs()
+			if a.Store == nil {
+				return nil
 			}
-			ui.DynamicOn(func() actionState {
-				_ = a.sig.revReplay.Get()
-				_ = a.sig.revReplayUI.Get()
-				periodID := a.activeReplayPeriodID()
-				if a.Store == nil || periodID == "" {
-					return actionState{}
-				}
-				pSt := a.Store.Replay.Periods[periodID]
-				p := pSt.Data
-				if p == nil {
-					return actionState{periodID: periodID}
-				}
-				isYear := strings.HasPrefix(periodID, "year-") || strings.EqualFold(p.Period, "year")
-				canReel := isYear && (p.HighlightReel != nil || p.ListenTimeInMinutes > 0)
-				reelLabel := locales.ReplayWatchReel()
-				if a.replay.highlightsWatched[periodID] {
-					reelLabel = locales.ReplayWatchAgain()
-				} else if a.replay.highlightsResume[periodID] > 0 {
-					reelLabel = locales.ReplayResumeReel()
-				}
-				canShare := p.ListenTimeInMinutes > 0 || p.TopSongs != nil || p.TopArtists != nil
-				return actionState{
-					periodID:  periodID,
-					canReel:   canReel,
-					reelLabel: reelLabel,
-					canShare:  canShare,
-					kind:      p.Period,
-				}
-			}, func(as actionState) {
-				if as.canReel {
-					reelBtn := uikit.ButtonRooms(
-						uikit.ButtonPill,
-						as.reelLabel,
-						icPlayerPlay,
-						false,
-						locales.ReplayWatchReel(),
-						locales.ReplayResumeReel(),
-						locales.ReplayWatchAgain(),
-					).Key("replay-watch-reel").Label(as.reelLabel).Style(
-						style.Height(34), style.Padding(0, 18),
-					)
-					reelBtn.OnClick(func() {
-						a.openReplayHighlights(as.periodID, true)
-					})
-				}
-				if as.canShare {
-					button(buttonPlain, locales.ReplayShare(), icUpload).Key("replay-share-btn").
-						Style(style.Height(34), style.Radius(radiusFull), style.Padding(0, 14)).
-						OnClick(func() {
-							a.openReplayShare(as.periodID, as.kind)
-						})
-				}
-			})
+			return a.Store.Replay.Periods[a.activeReplayPeriodID()].Data
+		}, func(p *domain.ReplayPeriod) {
+			if p != nil && (p.ListenTimeInMinutes > 0 || p.TopSongs != nil || p.TopArtists != nil) {
+				button(buttonPlain, locales.ReplayShare(), icUpload).Key("replay-share-btn").
+					Style(style.Height(34), style.Radius(radiusFull), style.Padding(0, 14)).
+					OnClick(func() { a.openReplayShare(p.ID, p.Period) })
+			}
 		})
 	})
 }
@@ -1006,121 +955,6 @@ func (a *App) replayMonthPill(key, label string, active, dimmed bool, onClick fu
 	})
 }
 
-func (a *App) replayHeroBand(p *domain.ReplayPeriod, idx *domain.ReplayIndex) {
-	c := ui.Current()
-	accent := replayAccentColor(p.ID, p.Year, a.isDark(c))
-
-	// In-progress or empty period with Apple's localized editorial notice (no dead KPI zeros).
-	if p.ListenTimeInMinutes == 0 && !replayPeriodHasContent(p) {
-		ui.Column().Key("replay-hero-empty").Style(
-			style.Width(style.Fill),
-			style.Padding(24, 0, 24, 0),
-			style.Gap(10),
-			style.BorderColor(adaptiveInk.Line),
-			style.BorderWidth(0, 0, 1, 0),
-		).Children(func() {
-			uikit.Label(replayPeriodEyebrow(p, idx))
-			uikit.Display(replayPeriodTitleText(p), 34)
-			msg := strings.TrimSpace(p.Description)
-			if msg == "" {
-				msg = locales.ReplayEmptyNoSummary()
-			}
-			ui.Text(msg).Style(
-				style.FontSize(13.5),
-				style.TextColor(adaptiveInk.Muted),
-				style.LineHeight(1.45),
-				style.MaxWidth(640),
-			)
-		})
-		return
-	}
-
-	hero := ui.Column().Key("replay-hero").Style(
-		style.Width(style.Fill),
-		style.Padding(16, 0, 20, 0),
-		style.Gap(14),
-		style.BorderColor(adaptiveInk.Line),
-		style.BorderWidth(0, 0, 1, 0),
-	)
-	a.noteReplayLayoutEl("replay-hero", hero)
-	hero.Children(func() {
-		// Kicker + subtle period accent dot (U-08: non-redundant contextual copy, no duplicate minutes).
-		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-			ui.Box().Style(style.Width(7), style.Height(7), style.Radius(radiusFull), style.Background(accent))
-			uikit.Label(replayPeriodEyebrow(p, idx))
-		})
-
-		// Frameless giant listening-time numeral over the soft ambient backdrop.
-		numSize := float32(52)
-		if a.isPhone() {
-			numSize = 38
-		}
-		ui.Row().Style(style.Align(style.Baseline), style.Gap(10), style.Wrap(true)).Children(func() {
-			uikit.Display(formatCommaInt(p.ListenTimeInMinutes), numSize).Style(
-				style.FontFeatures("tnum"),
-				style.SingleLine(true),
-			)
-			ui.Text(locales.ReplayUnitMin()).Style(
-				style.FontSize(18),
-				style.FontWeight(600),
-				style.TextColor(adaptiveInk.Muted),
-				style.SingleLine(true),
-			)
-			if hours := (p.ListenTimeInMinutes + 30) / 60; hours > 0 {
-				uikit.MetaText(fmt.Sprintf("≈ %s %s", formatCommaInt(hours), locales.ReplayUnitHr()), 13).Style(
-					style.TextColor(adaptiveInk.Faint),
-					style.Margin(0, 0, 0, 4),
-				)
-			}
-		})
-
-		// 4-column frameless stat band matching 37-album-discs.png rhythm.
-		stats := buildReplayHeroStats(p)
-		if len(stats) > 0 {
-			ui.Row().Style(
-				style.Width(style.Fill),
-				style.MaxWidth(900),
-				style.Gap(24),
-				style.Padding(4, 0, 0, 0),
-				style.Align(style.Start),
-				style.Wrap(true),
-			).Children(func() {
-				for i, st := range stats {
-					ui.Column().Key(i).Style(style.Grow(1), style.Basis(0), style.MinWidth(132), style.Gap(3)).Children(func() {
-						uikit.Label(st.label)
-						ui.Row().Style(style.Align(style.Baseline), style.Gap(4)).Children(func() {
-							uikit.MetaText(st.value, 22).Style(
-								style.FontWeight(600),
-								style.TextColor(adaptiveInk.Fg),
-							)
-							if st.unit != "" {
-								uikit.MetaText(st.unit, 13).Style(style.TextColor(adaptiveInk.Muted))
-							}
-						})
-						if st.caption != "" {
-							uikit.MetaText(st.caption, 11).Style(
-								style.TextColor(adaptiveInk.Faint),
-								style.SingleLine(true),
-								style.Ellipsis("…"),
-							)
-						}
-					})
-				}
-			})
-		}
-
-		// Understated editorial mood/highlight line (hairline text, never noisy rainbow pills).
-		if moodLine := formatReplayEditorialTags(p.EditorialTags, c.Locale()); moodLine != "" {
-			ui.Text(moodLine).Style(
-				style.FontSize(12),
-				style.TextColor(adaptiveInk.Muted),
-				style.SingleLine(true),
-				style.Ellipsis("…"),
-			)
-		}
-	})
-}
-
 type replayHeroStat struct {
 	label   string
 	value   string
@@ -1133,9 +967,6 @@ func buildReplayHeroStats(p *domain.ReplayPeriod) []replayHeroStat {
 	isAllTime := p.ID == "all-time" || strings.EqualFold(p.Period, "all-time")
 	if isYear {
 		daily := p.DailyAverageListenTimeInMinutes
-		if daily <= 0 && p.ListenTimeInMinutes > 0 {
-			daily = p.ListenTimeInMinutes / 365
-		}
 		fourth := replayHeroStat{
 			label: locales.ReplayKpiAlbums(),
 			value: formatCommaInt(p.UniqueAlbumCount),
@@ -1153,12 +984,15 @@ func buildReplayHeroStats(p *domain.ReplayPeriod) []replayHeroStat {
 				value: formatCommaInt(p.AchievedMilestoneCount),
 			}
 		}
-		return []replayHeroStat{
-			{label: locales.ReplayKpiDailyAvg(), value: formatCommaInt(daily), unit: locales.ReplayUnitMinPerDay()},
+		stats := []replayHeroStat{}
+		if daily > 0 {
+			stats = append(stats, replayHeroStat{label: locales.ReplayKpiDailyAvg(), value: formatCommaInt(daily), unit: locales.ReplayUnitMinPerDay()})
+		}
+		return append(stats, []replayHeroStat{
 			{label: locales.ReplayKpiSongs(), value: formatCommaInt(p.UniqueSongCount)},
 			{label: locales.ReplayKpiArtists(), value: formatCommaInt(p.UniqueArtistCount)},
 			fourth,
-		}
+		}...)
 	}
 	if isAllTime {
 		songs := p.UniqueSongCount
@@ -1427,78 +1261,10 @@ func (a *App) replayLoadingSkeleton(periodID string) {
 	isMonth := strings.HasPrefix(periodID, "month-")
 	isYear := !isAllTime && !isMonth
 
-	eyebrowW := float32(44)
-	if isMonth {
-		eyebrowW = 88
-	} else if isAllTime {
-		eyebrowW = 64
-	}
-	numW, numH := float32(232), float32(56)
-	numR := float32(radiusMenu)
-	if a.isPhone() {
-		numW, numH = 172, 42
-		numR = radiusControl
-	}
-	statCols := 4
-	if isAllTime {
-		statCols = 3
-	}
-
 	root := ui.Column().Key("replay-skeleton").Style(style.Width(style.Fill))
 	a.noteReplayLayoutEl("replay-skeleton", root)
 	root.Children(func() {
-		// Hero band skeleton mirroring replayHeroBand container & typography line heights.
-		heroSk := ui.Column().Key("replay-hero-skeleton").Style(
-			style.Width(style.Fill),
-			style.Padding(16, 0, 20, 0),
-			style.Gap(14),
-			style.BorderColor(adaptiveInk.Line),
-			style.BorderWidth(0, 0, 1, 0),
-		)
-		a.noteReplayLayoutEl("replay-hero-skeleton", heroSk)
-		heroSk.Children(func() {
-			// Eyebrow row (7x7 accent dot + label).
-			ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
-				uikit.Skeleton(7, 7).Style(style.Radius(radiusFull))
-				uikit.Skeleton(eyebrowW, 13)
-			})
-			// Giant numeral + unit + approximate hours row.
-			ui.Row().Style(style.Align(style.End), style.Gap(10), style.Wrap(true)).Children(func() {
-				uikit.Skeleton(numW, numH).Style(style.Radius(numR))
-				uikit.Skeleton(40, 20).Style(style.Margin(0, 0, 4, 0))
-				uikit.Skeleton(86, 14).Style(style.Margin(0, 0, 5, 4))
-			})
-			// Stat band matching replayHeroBand (3 cols all-time, 4 cols year/month).
-			ui.Row().Style(
-				style.Width(style.Fill),
-				style.MaxWidth(900),
-				style.Gap(24),
-				style.Padding(4, 0, 0, 0),
-				style.Align(style.Start),
-				style.Wrap(true),
-			).Children(func() {
-				for i := range statCols {
-					ui.Column().Key(i).Style(style.Grow(1), style.Basis(0), style.MinWidth(132), style.Gap(3)).Children(func() {
-						uikit.Skeleton(56, 13)
-						ui.Row().Style(style.Align(style.End), style.Gap(4)).Children(func() {
-							uikit.Skeleton(74, 26)
-							if isYear && i == 0 {
-								uikit.Skeleton(52, 14).Style(style.Margin(0, 0, 3, 0))
-							} else if isYear && i == 3 {
-								uikit.Skeleton(24, 14).Style(style.Margin(0, 0, 3, 0))
-							}
-						})
-						if isYear && i == 3 {
-							uikit.Skeleton(84, 13)
-						}
-					})
-				}
-			})
-			// Editorial mood tags line (yearly summaries only).
-			if isYear {
-				uikit.Skeleton(228, 15)
-			}
-		})
+		a.replaySummary(nil, nil, periodID)
 
 		// Top Artists shelf skeleton mirroring replaySectionHeader + replayTopArtistsShelf.
 		ui.Row().Style(

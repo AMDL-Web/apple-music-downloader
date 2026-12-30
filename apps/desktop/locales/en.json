@@ -5055,7 +5055,35 @@
   },
   "replayReelCoverKicker": "Your Replay",
   "replayReelCoverHint": "Scroll or press Down to begin",
-  "replayReelIntroTitle": "Listening Time",
+  "replayReelArtistLead": "You listened to {artist} for {minutes} less.",
+  "@replayReelArtistLead": {
+    "placeholders": {
+      "artist": {
+        "type": "String"
+      },
+      "minutes": {
+        "type": "String"
+      }
+    }
+  },
+  "replayReelMonthWins": "Most played in {months}",
+  "@replayReelMonthWins": {
+    "placeholders": {
+      "months": {
+        "type": "String"
+      }
+    }
+  },
+  "replayReelDaily": "{minutes} per day on average",
+  "@replayReelDaily": {
+    "placeholders": {
+      "minutes": {
+        "type": "String"
+      }
+    }
+  },
+  "replayReelIntroTitle": "Your year in music",
+  "replayReelStreakLabel": "Longest listening streak",
   "replayReelIntroSummary": "{minutes} minutes total · {daily} min/day",
   "@replayReelIntroSummary": {
     "placeholders": {
@@ -5113,7 +5141,7 @@
       }
     }
   },
-  "replayReelMilestonesTitle": "Milestones Unlocked",
+  "replayReelMilestonesTitle": "Your milestones",
   "replayReelMilestonesSub": "{count, plural, one {# milestone reached} other {# milestones reached}}",
   "@replayReelMilestonesSub": {
     "placeholders": {
