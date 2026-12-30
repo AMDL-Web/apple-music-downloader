@@ -691,3 +691,49 @@ func TestCompactForCacheShrinksOversizedUploadPreservingOrientation(t *testing.T
 		t.Fatalf("compacted dims = %dx%d, want %dx%d", cfg.Width, cfg.Height, maxSide, maxSide)
 	}
 }
+
+// A 2× preview can be taller than the album art cache's 1200 px cap.
+// A second window must see the same detail without fetching it again.
+func TestHoldPosterPreservesPortraitOnDiskWithoutRaisingCoverLimit(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	img := image.NewGray(image.Rect(0, 0, 1080, 1920))
+	var body bytes.Buffer
+	if err := (&png.Encoder{CompressionLevel: png.NoCompression}).Encode(&body, img); err != nil {
+		t.Fatal(err)
+	}
+	var hits atomic.Int32
+	cdn := memLink{http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = w.Write(body.Bytes())
+	})}
+	store := newMemPersistentStore()
+	const url = cdnURL + "/replay/poster.png"
+	for i := range 3 {
+		win := newWindow(t, cdn)
+		win.c.withStore(store)
+		var sig *ui.Signal[ui.ImageSource]
+		var release func()
+		wantW, wantH := img.Bounds().Dx(), img.Bounds().Dy()
+		if i < 2 {
+			sig, release = win.c.HoldPoster(url, 378)
+		} else {
+			sig, release = win.c.Hold(url, 1920)
+			wantW, wantH = 675, 1200
+		}
+		for win.c.running != 0 {
+			(<-win.posted)()
+		}
+		bm, ok := sig.Peek().(*ui.Bitmap)
+		release()
+		if !ok {
+			t.Fatal("no poster bitmap")
+		}
+		if w, h := bm.Size(); w != wantW || h != wantH {
+			t.Errorf("window %d: got %dx%d, need %dx%d", i+1, w, h, wantW, wantH)
+		}
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("downloaded %d times", hits.Load())
+	}
+}

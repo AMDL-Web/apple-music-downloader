@@ -50,6 +50,7 @@ const (
 	failedRelease       = 2 * time.Minute
 	sweepEvery          = time.Minute
 	maxSide             = 1200
+	posterSide          = 1920 // 1080×1920 share artwork, never requested for a cover
 )
 
 // retryFirst is how long a cover that failed to load waits before it is
@@ -431,10 +432,23 @@ func (c *Cache) request(key coverKey, px int, now time.Time) *entry {
 // global UI redraw and an idempotent release function to call on unmount.
 func (c *Cache) Hold(template string, px int) (*ui.Signal[ui.ImageSource], func()) {
 	k, b := Key(template, px)
+	return c.hold(template, px, coverKey{k, b})
+}
+
+// HoldPoster retains one portrait share image, including small type that
+// would be lost by compacting it as an album cover. A dedicated key keeps
+// the higher decode limit out of the regular cover buckets and still uses
+// their request queue, memory budget and release lifecycle. displayWidth
+// precomputes the smaller mip levels on the decode worker before first paint.
+func (c *Cache) HoldPoster(url string, displayWidth int) (*ui.Signal[ui.ImageSource], func()) {
+	return c.hold(url, displayWidth, coverKey{keyOf(url), posterSide})
+}
+
+func (c *Cache) hold(template string, px int, key coverKey) (*ui.Signal[ui.ImageSource], func()) {
+	k := key.template
 	if k == "" {
 		return nil, nil
 	}
-	key := coverKey{k, b}
 	now := c.now()
 	e := c.request(key, px, now)
 	e.holders++
@@ -1145,7 +1159,7 @@ func (c *Cache) startRevalidate(key coverKey, e *entry, want int, prev cachedBlo
 			return
 		}
 		stored := res.data
-		if c.hasDisk() && len(stored) > persistCompactThreshold {
+		if want != posterSide && c.hasDisk() && len(stored) > persistCompactThreshold {
 			stored = compactForCache(ctx, stored)
 		}
 		c.diskPut(diskKey, cachedBlob{
@@ -1580,7 +1594,7 @@ func (c coverLoad) load(ctx context.Context, template string, px int, url string
 		return picture{}, res.status, err
 	}
 	stored := res.data
-	if c.hasDisk() && len(stored) > persistCompactThreshold {
+	if px != posterSide && c.hasDisk() && len(stored) > persistCompactThreshold {
 		stored = compactForCache(ctx, stored)
 	}
 	now := c.currentTime()
@@ -1607,11 +1621,11 @@ type picture struct {
 }
 
 // decodeAndFitGo decodes a cover once, bounding raster output to limit pixels
-// (capped at maxSide). Non-EXIF oversized JPEGs scale directly from YCbCr into
-// a target-sized RGBA bitmap with no intermediate full-res RGBA copy and no
-// redundant JPEG re-encode/re-decode pass.
+// (capped at maxSide except for explicit portrait holds). Non-EXIF oversized
+// JPEGs scale directly from YCbCr into a target-sized RGBA bitmap with no
+// intermediate full-res RGBA copy or redundant JPEG re-encode/re-decode pass.
 func decodeAndFitGo(data []byte, limit int) (ui.ImageSource, bool, error) {
-	if limit <= 0 || limit > maxSide {
+	if limit <= 0 || (limit > maxSide && limit != posterSide) {
 		limit = maxSide
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))

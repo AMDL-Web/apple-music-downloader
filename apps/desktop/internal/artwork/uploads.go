@@ -120,7 +120,9 @@ func (u *uploads) find(data []byte, limit int) (*upload, bool) {
 
 func (c coverLoad) decodeCover(ctx context.Context, url string, data []byte, px int) (picture, error) {
 	limit := maxSide
-	if px > 0 {
+	if px == posterSide {
+		limit = posterSide
+	} else if px > 0 {
 		limit = min(maxSide, px)
 	}
 	if keyOf(url) == url || cap(data) > rawKeepBytes/2 {
