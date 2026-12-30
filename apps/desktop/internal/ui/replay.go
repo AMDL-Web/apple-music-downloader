@@ -593,23 +593,46 @@ func (a *App) replayErrorState(errMsg string) {
 	})
 }
 
+func replayPeriodShareable(p *domain.ReplayPeriod) bool {
+	return p != nil && (p.ListenTimeInMinutes > 0 || p.TopSongs != nil || p.TopArtists != nil)
+}
+
 func (a *App) replayShareHeaderAction() {
-	ui.DynamicOn(func() *domain.ReplayPeriod {
+	ui.Show(func() bool {
 		a.watchReplayRevs()
 		_ = a.sig.revConn.Get()
 		_ = a.sig.revServer.Get()
 		if a.Store == nil || a.Store.Client() == nil || a.Store.Conn.Phase == client.Offline || !a.Store.ReplayAvailable() {
-			return nil
+			return false
 		}
 		if replayContentSection(a.replay.section) != "" {
-			return nil
+			return false
 		}
-		return a.Store.Replay.Periods[a.activeReplayPeriodID()].Data
-	}, func(p *domain.ReplayPeriod) {
-		if p != nil && (p.ListenTimeInMinutes > 0 || p.TopSongs != nil || p.TopArtists != nil) {
-			button(buttonPlain, locales.ReplayShare(), icUpload).Key("replay-share-btn").
-				OnClick(func() { a.openReplayShare(p.ID, p.Period) })
+		id := a.activeReplayPeriodID()
+		if id == "" {
+			return false
 		}
+		st := a.Store.Replay.Periods[id]
+		if replayPeriodShareable(st.Data) {
+			return true
+		}
+		// Keep the Share button mounted in place while a newly selected year or
+		// month is fetching so switching periods never flashes it out and back in.
+		return st.Loading || (!st.Loaded && st.Err == "")
+	}, func() {
+		btn := button(buttonPlain, locales.ReplayShare(), icUpload).Key("replay-share-btn").
+			OnClick(func() {
+				id := a.activeReplayPeriodID()
+				if id == "" || a.Store == nil {
+					return
+				}
+				kind := ""
+				if p := a.Store.Replay.Periods[id].Data; p != nil {
+					kind = p.Period
+				}
+				a.openReplayShare(id, kind)
+			})
+		a.noteReplayLayoutEl("replay-share-btn", btn)
 	})
 }
 
@@ -795,12 +818,16 @@ func (a *App) replayPeriodSelect() {
 			a.selectReplayPeriod(sel, true)
 		})
 		trigger := uikit.SettingsSelect("replay-period-select", locales.ReplaySectionYearInReview(), width, valSig, choices)
-		trigger.Style(style.Height(func() style.Length {
-			if uikit.PhoneLayout() {
-				return style.Px(40)
-			}
-			return style.Px(30)
-		}))
+		trigger.Style(
+			style.Height(func() style.Length {
+				if uikit.PhoneLayout() {
+					return style.Px(40)
+				}
+				return style.Px(30)
+			}),
+			style.Background(adaptiveInk.Raise),
+		)
+		a.glassSurface(trigger)
 		a.noteReplayLayoutEl("replay-period-select", trigger)
 	})
 }

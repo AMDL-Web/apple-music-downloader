@@ -371,6 +371,7 @@ func TestReplayColdLoadSingleDirectionalSwitchAndNoUnrelatedRemount(t *testing.T
 
 	var mu sync.Mutex
 	heroMounts := 0
+	shareMounts := 0
 	var skelEl ui.Element
 	replayLayoutProbes.Store(a, func(key string, el ui.Element) {
 		mu.Lock()
@@ -379,6 +380,8 @@ func TestReplayColdLoadSingleDirectionalSwitchAndNoUnrelatedRemount(t *testing.T
 			heroMounts++
 		case "replay-hero-skeleton":
 			skelEl = el
+		case "replay-share-btn":
+			shareMounts++
 		}
 		mu.Unlock()
 	})
@@ -421,15 +424,25 @@ func TestReplayColdLoadSingleDirectionalSwitchAndNoUnrelatedRemount(t *testing.T
 		t.Fatalf("Highlights/Share disturbed dashboard scrollY: %v -> %v", savedY, st.Y())
 	}
 
-	// 2) Cold load 2026 -> 2025: directional slide runs ONCE (to skeleton), NOT a second time when data arrives.
+	// 2) Cold load 2026 -> 2025: directional slide runs ONCE (to skeleton), NOT a second time when data arrives,
+	// and the header Share button stays mounted continuously without vanishing while 2025 loads.
 	st.ScrollTo(0, 0)
 	tt.Advance(200 * time.Millisecond)
+	mu.Lock()
+	shareMountsBefore := shareMounts
+	mu.Unlock()
+	if !tt.HasText(locales.ReplayShare()) {
+		t.Fatal("missing Share button before cold year switch")
+	}
 	selectReplayPeriodDropdown(t, tt, "2025")
 	if active, _, offsetX := a.replay.dashSlide.Eval(a.PageMotion); !active || offsetX <= 0.5 {
 		t.Fatalf("cold switch 2026->2025 should start rightward slide onto skeleton, got active=%v offsetX=%.2f", active, offsetX)
 	}
 	for range 24 {
 		tt.Frame()
+		if !tt.HasText(locales.ReplayShare()) {
+			t.Fatal("Share button disappeared while year-2025 was loading")
+		}
 	}
 	mu.Lock()
 	hasSkel := skelEl.Valid()
@@ -453,9 +466,18 @@ func TestReplayColdLoadSingleDirectionalSwitchAndNoUnrelatedRemount(t *testing.T
 	})
 	for range 12 {
 		tt.Frame()
+		if !tt.HasText(locales.ReplayShare()) {
+			t.Fatal("Share button disappeared after year-2025 finished loading")
+		}
 		if r, ok := tt.Find("12,345"); ok {
 			dataXs = append(dataXs, r.X)
 		}
+	}
+	mu.Lock()
+	shareMountsAfter := shareMounts
+	mu.Unlock()
+	if shareMountsAfter != shareMountsBefore {
+		t.Fatalf("Share button remounted during cold year switch 2026->2025: %d -> %d", shareMountsBefore, shareMountsAfter)
 	}
 	if len(dataXs) < 3 {
 		t.Fatalf("year-2025 data did not stay visible: %v", dataXs)
