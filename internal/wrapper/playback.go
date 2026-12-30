@@ -614,6 +614,9 @@ func (b *PlaybackBinding) WebPlaybackMusicVideo(ctx context.Context, adamID stri
 		b.client.syncRemoteCapsFromClient(b.remote)
 		return ampapi.WebPlaybackVideo{}, mapError(err)
 	}
+	if err := b.client.validateRemoteWebPlaybackVideo(vid); err != nil {
+		return ampapi.WebPlaybackVideo{}, err
+	}
 	return vid, nil
 }
 

@@ -395,7 +395,7 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		prefs = next
 		if old.Stream != next.Stream {
 			stream.Store(next.Stream)
-			return errors.Join(spatialErr, p.SetRepeat(q.repeat)) // replace the prefetch, keep current audio
+			return errors.Join(spatialErr, p.RefreshPrefetch()) // replace the prefetch, keep current audio
 		}
 		return spatialErr
 	}
@@ -471,15 +471,15 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 			} else {
 				playAt(target, 0, player.SyncAnchor{}, nil)
 			}
-		case "shuffle", "repeat":
-			if c.Action == "shuffle" {
-				q.reorder(len(start.IDs), q.order[index], c.Value != 0)
-				orderChanged = true
-			} else {
-				q.repeat = player.RepeatMode(c.Value)
-			}
+		case "shuffle":
+			q.reorder(len(start.IDs), q.order[index], c.Value != 0)
+			orderChanged = true
 			output.plan.Store(q.snapshot())
-			return p.SetRepeat(q.repeat) // replan the ahead slot
+			return p.RefreshPrefetch() // replan the ahead slot
+		case "repeat":
+			q.repeat = player.RepeatMode(c.Value)
+			output.plan.Store(q.snapshot())
+			return p.SetRepeat(q.repeat)
 		default:
 			return control(p, c)
 		}
@@ -566,7 +566,7 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 		}
 		path := p.Engine().SignalPath()
 		if path.TrackID == st.ID {
-			st.Codec, st.Signal = path.Decoded.Codec, src.signal(path)
+			st.Codec, st.Signal = path.Decoded.Codec, signal(path)
 			st.Local = st.Signal.Quality == localQuality
 		}
 		if orderChanged {
@@ -632,7 +632,7 @@ func execute(ctx context.Context, session player.Session, log *slog.Logger, star
 				target := *pendingOverride
 				preferred = &target
 				src.preference.Store(&streamOverride{sw: *pendingOverride})
-				_ = p.SetRepeat(q.repeat) // refresh a prefetched successor with the inherited quality
+				_ = p.RefreshPrefetch() // refresh a prefetched successor with the inherited quality
 			}
 			retireSwitch()
 			if err != nil && !errors.Is(err, context.Canceled) {
@@ -666,7 +666,7 @@ func playbackFailure(err error) string {
 		return "queue"
 	}
 	switch d := playback.Diagnose(err); d.Code {
-	case "network", "timeout", "unavailable", "quality", "rateLimited":
+	case playback.DiagNetwork, playback.DiagTimeout, playback.DiagUnavailable, playback.DiagQuality, playback.DiagRateLimited:
 		return d.Code
 	}
 	return "play"

@@ -21,31 +21,6 @@ import (
 	"amdl/internal/mvstream"
 )
 
-func TestPrerollBudgetAndExpiry(t *testing.T) {
-	t.Parallel()
-	window := &videoPreroll{budget: 2}
-	var reads [5]int
-	fetch := func(_ context.Context, i int) ([]byte, error) {
-		reads[i]++
-		switch i {
-		case 3:
-			return make([]byte, 1, 3), nil
-		case 4:
-			// Expiry races with completion of an already admitted request.
-			window.expire()
-		}
-		return []byte{byte(i)}, nil
-	}
-	for _, i := range []int{0, 1, 1, 3, 3, 2, 1, 0, 4, 4, 0} {
-		if _, err := window.read(t.Context(), i, fetch); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if reads != [5]int{3, 1, 1, 2, 2} || len(window.parts) != 0 {
-		t.Fatalf("unexpected fetches %v; retained %d parts", reads, len(window.parts))
-	}
-}
-
 func TestHLSLoopbackSeekAndStop(t *testing.T) {
 	t.Parallel()
 	var init bytes.Buffer

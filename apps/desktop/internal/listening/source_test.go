@@ -77,13 +77,17 @@ func TestPrepareDownloadedSongOffline(t *testing.T) {
 			t.Fatal("local AAC was not opened")
 		}
 		t.Cleanup(func() { dl.Close() })
-		return player.SignalPath{TrackID: "789", Quality: info.Quality, Decoded: player.Format{Codec: "aac"}}
+		return player.SignalPath{
+			TrackID: "789", Quality: info.Quality,
+			Source:  player.Format{BitRate: info.BitRate},
+			Decoded: player.Format{Codec: "aac"},
+		}
 	}
 	current := open()
 	// Simulate a drive going offline. Do not rename an open file on Windows.
 	src.files["789"][1] = filepath.Join(dir, "unmounted", "aac.m4a")
 	next := open()
-	if a, b := src.signal(current).Bitrate, src.signal(next).Bitrate; a != 256000 || b != 64000 {
+	if a, b := signal(current).Bitrate, signal(next).Bitrate; a != 256000 || b != 64000 {
 		t.Fatalf("next copy changed current bitrate: got %d and %d", a, b)
 	}
 }
@@ -190,25 +194,38 @@ func TestBitrateFollowsOpenedRenditionAcrossQueues(t *testing.T) {
 	t.Parallel()
 	start := Start{Cache: t.TempDir()}
 	src := newSource(fixtureSession("account", "123"), start)
-	path := player.SignalPath{TrackID: "123", Quality: "high", Decoded: player.Format{Codec: "aac"}}
-	key := playback.ScopedID("account", path.TrackID)
+	key := playback.ScopedID("account", "123")
 	fillAudio(t, src, key, "high", 256000)
 	fillAudio(t, src, key, "efficient", 64000)
-	if got := src.signal(path).Bitrate; got != 256000 {
-		t.Fatalf("preparing a different rendition changed the current bitrate: %d", got)
-	}
+
 	replay := newSource(fixtureSession("account", "123"), start)
-	if dl, _, ok := replay.Lookup(key, "high"); !ok {
+	dl, info, ok := replay.Lookup(key, "high")
+	if !ok {
 		t.Fatal("expected cache hit")
-	} else {
-		dl.Close()
 	}
-	if got := replay.signal(path).Bitrate; got != 256000 {
+	dl.Close()
+	if info.BitRate != 256000 {
+		t.Fatalf("cached high rendition BitRate = %d, want 256000", info.BitRate)
+	}
+	path := player.SignalPath{
+		TrackID: "123", Quality: info.Quality,
+		Source:  player.Format{BitRate: info.BitRate},
+		Decoded: player.Format{Codec: "aac"},
+	}
+	if got := signal(path).Bitrate; got != 256000 {
 		t.Fatalf("bitrate lost on cache replay: %d", got)
 	}
-	path.TrackID = "456"
-	if replay.signal(path).Bitrate != 0 {
-		t.Fatal("bitrate leaked across songs")
+	dlEff, infoEff, ok := replay.Lookup(key, "efficient")
+	if !ok {
+		t.Fatal("expected efficient cache hit")
+	}
+	dlEff.Close()
+	if infoEff.BitRate != 64000 {
+		t.Fatalf("cached efficient rendition BitRate = %d, want 64000", infoEff.BitRate)
+	}
+	path.Decoded.Codec = "alac"
+	if signal(path).Bitrate != 0 {
+		t.Fatal("AAC bitrate leaked onto non-AAC codec")
 	}
 }
 
@@ -297,7 +314,11 @@ func TestStreamOverrideBypassesLocalAndSelectsExactCopy(t *testing.T) {
 		t.Fatal("local copy #1 not opened")
 	}
 	defer dl.Close()
-	sig := src.signal(player.SignalPath{TrackID: "123", Quality: info.Quality, Decoded: player.Format{Codec: "aac"}})
+	sig := signal(player.SignalPath{
+		TrackID: "123", Quality: info.Quality,
+		Source:  player.Format{BitRate: info.BitRate},
+		Decoded: player.Format{Codec: "aac"},
+	})
 	if sig.Quality != localQuality || sig.LocalIndex != 1 || sig.Bitrate != 256000 {
 		t.Fatalf("local copy #1 signal = %+v, want local index 1 @ 256kbps", sig)
 	}

@@ -238,7 +238,6 @@ func FuzzLyricsRenderAndALACTags(f *testing.F) {
 		if len(rawTTML) > 64<<10 || len(packager) > 1024 || len(via) > 1024 {
 			return
 		}
-		_ = normalizeLyricsLanguage(lang)
 		if rendered, err := renderLyrics(rawTTML, dlCfg, lang); err == nil && rendered.valid {
 			if rendered.lrc != "" && !strings.Contains(rendered.lrc, "[") {
 				t.Fatalf("renderLyrics emitted untimed LRC sidecar: %q", rendered.lrc)

@@ -14,8 +14,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
-	mp4ff "github.com/Eyevinn/mp4ff/mp4"
 	"github.com/SyngUp/amcore-hiro-go/cloudlibrary"
 	"github.com/SyngUp/amcore-hiro-go/mp4"
 	"golang.org/x/image/draw"
@@ -134,11 +134,8 @@ func probeM4A(req *cloudlibrary.UploadRequest) error {
 	if len(tags.Pictures) > 0 {
 		req.Artwork = tags.Pictures[0].Data
 	}
-	moov := boxBody(req.Audio, "moov")
-	mvhd := boxBody(moov, "mvhd")
-	m.DurationMS = headerDuration(mvhd)
-	if m.DurationMS == 0 {
-		m.DurationMS = headerDuration(boxBody(boxBody(boxBody(moov, "trak"), "mdia"), "mdhd"))
+	if info.Duration > 0 && info.Duration <= 24*time.Hour {
+		m.DurationMS = int(info.Duration.Milliseconds())
 	}
 	payload, err := cloudlibrary.ExtractMP4MdatPayload(req.Audio)
 	if err != nil {
@@ -148,35 +145,4 @@ func probeM4A(req *cloudlibrary.UploadRequest) error {
 		m.BitRateKbps = max(1, len(payload)*8/m.DurationMS)
 	}
 	return nil
-}
-
-func boxBody(b []byte, name string) []byte {
-	for len(b) >= 8 {
-		h, err := mp4ff.DecodeHeader(bytes.NewReader(b))
-		if err != nil || h.Size > uint64(len(b)) || h.Size < uint64(h.Hdrlen) {
-			return nil
-		}
-		if h.Name == name {
-			return b[h.Hdrlen:h.Size]
-		}
-		b = b[h.Size:]
-	}
-	return nil
-}
-
-func headerDuration(b []byte) int {
-	if len(b) < 20 {
-		return 0
-	}
-	scale, duration := be.Uint32(b[12:]), uint64(be.Uint32(b[16:]))
-	if b[0] == 1 {
-		if len(b) < 32 {
-			return 0
-		}
-		scale, duration = be.Uint32(b[20:]), be.Uint64(b[24:])
-	}
-	if scale == 0 || duration > uint64(scale)*86400 {
-		return 0
-	}
-	return int(duration * 1000 / uint64(scale))
 }

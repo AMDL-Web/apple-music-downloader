@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -40,34 +39,6 @@ const (
 	webMSEAheadTargetSec = 16.0 // keep ~4 GOP segments buffered ahead
 	webMSEBehindKeepSec  = 30.0 // evict buffered segments older than 30s behind playhead
 )
-
-type browserRangeSource struct {
-	client *http.Client
-	url    string
-}
-
-func (b browserRangeSource) ReadRange(ctx context.Context, offset, length int64) ([]byte, error) {
-	if length <= 0 {
-		return nil, nil
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.url, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", offset, offset+length-1))
-	resp, err := b.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusPartialContent && resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("classic video CDN http %d", resp.StatusCode)
-	}
-	if resp.StatusCode == http.StatusOK && offset > 0 {
-		return nil, errors.New("classic video CDN ignored Range header")
-	}
-	return io.ReadAll(io.LimitReader(resp.Body, length))
-}
 
 type webVideoPlayer struct {
 	startup      *mvstream.Startup
@@ -436,7 +407,7 @@ func (c *webMSEController) run() {
 					if vSegIdx, vSegStart, ok := reader.VideoSegmentAtTimeline(nextIdx); ok {
 						var cues []subtitles.Cue
 						if fragOrigin, hasOrigin := reader.Video.SegmentOrigin(vFrag); hasOrigin {
-							cues = c.cc.ObserveOriginWithDuration(vSegIdx, vSegStart, reader.VideoSegmentDuration(vSegIdx), fragOrigin)
+							cues = c.cc.ObserveOriginWithDuration(vSegIdx, vSegStart, reader.Video.SegmentDuration(vSegIdx), fragOrigin)
 							if c.onMediaOrigin != nil {
 								if origin, has := c.cc.Origin(); has && (!c.lastOriginSet || origin != c.lastOrigin) {
 									c.lastOriginSet = true
@@ -1200,7 +1171,7 @@ func (a *App) startWebVideoSourceWithAudio(mq *mixedQueue, track listening.Track
 
 		// For Classic streams, prepare the fMP4 segmenter and verify browser MSE support.
 		if res.Protocol == "classic" {
-			seg, err = amclassic.OpenFMP4Segmenter(vctx, browserRangeSource{client: hc, url: res.MediaURL}, res.FileSize, res.Keys, amclassic.FMP4Options{})
+			seg, err = amclassic.OpenFMP4Segmenter(vctx, amclassic.HTTPRangeSource{Client: hc, URL: res.MediaURL}, res.FileSize, res.Keys, amclassic.FMP4Options{})
 			if err != nil {
 				if errors.Is(err, context.Canceled) {
 					return

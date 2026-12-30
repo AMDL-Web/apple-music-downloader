@@ -291,28 +291,7 @@ func (d *Downloader) mvRenditions(ctx context.Context, id string, master mvstrea
 // CODECS on the chosen video can refer to a different audio group. Only
 // advertise the audio codec from a variant carrying the selected group.
 func mvCodecs(master *hls.MasterPlaylist, v hls.VideoVariant, audioGroup string) (video, audio string) {
-	for tok := range strings.SplitSeq(v.Codecs, ",") {
-		tok = strings.TrimSpace(tok)
-		c := hls.VideoVariant{Codecs: tok}
-		if c.IsAVC() || c.IsHEVC() {
-			video = tok
-			break
-		}
-	}
-	for _, candidate := range master.Variants {
-		if candidate.Audio != audioGroup {
-			continue
-		}
-		for tok := range strings.SplitSeq(candidate.Codecs, ",") {
-			tok = strings.TrimSpace(tok)
-			family, _, _ := strings.Cut(tok, ".")
-			switch family {
-			case "mp4a", "ec-3", "ac-3", "alac", "flac":
-				return video, tok
-			}
-		}
-	}
-	return video, ""
+	return v.VideoCodec(), master.AudioCodecForGroup(audioGroup)
 }
 
 func variantDRMTags(v hls.VideoVariant, caps drm.Capabilities, allowFairPlay bool) []string {

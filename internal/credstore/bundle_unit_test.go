@@ -179,3 +179,118 @@ func TestBundleSecurityRejections(t *testing.T) {
 		t.Error("UnpackAccountBundlePaths accepted encrypted session.json")
 	}
 }
+
+func TestBundleSIDSExportRingoZipAndLooseFourFiles(t *testing.T) {
+	t.Parallel()
+	dev := []byte(`{"guid":"AABBCCDDEEFF"}`)
+	sess := []byte(`{"dsid":"1001","passwordToken":"PT"}`)
+	ident := []byte(`{"username":"alice@example.com"}`)
+	sids := []byte{0x00, 0x0a, 0x00, 0x02, 0x01, 0xde, 0xad, 0xbe, 0xef}
+
+	// (a) Export/import roundtrip preserves IC-Info.sids inside the ZIP.
+	orig := amcore.AccountFiles{
+		DeviceJSON:   dev,
+		SessionJSON:  sess,
+		IdentityJSON: ident,
+		SIDS:         sids,
+	}
+	zipBytes, err := PackAccountBundle(orig)
+	if err != nil {
+		t.Fatalf("PackAccountBundle(with SIDS): %v", err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
+	if err != nil {
+		t.Fatalf("zip.NewReader: %v", err)
+	}
+	var sawSIDS bool
+	for _, f := range zr.File {
+		if f.Name == "IC-Info.sids" {
+			sawSIDS = true
+		}
+	}
+	if !sawSIDS {
+		t.Fatal("PackAccountBundle ZIP missing IC-Info.sids entry")
+	}
+	roundtrip, err := UnpackAccountBundleZip(zipBytes)
+	if err != nil {
+		t.Fatalf("UnpackAccountBundleZip(roundtrip): %v", err)
+	}
+	if !bytes.Equal(roundtrip.DeviceJSON, dev) ||
+		!bytes.Equal(roundtrip.SessionJSON, sess) ||
+		!bytes.Equal(roundtrip.IdentityJSON, ident) ||
+		!bytes.Equal(roundtrip.SIDS, sids) {
+		t.Fatalf("roundtrip mismatch: got=%+v", roundtrip)
+	}
+
+	// (b) Importing a Ringo-style ZIP containing IC-Info.sids succeeds (flat and nested).
+	ringoFlat := makeZip(t, []struct {
+		name string
+		body []byte
+		mode os.FileMode
+	}{
+		{"device.json", dev, 0o600},
+		{"session.json", sess, 0o600},
+		{"identity.json", ident, 0o600},
+		{"IC-Info.sids", sids, 0o600},
+	})
+	gotFlat, err := UnpackAccountBundleZip(ringoFlat)
+	if err != nil {
+		t.Fatalf("UnpackAccountBundleZip(ringo flat): %v", err)
+	}
+	if !bytes.Equal(gotFlat.SIDS, sids) || !bytes.Equal(gotFlat.SessionJSON, sess) {
+		t.Fatalf("ringo flat mismatch: %+v", gotFlat)
+	}
+
+	ringoNested := makeZip(t, []struct {
+		name string
+		body []byte
+		mode os.FileMode
+	}{
+		{"ringo-export/", nil, os.ModeDir | 0o700},
+		{"ringo-export/device.json", dev, 0o600},
+		{"ringo-export/store.json", sess, 0o600},
+		{"ringo-export/IC-Info.sids", sids, 0o600},
+	})
+	gotNested, err := UnpackAccountBundleZip(ringoNested)
+	if err != nil {
+		t.Fatalf("UnpackAccountBundleZip(ringo nested): %v", err)
+	}
+	if !bytes.Equal(gotNested.SIDS, sids) || !bytes.Equal(gotNested.SessionJSON, sess) {
+		t.Fatalf("ringo nested mismatch: %+v", gotNested)
+	}
+
+	// (c) Loose-file import with all 4 files including IC-Info.sids succeeds.
+	dir := t.TempDir()
+	devP := filepath.Join(dir, "device.json")
+	sessP := filepath.Join(dir, "session.json")
+	identP := filepath.Join(dir, "identity.json")
+	sidsP := filepath.Join(dir, "IC-Info.sids")
+	for p, body := range map[string][]byte{
+		devP:   dev,
+		sessP:  sess,
+		identP: ident,
+		sidsP:  sids,
+	} {
+		if err := os.WriteFile(p, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gotLoose, err := UnpackAccountBundlePaths([]string{devP, sessP, identP, sidsP})
+	if err != nil {
+		t.Fatalf("UnpackAccountBundlePaths(4 files with SIDS): %v", err)
+	}
+	if !bytes.Equal(gotLoose.DeviceJSON, dev) ||
+		!bytes.Equal(gotLoose.SessionJSON, sess) ||
+		!bytes.Equal(gotLoose.IdentityJSON, ident) ||
+		!bytes.Equal(gotLoose.SIDS, sids) {
+		t.Fatalf("loose 4-file mismatch: %+v", gotLoose)
+	}
+
+	// Reject duplicate IC-Info.sids and >4 loose files.
+	if _, err := UnpackAccountBundlePaths([]string{devP, sessP, sidsP, sidsP}); err == nil {
+		t.Error("UnpackAccountBundlePaths accepted duplicate IC-Info.sids")
+	}
+	if _, err := UnpackAccountBundlePaths([]string{devP, sessP, identP, sidsP, sidsP}); err == nil {
+		t.Error("UnpackAccountBundlePaths accepted >4 loose files")
+	}
+}

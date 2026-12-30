@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
 
 	"amdl/internal/applemusic"
@@ -207,7 +206,7 @@ func renderLyrics(raw string, cfg config.DownloadConfig, catalogLang string) (tr
 		WordTiming:    cfg.LyricsTiming == "word",
 		Translation:   slices.Contains(cfg.LyricsExtras, "translation"),
 		Pronunciation: slices.Contains(cfg.LyricsExtras, "pronunciation"),
-		Language:      normalizeLyricsLanguage(catalogLang),
+		Language:      catalogLang,
 	}
 	// Without a requested .lrc, format with the defaults as before, including
 	// the empty-document and conversion checks for TTML-only jobs.
@@ -245,17 +244,4 @@ func renderLyrics(raw string, cfg config.DownloadConfig, catalogLang string) (tr
 		out.ttml = amlyrics.TTMLSidecar(raw)
 	}
 	return out, nil
-}
-
-// normalizeLyricsLanguage converts catalog locale tags (e.g. "zh-Hans_CN",
-// "zh_Hant_TW") to BCP-47 and drops trailing region subtags when a 4-letter
-// ISO 15924 script subtag is present so script-tagged TTML translations
-// ("zh-Hans" vs "zh-Hant") match by script before falling back to primary "zh".
-func normalizeLyricsLanguage(raw string) string {
-	norm := strings.ReplaceAll(strings.TrimSpace(raw), "_", "-")
-	parts := strings.Split(norm, "-")
-	if len(parts) >= 3 && len(parts[1]) == 4 {
-		return parts[0] + "-" + parts[1]
-	}
-	return norm
 }

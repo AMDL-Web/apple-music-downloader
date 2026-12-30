@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"time"
 
 	"github.com/SyngUp/amcore-hiro-go/classic"
 	"github.com/SyngUp/amcore-hiro-go/hls/fmp4"
@@ -21,7 +20,6 @@ type TrackReader = fmp4.TrackReader
 // segment interface shared with Classic playback.
 type Reader struct {
 	*fmp4.Reader
-	videoSegDurs []time.Duration
 }
 
 func Open(ctx context.Context, hc *http.Client, p *Plan) (*Reader, error) {
@@ -32,33 +30,14 @@ func OpenWithStartup(ctx context.Context, hc *http.Client, p *Plan, cache *Start
 	if p == nil {
 		return nil, errors.New("mv: missing HLS plan")
 	}
-	fp := &fmp4.Plan{
-		Video:     toFMP4Track(p.Video),
-		Audio:     toFMP4Track(p.Audio),
-		Bandwidth: p.Bandwidth,
-	}
-	r, err := fmp4.OpenWithOptions(ctx, fp, fmp4.OpenOptions{
+	r, err := fmp4.OpenWithOptions(ctx, ToFMP4Plan(p), fmp4.OpenOptions{
 		HTTPClient: hc,
 		InitCache:  cache,
 	})
 	if err != nil {
 		return nil, err
 	}
-	durs := make([]time.Duration, len(p.Video.Segments))
-	for i, seg := range p.Video.Segments {
-		if seg.Duration > 0 {
-			durs[i] = time.Duration(seg.Duration * float64(time.Second))
-		}
-	}
-	return &Reader{Reader: r, videoSegDurs: durs}, nil
-}
-
-// VideoSegmentDuration returns the nominal HLS EXTINF duration of video segment vi.
-func (r *Reader) VideoSegmentDuration(vi int) time.Duration {
-	if r == nil || vi < 0 || vi >= len(r.videoSegDurs) {
-		return 0
-	}
-	return r.videoSegDurs[vi]
+	return &Reader{Reader: r}, nil
 }
 
 // SegmentInfo adapts fmp4.SegmentInfo to classic.FMP4SegmentInfo for the shared

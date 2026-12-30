@@ -18,6 +18,7 @@ import (
 
 	"amdl/internal/applemusic"
 	"amdl/internal/limits"
+	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 )
 
 func TestReadAllLimitedRejectsOverflow(t *testing.T) {
@@ -356,7 +357,7 @@ func TestDownloadTextCDN403WithRetryAfterIsNotUserTokenRejection(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := downloadText(context.Background(), server.Client(), server.URL)
+	_, err := downloadText(context.Background(), server.Client(), server.URL+"/master.m3u8?accessKey=secret-playlist-token")
 	if err == nil {
 		t.Fatal("downloadText succeeded on 403, want error")
 	}
@@ -365,6 +366,13 @@ func TestDownloadTextCDN403WithRetryAfterIsNotUserTokenRejection(t *testing.T) {
 	}
 	if isNonRetryableError(err) {
 		t.Fatalf("CDN 403+Retry-After falsely triggered isNonRetryableError: %v", err)
+	}
+	var cdnErr *cdnhttp.HTTPError
+	if !errors.As(err, &cdnErr) || cdnErr.StatusCode != http.StatusForbidden {
+		t.Fatalf("err = %T (%v), want *cdnhttp.HTTPError 403", err, err)
+	}
+	if strings.Contains(err.Error(), "secret-playlist-token") {
+		t.Fatalf("error leaked signed query string: %v", err)
 	}
 	var hint retryDelayHint
 	if !errors.As(err, &hint) || hint.RetryDelay() != 7*time.Second {
