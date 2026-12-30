@@ -37,8 +37,12 @@ import { withWindowsGpuPreference } from './win-gpu-pref.mjs';
 const PROBE_UI_REL_DIR = 'apps/desktop/internal/ui';
 const PROBE_ENTRY_REL_PATH = `${PROBE_UI_REL_DIR}/gpu_visual_diff_test.go`;
 const PROBE_FILE_RE = /^gpu_visual_diff.*_test\.go$/;
-const MV_PROBE_REL_PATH = `${PROBE_UI_REL_DIR}/gpu_visual_diff_mv_test.go`;
-const MV_FEATURE_MARKER = `${PROBE_UI_REL_DIR}/video_detail.go`;
+// A probe cannot be compiled on a revision predating its screen. New
+// screens still render and run invariants on the side that provides them.
+const PROBE_SCREEN_FILES = new Map([
+  [`${PROBE_UI_REL_DIR}/gpu_visual_diff_mv_test.go`, 'video_detail.go'],
+  [`${PROBE_UI_REL_DIR}/gpu_visual_diff_replay_test.go`, 'replay.go'],
+]);
 const PROBE_TEST_REGEX = '^TestGPUVisualDiffProbe$';
 const PROBE_STRIPPED_ENV = [
   'AMDL_SKIP_GPU_TESTS', 'AMDL_SKIP_GPU_BANDING', 'AMDL_VISUAL_PROOF_DIR',
@@ -982,8 +986,10 @@ function buildProbeOverlay(dir, probeSourceRoot, rawFlags, overlayPath) {
       .filter(([k, v]) => v !== '' && path.dirname(k) === srcUiDir && PROBE_FILE_RE.test(path.basename(k)))
       .map(([k]) => `${PROBE_UI_REL_DIR}/${path.basename(k)}`),
   ]);
-  const hasMV = existsSync(path.join(realDir, MV_FEATURE_MARKER));
-  const desired = new Set([...sourceSet].filter((rel) => (rel !== MV_PROBE_REL_PATH || hasMV) && replace[path.join(realSrc, rel)] !== ''));
+  const desired = new Set([...sourceSet].filter((rel) => {
+    const screen = PROBE_SCREEN_FILES.get(rel);
+    return (!screen || existsSync(path.join(realDir, PROBE_UI_REL_DIR, screen))) && replace[path.join(realSrc, rel)] !== '';
+  }));
 
   for (const rel of [...desired].sort()) {
     const dst = path.join(realDir, rel), src = path.join(realSrc, rel);

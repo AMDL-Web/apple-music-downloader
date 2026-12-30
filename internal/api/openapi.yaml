@@ -30,6 +30,7 @@ tags:
   - name: Downloads
   - name: Search
   - name: Apple library
+  - name: Replay
   - name: Cloud library
 paths:
   /api/v1/health:
@@ -2628,6 +2629,525 @@ paths:
           description: >-
             catalog_not_found, no library playlist of the account's cache has
             this id; account_not_found, no account has the id given.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/replay/index:
+    get:
+      tags: [Replay]
+      summary: List available Apple Music Replay years and All-Time summary
+      description: >-
+        Returns the signed-in account's available Replay years and All-Time
+        entry, served behind a bounded in-memory L1 cache. Uses the server's
+        configured catalog language negotiated against the account storefront.
+      operationId: getReplayIndex
+      parameters:
+        - name: account
+          in: query
+          description: Account id (Account.id); absent reads the default account.
+          schema:
+            type: string
+            maxLength: 128
+        - name: refresh
+          in: query
+          description: Bypass the L1 cache read and refresh from Apple Music when true/1.
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Available Replay periods.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayIndex'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: account_not_found or catalog_not_found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: upstream_rate_limited.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: upstream_error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: apple_library_unavailable (no usable or refused media-user-token) or feature_unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: upstream_timeout.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/replay/years/{year}/months:
+    get:
+      tags: [Replay]
+      summary: Get monthly Replay availability index for one year
+      operationId: getReplayMonths
+      parameters:
+        - name: year
+          in: path
+          required: true
+          description: Four-digit Replay year (2015..2999).
+          schema:
+            type: integer
+            minimum: 2015
+            maximum: 2999
+        - name: account
+          in: query
+          description: Account id (Account.id); absent reads the default account.
+          schema:
+            type: string
+            maxLength: 128
+        - name: refresh
+          in: query
+          description: Bypass the L1 cache read and refresh from Apple Music when true/1.
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Monthly Replay index for the requested year.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayMonthIndex'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: account_not_found or catalog_not_found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: upstream_rate_limited.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: upstream_error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: apple_library_unavailable or feature_unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: upstream_timeout.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/replay/years/{year}/abridged:
+    get:
+      tags: [Replay]
+      summary: Get abridged monthly top songs, artists, and albums for Highlight Reel
+      operationId: getReplayMonthsAbridged
+      parameters:
+        - name: year
+          in: path
+          required: true
+          description: Four-digit Replay year (2015..2999).
+          schema:
+            type: integer
+            minimum: 2015
+            maximum: 2999
+        - name: account
+          in: query
+          description: Account id (Account.id); absent reads the default account.
+          schema:
+            type: string
+            maxLength: 128
+        - name: refresh
+          in: query
+          description: Bypass the L1 cache read and refresh from Apple Music when true/1.
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Abridged monthly Replay entries.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayMonthsAbridged'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: account_not_found or catalog_not_found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: upstream_rate_limited.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: upstream_error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: apple_library_unavailable or feature_unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: upstream_timeout.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/replay/years/{year}/milestones:
+    get:
+      tags: [Replay]
+      summary: Get achieved Replay milestones with historical Top-3 snapshots for one year
+      operationId: getReplayMilestones
+      parameters:
+        - name: year
+          in: path
+          required: true
+          description: Four-digit Replay year (2015..2999).
+          schema:
+            type: integer
+            minimum: 2015
+            maximum: 2999
+        - name: account
+          in: query
+          description: Account id (Account.id); absent reads the default account.
+          schema:
+            type: string
+            maxLength: 128
+        - name: refresh
+          in: query
+          description: Bypass the L1 cache read and refresh from Apple Music when true/1.
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Milestones with historical Top-3 snapshots.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayMilestones'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: account_not_found or catalog_not_found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: upstream_rate_limited.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: upstream_error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: apple_library_unavailable or feature_unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: upstream_timeout.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/replay/periods/{period_id}:
+    get:
+      tags: [Replay]
+      summary: Get full Replay summary for a year, month, or all-time period
+      description: >-
+        Returns the merged Page + Highlights summary for year-YYYY, monthly
+        summary with bonus views for month-YYYY-M, or All-Time summary for
+        all-time. Songs, albums, and Replay playlist entries are decorated with
+        local download marks.
+      operationId: getReplayPeriod
+      parameters:
+        - name: period_id
+          in: path
+          required: true
+          description: Period identifier (all-time, year-YYYY, or month-YYYY-M).
+          schema:
+            type: string
+            pattern: '^(all-time|year-[0-9]{4}|month-[0-9]{4}-([1-9]|1[0-2]))$'
+        - name: account
+          in: query
+          description: Account id (Account.id); absent reads the default account.
+          schema:
+            type: string
+            maxLength: 128
+        - name: refresh
+          in: query
+          description: Bypass the L1 cache read and refresh from Apple Music when true/1.
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Full Replay period summary.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayPeriod'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: account_not_found or catalog_not_found (gap year or unavailable period).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: upstream_rate_limited.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: upstream_error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: apple_library_unavailable or feature_unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: upstream_timeout.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/replay/periods/{period_id}/views/{view}:
+    get:
+      tags: [Replay]
+      summary: Get one paginated page of a Replay view
+      description: >-
+        Paginates a Replay view by offset or by a server-returned relative next
+        cursor under /v1/me/music-summaries/. Standalone year-summary-comparison
+        is rejected with 400 invalid_request; simultaneous offset and next are
+        rejected; limit is clamped to <=100 for top-songs* views and <=30 for
+        all other views.
+      operationId: getReplayViewPage
+      parameters:
+        - name: period_id
+          in: path
+          required: true
+          description: Period identifier (all-time, year-YYYY, or month-YYYY-M).
+          schema:
+            type: string
+            pattern: '^(all-time|year-[0-9]{4}|month-[0-9]{4}-([1-9]|1[0-2]))$'
+        - name: view
+          in: path
+          required: true
+          description: Replay view name (excluding year-summary-comparison).
+          schema:
+            type: string
+            enum:
+              - top-songs
+              - top-songs-for-months
+              - top-artists
+              - top-artists-for-months
+              - all-time-top-artists
+              - top-albums
+              - top-albums-for-months
+              - top-genres
+              - top-playlists
+              - top-stations
+              - top-artist-by-month
+              - top-song-by-month
+              - top-album-by-month
+              - milestones
+              - achieved-milestones
+              - achieved-and-in-progress-milestones
+        - name: account
+          in: query
+          description: Account id (Account.id); absent reads the default account.
+          schema:
+            type: string
+            maxLength: 128
+        - name: offset
+          in: query
+          description: Zero-based pagination offset; mutually exclusive with next.
+          schema:
+            type: integer
+            minimum: 0
+        - name: limit
+          in: query
+          description: Page size (clamped to <=100 for top-songs*, <=30 for others).
+          schema:
+            type: integer
+            minimum: 1
+        - name: next
+          in: query
+          description: Relative continuation path starting with /v1/me/music-summaries/; mutually exclusive with offset.
+          schema:
+            type: string
+        - name: refresh
+          in: query
+          description: Bypass the L1 cache read and refresh from Apple Music when true/1.
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Paginated Replay view page.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayViewPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: account_not_found or catalog_not_found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: upstream_rate_limited.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: upstream_error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: apple_library_unavailable or feature_unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: upstream_timeout.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/replay/periods/{period_id}/share-asset:
+    get:
+      tags: [Replay]
+      summary: Generate a 1080x1920 PNG Replay share image URL
+      operationId: getReplayShareAsset
+      parameters:
+        - name: period_id
+          in: path
+          required: true
+          description: Period identifier (all-time, year-YYYY, or month-YYYY-M).
+          schema:
+            type: string
+            pattern: '^(all-time|year-[0-9]{4}|month-[0-9]{4}-([1-9]|1[0-2]))$'
+        - name: account
+          in: query
+          description: Account id (Account.id); absent reads the default account.
+          schema:
+            type: string
+            maxLength: 128
+        - name: asset_kind
+          in: query
+          required: true
+          description: Apple Music Replay share asset kind (e.g. yearly-summary, top-artists, milestone).
+          schema:
+            type: string
+            maxLength: 64
+        - name: color_theme
+          in: query
+          description: Share card theme (dark or light; default dark).
+          schema:
+            type: string
+            enum: [dark, light]
+            default: dark
+        - name: scheme
+          in: query
+          description: Optional background color scheme override (defaults deterministically from period_id).
+          schema:
+            type: string
+            maxLength: 32
+        - name: prior_scheme
+          in: query
+          description: Optional prior-year background color scheme for year-over-year cards.
+          schema:
+            type: string
+            maxLength: 32
+        - name: value
+          in: query
+          description: Optional card-specific value parameter (e.g. milestone value).
+          schema:
+            type: string
+            maxLength: 128
+      responses:
+        '200':
+          description: Generated share image asset metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReplayShareAsset'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          description: account_not_found or catalog_not_found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '429':
+          description: upstream_rate_limited.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '502':
+          description: upstream_error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: apple_library_unavailable or feature_unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '504':
+          description: upstream_timeout.
           content:
             application/json:
               schema:
@@ -12539,3 +13059,451 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/SearchSong'
+    ReplayIndexItem:
+      type: object
+      required: [id, period]
+      properties:
+        id: {type: string}
+        period: {type: string}
+        year: {type: integer}
+        name: {type: string}
+        default: {type: boolean}
+    ReplayIndex:
+      type: object
+      required: [account_id, items, years, has_all_time, is_end_of_year]
+      properties:
+        account_id: {type: string}
+        storefront: {type: string}
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayIndexItem'
+        years:
+          type: array
+          items: {type: integer}
+        has_all_time: {type: boolean}
+        first_year: {type: integer}
+        default_period_id: {type: string}
+        latest_year: {type: integer}
+        is_end_of_year: {type: boolean}
+    ReplayMonthSummary:
+      type: object
+      required:
+        - id
+        - year
+        - month
+        - listen_time_in_minutes
+        - unique_song_count
+        - unique_artist_count
+        - unique_album_count
+        - unique_genre_count
+        - unique_playlist_count
+        - unique_station_count
+        - top_song_count
+      properties:
+        id: {type: string}
+        year: {type: integer}
+        month: {type: integer}
+        name: {type: string}
+        description: {type: string}
+        listen_time_in_minutes: {type: integer}
+        unique_song_count: {type: integer}
+        unique_artist_count: {type: integer}
+        unique_album_count: {type: integer}
+        unique_genre_count: {type: integer}
+        unique_playlist_count: {type: integer}
+        unique_station_count: {type: integer}
+        top_song_count: {type: integer}
+    ReplayMonthIndex:
+      type: object
+      required: [account_id, year, is_end_of_year, months]
+      properties:
+        account_id: {type: string}
+        storefront: {type: string}
+        year: {type: integer}
+        latest_year: {type: integer}
+        is_end_of_year: {type: boolean}
+        default_month: {type: integer}
+        months:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayMonthSummary'
+    ReplayMonthAbridged:
+      type: object
+      required: [id, year, month, listen_time_in_minutes, unique_artist_count, top_songs, top_artists, top_albums]
+      properties:
+        id: {type: string}
+        year: {type: integer}
+        month: {type: integer}
+        name: {type: string}
+        description: {type: string}
+        listen_time_in_minutes: {type: integer}
+        unique_artist_count: {type: integer}
+        top_songs:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayMediaRef'
+        top_artists:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayMediaRef'
+        top_albums:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayMediaRef'
+    ReplayMonthsAbridged:
+      type: object
+      required: [account_id, year, months]
+      properties:
+        account_id: {type: string}
+        storefront: {type: string}
+        year: {type: integer}
+        months:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayMonthAbridged'
+    ReplayStreak:
+      type: object
+      required: [length_in_days]
+      properties:
+        length_in_days: {type: integer}
+        start_date: {type: string}
+        end_date: {type: string}
+    ReplayEditorialTag:
+      type: object
+      required: [tag, frequency]
+      properties:
+        tag: {type: string}
+        frequency: {type: number}
+    ReplayArtwork:
+      type: object
+      properties:
+        url: {type: string}
+        width: {type: integer}
+        height: {type: integer}
+        colors:
+          $ref: '#/components/schemas/ArtworkColors'
+    ReplayHighlightReelMeta:
+      type: object
+      properties:
+        title: {type: string}
+        cta_title: {type: string}
+        url: {type: string}
+        desktop_artwork:
+          $ref: '#/components/schemas/ReplayArtwork'
+        mobile_artwork:
+          $ref: '#/components/schemas/ReplayArtwork'
+    ReplayPlaylistRef:
+      type: object
+      required: [id]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        title: {type: string}
+        artist_names: {type: string}
+        playlist_type: {type: string}
+        url: {type: string}
+        artwork_url: {type: string}
+        artwork_colors:
+          $ref: '#/components/schemas/ArtworkColors'
+        super_hero_wide_url: {type: string}
+        super_hero_tall_url: {type: string}
+        square_video_url: {type: string}
+        wide_video_url: {type: string}
+        tall_video_url: {type: string}
+        video_preview_url: {type: string}
+        resource:
+          $ref: '#/components/schemas/ResourceMark'
+    ReplayViewHighlight:
+      type: object
+      required: [kind]
+      properties:
+        kind: {type: string}
+        current_year: {type: integer}
+        past_year: {type: integer}
+    ReplayInsightHistory:
+      type: object
+      required: [kind, occurrence_count]
+      properties:
+        kind: {type: string}
+        achieved_years:
+          type: array
+          items: {type: integer}
+        occurrence_count: {type: integer}
+    ReplayMediaRef:
+      type: object
+      properties:
+        id: {type: string}
+        type: {type: string}
+        name: {type: string}
+        artist_name: {type: string}
+        album_name: {type: string}
+        url: {type: string}
+        artwork_url: {type: string}
+        fallback_artwork_url: {type: string}
+        preview_url: {type: string}
+        content_rating: {type: string}
+        square_video_url: {type: string}
+        wide_video_url: {type: string}
+        tall_video_url: {type: string}
+        video_preview_url: {type: string}
+        artwork_colors:
+          $ref: '#/components/schemas/ArtworkColors'
+        genre_names:
+          type: array
+          items: {type: string}
+        in_favorites: {type: boolean}
+        unavailable: {type: boolean}
+        resource:
+          $ref: '#/components/schemas/ResourceMark'
+    ReplayEntry:
+      type: object
+      required: [rank, item]
+      properties:
+        summary_id: {type: string}
+        rank: {type: integer}
+        year: {type: integer}
+        listen_time_in_minutes: {type: integer}
+        play_count: {type: integer}
+        peak_month: {type: integer}
+        first_listen_year: {type: integer}
+        first_played: {type: string}
+        last_played: {type: string}
+        months:
+          type: array
+          items: {type: integer}
+        genre_id: {type: string}
+        genre_name: {type: string}
+        parent_id: {type: string}
+        parent_name: {type: string}
+        artist_names: {type: string}
+        playlist_type: {type: string}
+        insight_kinds:
+          type: array
+          items: {type: string}
+        insight_history:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayInsightHistory'
+        item:
+          $ref: '#/components/schemas/ReplayMediaRef'
+        top_song:
+          $ref: '#/components/schemas/ReplayMediaRef'
+        track_previews:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayMediaRef'
+    ReplayMilestone:
+      type: object
+      required: [id]
+      properties:
+        id: {type: string}
+        href: {type: string}
+        kind: {type: string}
+        status: {type: string}
+        name: {type: string}
+        value: {type: string}
+        date_reached: {type: string}
+        artwork_dark_url: {type: string}
+        artwork_light_url: {type: string}
+        listen_time_in_minutes: {type: integer}
+    ReplayView:
+      type: object
+      required: [name, count]
+      properties:
+        name: {type: string}
+        title: {type: string}
+        short_title: {type: string}
+        subtitle: {type: string}
+        count: {type: integer}
+        highlights:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayViewHighlight'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayEntry'
+        milestones:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayMilestone'
+        next: {type: string}
+        href: {type: string}
+    ReplayViewPage:
+      type: object
+      required: [account_id, period_id, name, count]
+      properties:
+        account_id: {type: string}
+        storefront: {type: string}
+        period_id: {type: string}
+        name: {type: string}
+        title: {type: string}
+        short_title: {type: string}
+        subtitle: {type: string}
+        count: {type: integer}
+        highlights:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayViewHighlight'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayEntry'
+        milestones:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayMilestone'
+        next: {type: string}
+        href: {type: string}
+    ReplayComparisonCard:
+      type: object
+      required: [type]
+      properties:
+        type: {type: string}
+        title: {type: string}
+        current:
+          $ref: '#/components/schemas/ReplayEntry'
+        prior:
+          $ref: '#/components/schemas/ReplayEntry'
+    ReplayYearComparison:
+      type: object
+      required: [cards]
+      properties:
+        title: {type: string}
+        year: {type: integer}
+        prior_year: {type: integer}
+        cards:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayComparisonCard'
+    ReplayPeriod:
+      type: object
+      required:
+        - account_id
+        - id
+        - period
+        - listen_time_in_minutes
+        - unique_song_count
+        - unique_artist_count
+        - unique_album_count
+        - unique_genre_count
+        - unique_playlist_count
+        - unique_station_count
+        - top_song_count
+        - achieved_milestone_count
+      properties:
+        account_id: {type: string}
+        storefront: {type: string}
+        id: {type: string}
+        period: {type: string}
+        name: {type: string}
+        description: {type: string}
+        year: {type: integer}
+        month: {type: integer}
+        listen_time_in_minutes: {type: integer}
+        previous_year_listen_time_in_minutes: {type: integer}
+        daily_average_listen_time_in_minutes: {type: integer}
+        unique_song_count: {type: integer}
+        unique_artist_count: {type: integer}
+        unique_album_count: {type: integer}
+        unique_genre_count: {type: integer}
+        unique_playlist_count: {type: integer}
+        unique_station_count: {type: integer}
+        top_song_count: {type: integer}
+        achieved_milestone_count: {type: integer}
+        listening_streaks:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayStreak'
+        editorial_tags:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayEditorialTag'
+        view_order:
+          type: array
+          items: {type: string}
+        highlight_reel:
+          $ref: '#/components/schemas/ReplayHighlightReelMeta'
+        playlist:
+          $ref: '#/components/schemas/ReplayPlaylistRef'
+        top_songs:
+          $ref: '#/components/schemas/ReplayView'
+        top_artists:
+          $ref: '#/components/schemas/ReplayView'
+        top_albums:
+          $ref: '#/components/schemas/ReplayView'
+        top_genres:
+          $ref: '#/components/schemas/ReplayView'
+        top_playlists:
+          $ref: '#/components/schemas/ReplayView'
+        top_stations:
+          $ref: '#/components/schemas/ReplayView'
+        top_artist_by_month:
+          $ref: '#/components/schemas/ReplayView'
+        top_song_by_month:
+          $ref: '#/components/schemas/ReplayView'
+        top_album_by_month:
+          $ref: '#/components/schemas/ReplayView'
+        milestones:
+          $ref: '#/components/schemas/ReplayView'
+        year_comparison:
+          $ref: '#/components/schemas/ReplayYearComparison'
+        highest_milestones:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayMilestone'
+        all_time_top_artists:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayEntry'
+        highlights_partial: {type: boolean}
+    ReplayMilestoneSnapshot:
+      type: object
+      required: [id, top_artists, top_songs, top_albums]
+      properties:
+        id: {type: string}
+        href: {type: string}
+        kind: {type: string}
+        status: {type: string}
+        name: {type: string}
+        value: {type: string}
+        date_reached: {type: string}
+        artwork_dark_url: {type: string}
+        artwork_light_url: {type: string}
+        listen_time_in_minutes: {type: integer}
+        top_artists:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayMediaRef'
+        top_songs:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayMediaRef'
+        top_albums:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayMediaRef'
+    ReplayMilestones:
+      type: object
+      required: [account_id, year, milestones]
+      properties:
+        account_id: {type: string}
+        storefront: {type: string}
+        year: {type: integer}
+        milestones:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReplayMilestoneSnapshot'
+    ReplayShareAsset:
+      type: object
+      required: [account_id, period_id, template_url, url, format, width, height]
+      properties:
+        account_id: {type: string}
+        storefront: {type: string}
+        period_id: {type: string}
+        template_url: {type: string}
+        url: {type: string}
+        format: {type: string}
+        width: {type: integer}
+        height: {type: integer}

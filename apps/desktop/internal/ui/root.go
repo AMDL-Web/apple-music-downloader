@@ -73,6 +73,7 @@ func (a *App) View() {
 	// Pause high-frequency Store domain fanout while the main window is hidden.
 	ui.Watch(hidden.Get, func(h, _ bool) {
 		a.SetWindowHidden(h)
+		a.setReplayWindowHidden(h)
 	})
 	a.watchRecognizePlayback()
 
@@ -414,6 +415,7 @@ func (a *App) View() {
 		a.drmDragGhost()
 		a.queueDragGhost()
 		a.playerOverlay(shell)
+		a.replayHighlightsOverlay()
 	})
 	a.cloudDialog()
 	a.deleteDialog()
@@ -425,6 +427,7 @@ func (a *App) View() {
 	a.ruleDialog()
 	a.updateNotesDialog()
 	a.wrapperConnectDialog()
+	a.replayShareDialog()
 	a.toast()
 	a.tunePanel()
 	a.scrollbars()

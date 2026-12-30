@@ -28,8 +28,16 @@ func (a *App) hookProgressSlot() {
 		return nil
 	}
 	ui.Show(func() bool { return len(runs()) > 0 }, func() {
-		ui.Box().Key("hook-slot-wrap").Style(style.Padding(0, 0, 8, 0), a.revealMotion()).Children(func() {
-			btn := ui.ButtonBase().Key("sidebar-hook-slot").Label(locales.SettingsNavHooks()).Style(style.Width(style.Fill), style.Padding(9, 10), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer))
+		ui.Box().Key("hook-slot-wrap").Style(
+			style.Dynamic(func() style.Attr {
+				if a.sidebarCompact() {
+					return style.Padding(0, 0, 4, 0)
+				}
+				return style.Padding(0, 0, 8, 0)
+			}),
+			a.revealMotion(),
+		).Children(func() {
+			btn := ui.ButtonBase().Key("sidebar-hook-slot").Label(locales.SettingsNavHooks()).Style(style.Width(style.Fill), a.sidebarCardPadding(), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer))
 			uikit.PaintSideFill(btn, adaptiveInk.AccentSoft, adaptiveInk.Track)
 			btn.OnClick(func() {
 				if r := runs(); len(r) > 0 && r[0].JobID != "" {

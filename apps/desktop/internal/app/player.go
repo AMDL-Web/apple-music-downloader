@@ -15,6 +15,10 @@ import (
 	"amdl/internal/client"
 )
 
+func init() {
+	appui.ReplayUnlockAudio = unlockPlayer
+}
+
 type playerHost struct {
 	sequence     uint64
 	library      *listening.Library

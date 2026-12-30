@@ -36,7 +36,13 @@ func (a *App) screens(page func() float32) {
 		_ = a.sig.fly.Get()
 		sc := a.sig.screen.Get()
 		if sc == ScreenAlbum {
-			return f.under
+			sc = f.under
+		}
+		// An artist reached from Library's Replay tab uses Home's existing
+		// artist body. Keep the originating shelf mounted under it, just as
+		// for albums.
+		if sc == ScreenHome && a.artistFly.fromReplay() {
+			return ScreenLibrary
 		}
 		return sc
 	}
@@ -64,6 +70,11 @@ func (a *App) screens(page func() float32) {
 			if runtime.GOOS != "js" {
 				l.Blur(func() float64 {
 					_ = a.sig.fly.Get()
+					if u == ScreenLibrary && a.isLibraryReplayTracked() && !a.replay.highlightsOpen {
+						if r := a.replayShareBlur(); r > 0 {
+							return r
+						}
+					}
 					if f.moving && !f.growing() && !f.out && !f.still && !f.grow {
 						_ = a.sig.revThemes.Get()
 						_ = a.sig.revThemeDraft.Get()
@@ -79,7 +90,16 @@ func (a *App) screens(page func() float32) {
 				a.inScreen(u, func() { a.screen(u, page) })
 			})
 			ui.AfterFrame(func() {
-				if a.Screen != u || a.fly.moving || a.pendingDetailReturn == nil || a.pendingDetailReturnTo != u {
+				if a.pendingDetailReturn == nil || a.fly.moving || a.artistFly.moving {
+					return
+				}
+				// Home's artist stage can be mounted inside Library's Replay
+				// tab when coming back from an album. Focus the actual route.
+				target := u
+				if u == ScreenLibrary && a.Screen == ScreenHome && a.artistFly.fromReplay() {
+					target = ScreenHome
+				}
+				if a.Screen != target || a.pendingDetailReturnTo != target {
 					return
 				}
 				ret := *a.pendingDetailReturn
@@ -87,7 +107,7 @@ func (a *App) screens(page func() float32) {
 				if a.inputSeq != ret.seq || c.FocusInOverlay() {
 					return
 				}
-				if u == ScreenHome && ret.hitKey != "" && ret.keyed {
+				if target == ScreenHome && ret.hitKey != "" && ret.keyed {
 					a.searchSel = ret.hitKey
 					a.searchKeyed = true
 					a.requestGridFocus()
@@ -100,7 +120,7 @@ func (a *App) screens(page func() float32) {
 						return
 					}
 				}
-				if nav, ok := a.sidebarNavEl[u]; ok && nav.Valid() {
+				if nav, ok := a.sidebarNavEl[a.navScreen()]; ok && nav.Valid() {
 					nav.Focus(opts)
 				}
 			})
@@ -194,7 +214,7 @@ func (a *App) screen(s Screen, page func() float32) {
 	case ScreenQueue:
 		a.queueScreen(a.compact)
 	case ScreenLibrary:
-		a.libraryScreen(a.compact)
+		a.libraryArtistLayers(page)
 	case ScreenRecognize:
 		a.recognizeScreen()
 	default:

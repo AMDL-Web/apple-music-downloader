@@ -57,6 +57,11 @@ func (a *App) evalSourceReg(reg *flightSourceReg) bool {
 	if box.W <= 0 || box.H <= 0 {
 		return false
 	}
+	// A shelf may have reflowed while the detail was open. Do not
+	// animate towards a tile entirely outside its scroll viewport.
+	if reg.part == partCover && f.sourceMask != nil && f.coverMask(box).visible(box).Empty() {
+		return false
+	}
 	if cur := f.src[reg.part]; cur.Ok && !f.sourceNearer(reg.part, box, cur.Box) {
 		return false
 	}
@@ -151,14 +156,13 @@ func (f *flight) sourceNearer(part flightPart, box, cur ui.Rect) bool {
 }
 
 // onScreen reports whether some of box shows: in the main column, and not
-// cut off whole by the list that holds it (flightClip).
+// cut off whole by the list that holds it.
 func (f *flight) onScreen(box ui.Rect) bool {
 	m := f.main
 	if box.X+box.W <= m.X || box.X >= m.X+m.W || box.Y+box.H <= m.Y || box.Y >= m.Y+m.H {
 		return false
 	}
-	top, bottom := f.flightClip(box)
-	return top+bottom < box.H
+	return !f.coverMask(box).visible(box).Empty()
 }
 
 func centerDist(a, b ui.Rect) float32 {

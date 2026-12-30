@@ -277,6 +277,10 @@ func (a *App) playerNumber(number ui.Element, id string, index int, item string,
 	playerui.View{Host: playerHost{a}}.PlayerNumber(number, id, index, item, playable)
 }
 
+func (a *App) playerRankSlot(rankText, id, entry string, playable func() bool, play func()) {
+	playerui.View{Host: playerHost{a}}.PlayerRankSlot(rankText, id, entry, playable, play)
+}
+
 func (a *App) isFirstAlbumTrackOccurrence(trackIdx int, id string) bool {
 	return playerui.View{Host: playerHost{a}}.IsFirstAlbumTrackOccurrence(trackIdx, id)
 }

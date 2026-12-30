@@ -37,6 +37,15 @@ func TestParseAndFormatRouteHash(t *testing.T) {
 		{"queue-job", "#/queue/job_abc123", Route{Kind: RouteQueueJob, ID: "job_abc123"}, true, "#/queue/job_abc123"},
 		{"library", "#/library", Route{Kind: RouteLibrary}, true, "#/library"},
 		{"recognize", "#/recognize", Route{Kind: RouteRecognize}, true, "#/recognize"},
+		{"replay-root", "#/library/replay", Route{Kind: RouteReplay}, true, "#/library/replay"},
+		{"replay-year", "#/library/replay/year-2026", Route{Kind: RouteReplay, ID: "year-2026"}, true, "#/library/replay/year-2026"},
+		{"replay-all-time", "#/library/replay/all-time", Route{Kind: RouteReplay, ID: "all-time"}, true, "#/library/replay/all-time"},
+		{"replay-month", "#/library/replay/month-2026-03", Route{Kind: RouteReplay, ID: "month-2026-03"}, true, "#/library/replay/month-2026-03"},
+		{"replay-highlights", "#/library/replay/year-2026/highlights", Route{Kind: RouteReplay, ID: "year-2026", Section: "highlights"}, true, "#/library/replay/year-2026/highlights"},
+		{"replay-milestones", "#/library/replay/year-2026/milestones", Route{Kind: RouteReplay, ID: "year-2026", Section: "milestones"}, true, "#/library/replay/year-2026/milestones"},
+		{"replay-view", "#/library/replay/year-2026/view/top-artists", Route{Kind: RouteReplay, ID: "year-2026", Section: "view:top-artists"}, true, "#/library/replay/year-2026/view/top-artists"},
+		{"replay-unknown-sub-fallback", "#/library/replay/year-2026/unknown", Route{Kind: RouteReplay, ID: "year-2026"}, true, "#/library/replay/year-2026"},
+		{"replay-legacy-unaliased", "#/replay/year-2026", Route{Kind: RouteHome}, true, "#/"},
 		{"settings", "#/settings", Route{Kind: RouteSettings}, true, "#/settings"},
 		{"settings-status-alias", "#/settings/status", Route{Kind: RouteSettings}, true, "#/settings"},
 		{"settings-section", "#/settings/quality", Route{Kind: RouteSettings, Section: "quality"}, true, "#/settings/quality"},
@@ -111,6 +120,27 @@ func TestShouldReplaceRoute(t *testing.T) {
 	}
 	if ShouldReplaceRoute(Route{Kind: RouteQueue}, Route{Kind: RouteQueueJob, ID: "j1"}) {
 		t.Fatal("Queue -> QueueJob should pushState")
+	}
+	if !ShouldReplaceRoute(Route{Kind: RouteReplay, ID: "year-2026"}, Route{Kind: RouteReplay, ID: "year-2025"}) {
+		t.Fatal("switching Replay years on Dashboard should replaceState")
+	}
+	if !ShouldReplaceRoute(Route{Kind: RouteReplay, ID: "year-2026"}, Route{Kind: RouteReplay, ID: "month-2026-03"}) {
+		t.Fatal("switching Replay period to month on Dashboard should replaceState")
+	}
+	if ShouldReplaceRoute(Route{Kind: RouteReplay, ID: "year-2026"}, Route{Kind: RouteReplay, ID: "year-2026", Section: "highlights"}) {
+		t.Fatal("drilling from Replay Dashboard into Highlights should pushState")
+	}
+	if ShouldReplaceRoute(Route{Kind: RouteReplay, ID: "year-2026"}, Route{Kind: RouteReplay, ID: "year-2026", Section: "milestones"}) {
+		t.Fatal("drilling from Replay Dashboard into Milestones should pushState")
+	}
+	if ShouldReplaceRoute(Route{Kind: RouteReplay, ID: "year-2026"}, Route{Kind: RouteReplay, ID: "year-2026", Section: "view:top-artists"}) {
+		t.Fatal("drilling from Replay Dashboard into See All view should pushState")
+	}
+	if ShouldReplaceRoute(Route{Kind: RouteReplay, ID: "year-2026", Section: "view:top-artists"}, Route{Kind: RouteReplay, ID: "year-2026", Section: "view:top-songs"}) {
+		t.Fatal("switching Replay sub-views should pushState")
+	}
+	if ShouldReplaceRoute(Route{Kind: RouteHome}, Route{Kind: RouteReplay}) {
+		t.Fatal("Home -> Replay should pushState")
 	}
 }
 
