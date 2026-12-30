@@ -271,13 +271,15 @@ func Fragment(dst vec4, pos vec2) vec4 {
 `)
 
 	// Let the top left of the glass catch a little more of the light.
+	// Transpose dst.yx when compositing over backdropAt(pos) so this pass does
+	// not share the underlying backdrop's IGN phase.
 	replayActionSheen = widgets.MustCompileBackdrop(`package main
 
 var Tint vec4
 func Fragment(dst vec4, pos vec2) vec4 {
 	alpha := Tint.a + (0.5 - dot(pos / rectSize(), vec2(0.28, 0.72))) * 0.068
 	bg := backdropAt(pos)
-	return finishBackdrop(vec4(Tint.rgb * alpha, alpha) + bg * (1 - alpha), dst.xy)
+	return finishBackdrop(vec4(Tint.rgb * alpha, alpha) + bg * (1 - alpha), dst.yx)
 }
 `)
 }
