@@ -320,7 +320,12 @@ func TestUpgradeCheckConfigBackupSemantics(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("upgradecheck shell harness targets Linux/macOS")
 	}
-	if _, err := exec.LookPath("bash"); err != nil {
+	// Exercise the system Bash 3.2 even when Homebrew comes first on PATH.
+	bash := "bash"
+	if runtime.GOOS == "darwin" {
+		bash = "/bin/bash"
+	}
+	if _, err := exec.LookPath(bash); err != nil {
 		t.Skip("bash is not installed")
 	}
 	self, err := os.Executable()
@@ -377,7 +382,7 @@ func TestUpgradeCheckConfigBackupSemantics(t *testing.T) {
 			if err := os.MkdirAll(work, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.Command("bash", "run.sh", tc.prev, newBin)
+			cmd := exec.Command(bash, "run.sh", tc.prev, newBin)
 			port := fakePort(t, cmd)
 			cmd.Env = append(os.Environ(),
 				"UPGRADECHECK_OLD_BIN="+oldBin,
@@ -393,6 +398,11 @@ func TestUpgradeCheckConfigBackupSemantics(t *testing.T) {
 			switch {
 			case tc.wantErr == "" && err != nil:
 				t.Fatalf("run.sh failed unexpectedly: %v\n%s", err, out)
+			case tc.wantErr == "":
+				// A bad array subscript can terminate Bash 3.2 with status 0.
+				if _, err := os.Stat(filepath.Join(work, "legacy-status.json")); err != nil {
+					t.Fatalf("run.sh returned success without reaching the final guest check: %v\n%s", err, out)
+				}
 			case tc.wantErr != "" && err == nil:
 				t.Fatalf("run.sh passed, want failure containing %q\n%s", tc.wantErr, out)
 			case tc.wantErr != "" && !strings.Contains(string(out), tc.wantErr):

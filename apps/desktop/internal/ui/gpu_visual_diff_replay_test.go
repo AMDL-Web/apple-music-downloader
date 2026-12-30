@@ -117,6 +117,26 @@ func runGPUDiffReplay(sess *gpuDiffSession, theme string) {
 	a.replay.shareOpen, a.replay.shareURL = true, imageURL
 	a.bumpReplayUI()
 	defer a.closeReplayShare()
+	// A quiet transport can mean the poster worker hasn't started yet.
+	// Wait for the mounted dialog to replace its skeleton before comparing.
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleDialog, locales.ReplayExportCard()); !ok {
+		sess.t.Fatal("Replay share dialog did not open")
+	}
+	deadline := time.NewTimer(4 * time.Second)
+	defer deadline.Stop()
+	for {
+		if _, loading := tt.AccessNamed(locales.ReplayExporting()); !loading {
+			break
+		}
+		select {
+		case apply := <-art.post:
+			apply()
+			tt.Frame()
+		case <-deadline.C:
+			sess.t.Fatal("Replay share poster did not finish loading")
+		}
+	}
 	frame("poster-classic", "Share preview with classic controls", locales.ActionCopyLink())
 	a.Store.Themes.Active.ThemeID = "album-glass"
 	a.Store.Themes.Rev++

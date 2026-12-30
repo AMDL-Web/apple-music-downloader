@@ -364,13 +364,14 @@ if [[ "$RUN_LINT" == "true" ]]; then
     exit 1
   fi
   T_LINT_START="$(now_ms)"
-  LINT_EXTRA_FLAGS=()
-  [[ "$STRICT_LINT" == "true" ]] && LINT_EXTRA_FLAGS+=(--strict)
   for meta in "$AFTER_DIR"/*/meta.json; do
     scene_dir="$(dirname "$meta")"
     lint_out="$scene_dir/lint-artifacts"
+    # Bash 3.2 treats an empty array as unbound under set -u.
+    LINT_FLAGS=(--meta "$meta" --out-dir "$lint_out")
+    [[ "$STRICT_LINT" == "true" ]] && LINT_FLAGS+=(--strict)
     echo "=== motion-lint: $(basename "$scene_dir") ==="
-    if ! motion-lint "${LINT_EXTRA_FLAGS[@]}" --meta "$meta" --out-dir "$lint_out" "$scene_dir"; then
+    if ! motion-lint "${LINT_FLAGS[@]}" "$scene_dir"; then
       LINT_FAILURES=$((LINT_FAILURES + 1))
     fi
   done

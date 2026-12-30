@@ -114,6 +114,9 @@ func TestReactiveBudgetsHotPathAndSelection(t *testing.T) {
 
 	a, run := demoApp(t)
 	a.PageMotion = true
+	// Mount the entire Settings form up front so the budget measures
+	// settled controls, without a fractional scroll during staged opening.
+	a.ScrollbarsAlways = true
 	run(func() bool { return a.Store.Loaded })
 
 	tt := ui.NewTester(a.View, 1280, 800)
@@ -294,6 +297,9 @@ func TestReactiveBudgetsThemeSwitchAndHover(t *testing.T) {
 
 	a, run := demoApp(t)
 	a.PageMotion = true
+	// Mount the entire Settings form up front so the budget measures
+	// settled controls, without a fractional scroll during staged opening.
+	a.ScrollbarsAlways = true
 	run(func() bool { return a.Store.Loaded })
 
 	tt := ui.NewTester(a.View, 1280, 800)

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"math"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -147,9 +148,12 @@ func TestReplaySharePosterAndActionsStayAligned(t *testing.T) {
 				// Inspect the painted contours, as for the home search field.
 				// A fixed card radius can pass every layout check above.
 				scene := tt.Scene()
+				// MyGo snaps each painted edge to a device pixel. Text shaping
+				// can leave the accessible button width fractional.
+				px := func(dip float32) float32 { return float32(math.Round(float64(dip * scene.Scale))) }
 				for name, box := range map[string]ui.Rect{"actions": b, "share": first, "close": last} {
-					scale := scene.Scale
-					pixels := ui.Rect{X: box.X * scale, Y: box.Y * scale, W: box.W * scale, H: box.H * scale}
+					x, y := px(box.X), px(box.Y)
+					pixels := ui.Rect{X: x, Y: y, W: px(box.X+box.W) - x, H: px(box.Y+box.H) - y}
 					found := false
 					for _, op := range scene.Ops {
 						if op.Radii[0] == 0 || ui.Rect(op.Rect) != pixels {

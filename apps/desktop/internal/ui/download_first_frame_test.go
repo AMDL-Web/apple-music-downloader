@@ -1079,7 +1079,9 @@ func TestDownloadStartShowsCachedArtworkAcrossRealBackendWindow(t *testing.T) {
 					h.t.Fatalf("batchCard not rendered: %q", h.tt.Texts())
 				}
 				leadPx := img.RGBAAt(int(batchRect.X+8+24), int(batchRect.Y+8+16))
-				secondPx := img.RGBAAt(int(batchRect.X+8+6), int(batchRect.Y+8+34))
+				// The rear cover extends 4 DIP to the left of the lead.
+				// Sample the middle of that strip, clear of both rounded corners.
+				secondPx := img.RGBAAt(int(batchRect.X+8+6), int(batchRect.Y+8+20))
 				if !wantRed.match(leadPx) && !wantGreen.match(leadPx) {
 					h.t.Fatalf("batchCard lead cover flashed placeholder: %v", leadPx)
 				}

@@ -122,6 +122,17 @@ only two processes touch the hardware GPU; compare with
 `build/cover/coverage.out` for coverage, not an individual process's percentage.
 Targeted retries stay unsplit.
 
+Local GPU verification requires the external `motion-lint` tool on `PATH`.
+On macOS, build it from the maintainer-provided `motion-lint-src` directory
+to avoid the Linux wrapper's dependency on `sha256sum` (absent on stock macOS).
+
+```sh
+mkdir -p "$HOME/.local/bin"
+go build -trimpath -o "$HOME/.local/bin/motion-lint" .
+export PATH="$HOME/.local/bin:$PATH"
+motion-lint --help
+```
+
 CPU and GPU tests are strictly separated with zero CPU software-raster fallback:
 every visual/pixel probe (`apps/desktop/internal/ui`, `widgets`, `artwork`,
 `golden`, `TestGPUMotion`, and `gpu-banding`) renders exclusively on a real

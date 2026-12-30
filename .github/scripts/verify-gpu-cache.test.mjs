@@ -1145,7 +1145,7 @@ test('ui-preview.sh isolates per-run builds/GO flags; probes handle shims, wrapp
   writeFileSync(join(customGo, 'go'), fakeGo('new')); chmodSync(join(customGo, 'go'), 0o755);
   const preview = fileURLToPath(new URL('../../scripts/ui-preview.sh', import.meta.url));
   const runPrev = (args, extra = {}) => new Promise((res, rej) => {
-    const ch = spawn('bash', [preview, ...args], {
+    const ch = spawn(process.platform === 'darwin' ? '/bin/bash' : 'bash', [preview, ...args], {
       cwd: root, env: { ...process.env, PATH: `${pathGo}:${process.env.PATH}`, GO: join(customGo, 'go'), GO_BUILD_FLAGS: '-trimpath -tags=t1', XDG_CACHE_HOME: xdg, ...extra }, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let err = ''; ch.stderr.on('data', (d) => { err += d; }); ch.on('error', rej); ch.on('close', (code) => res({ code, err }));
@@ -1159,6 +1159,28 @@ test('ui-preview.sh isolates per-run builds/GO flags; probes handle shims, wrapp
   const calls = readFileSync(logF, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.ok(calls.every((c) => c.tag === 'new' && c.a.includes('-tags=t1,mygo_nowebview')));
   assert.equal(git(root, ['worktree', 'list', '--porcelain']).split('\n').filter((l) => l.startsWith('worktree ')).length, 1);
+
+  // Bash 3.2 treats an empty array as unset under nounset. Exercise both
+  // lint modes against a captured scene and propagate a strict warning.
+  const out = join(binDir, 'preview output');
+  mkdirSync(join(out, 'scene'), { recursive: true });
+  writeFileSync(join(out, 'scene', 'meta.json'), '{}');
+  writeFileSync(join(pathGo, 'motion-lint'), `#!/bin/sh
+printf '%s\\n' "$@" > "$LINT_LOG"
+for arg do
+  if [ "$arg" = --strict ]; then exit 1; fi
+done
+`, { mode: 0o755 });
+  const lintArgs = ['--demo', '--no-player', '--out', out];
+  const lintEnv = { LINT_LOG: join(out, 'lint.log') };
+  const normal = await runPrev([...lintArgs, '--lint'], lintEnv);
+  assert.equal(normal.code, 0, normal.err);
+  assert.ok(existsSync(lintEnv.LINT_LOG), normal.err);
+  assert.deepEqual(readFileSync(lintEnv.LINT_LOG, 'utf8').trimEnd().split('\n'), [
+    '--meta', join(out, 'scene', 'meta.json'), '--out-dir', join(out, 'scene', 'lint-artifacts'), join(out, 'scene'),
+  ]);
+  const strict = await runPrev([...lintArgs, '--strict-lint'], lintEnv);
+  assert.equal(strict.code, 2, strict.err);
 
   // 2. argv0 symlink shim & thin wrapper tracking in probeLocalToolsEnv.
   const shimDir = join(binDir, 'shim'), extDir = join(binDir, 'ext');
