@@ -37,16 +37,30 @@ func cgroupMemoryLimitAt(proc, root string) (int64, bool) {
 			continue
 		}
 		base, name := root, v2
-		if id != "0" || controllers != "" {
+		var alternate string
+		if id == "0" && controllers == "" {
+			// Hybrid hosts can mount the v2 hierarchy below the v1 tree.
+			alternate = filepath.Join(root, "unified")
+		} else {
 			if !strings.Contains(","+controllers+",", ",memory,") {
 				continue
 			}
 			base, name = memoryRoot, v1
+			// A combined v1 mount need not have a "memory" symlink.
+			if controllers != "memory" && !strings.ContainsAny(controllers, `/\`) && !strings.Contains(controllers, "..") {
+				alternate = filepath.Join(root, controllers)
+			}
+		}
+		if alternate != "" {
+			paths = append(paths, filepath.Join(alternate, name))
 		}
 		// Clean the absolute membership path before joining so ".." in a
 		// namespace-relative view can never walk above the mount.
 		for dir = filepath.Clean(dir); dir != "/"; dir = filepath.Dir(dir) {
 			paths = append(paths, filepath.Join(base, dir, name))
+			if alternate != "" {
+				paths = append(paths, filepath.Join(alternate, dir, name))
+			}
 		}
 	}
 	return parseCgroupMemoryLimit(append(paths, filepath.Join(root, v2), filepath.Join(memoryRoot, v1))...)

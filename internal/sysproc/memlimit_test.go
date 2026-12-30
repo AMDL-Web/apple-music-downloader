@@ -74,6 +74,19 @@ func TestProcessCgroupMemoryLimit(t *testing.T) {
 		{"v1 combined controllers", "4:cpu:/other\n2:cpuacct,memory,devices:/a/b\n", map[string]string{
 			"memory/" + v1: "9223372036854771712", "memory/a/" + v1: "134217728", "memory/a/b/" + v1: "536870912",
 		}, 128 << 20},
+		{"v1 combined mount without memory symlink", "2:cpuacct,memory,devices:/a/b", map[string]string{
+			"cpuacct,memory,devices/a/" + v1: "268435456", "cpuacct,memory,devices/a/b/" + v1: "536870912",
+		}, 256 << 20},
+		{"v1 combined mount root", "2:memory,devices:/", map[string]string{
+			"memory,devices/" + v1: "536870912",
+		}, 512 << 20},
+		{"unsafe controller names", "2:bad/path,memory:/x\n3:bad\\path,memory:/x\n4:bad..name,memory:/x", map[string]string{
+			"bad/path,memory/x/" + v1: "268435456", "bad\\path,memory/x/" + v1: "268435456", "bad..name,memory/x/" + v1: "268435456",
+		}, 0},
+		{"hybrid unified mount", "3:memory:/legacy\n0::/service/scope", map[string]string{
+			"memory/legacy/" + v1: "1073741824", "unified/service/" + v2: "268435456", "unified/service/scope/" + v2: "536870912",
+		}, 256 << 20},
+		{"unified root", "0::/", map[string]string{"unified/" + v2: "536870912"}, 512 << 20},
 		{"hybrid and colon in path", "3:memory:/container:name\n0::/v2\n", map[string]string{
 			"memory/container:name/" + v1: "536870912", "v2/" + v2: "1073741824",
 		}, 512 << 20},
