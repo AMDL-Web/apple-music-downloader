@@ -189,13 +189,13 @@ func (a *App) replayMilestoneTimelineItem(
 			if len(snap.TopArtists) > 0 || len(snap.TopSongs) > 0 || len(snap.TopAlbums) > 0 {
 				ui.Row().Style(style.Width(style.Fill), style.Gap(20), style.Align(style.Start), style.Wrap(true)).Children(func() {
 					if len(snap.TopArtists) > 0 {
-						a.replaySnapshotColumn(periodID, year, storefront, locales.ReplaySectionTopArtists(), "artist", snap.TopArtists)
+						a.replaySnapshotColumn(periodID, year, idx, storefront, locales.ReplaySectionTopArtists(), "artist", snap.TopArtists)
 					}
 					if len(snap.TopSongs) > 0 {
-						a.replaySnapshotColumn(periodID, year, storefront, locales.ReplaySectionTopSongs(), "song", snap.TopSongs)
+						a.replaySnapshotColumn(periodID, year, idx, storefront, locales.ReplaySectionTopSongs(), "song", snap.TopSongs)
 					}
 					if len(snap.TopAlbums) > 0 {
-						a.replaySnapshotColumn(periodID, year, storefront, locales.ReplaySectionTopAlbums(), "album", snap.TopAlbums)
+						a.replaySnapshotColumn(periodID, year, idx, storefront, locales.ReplaySectionTopAlbums(), "album", snap.TopAlbums)
 					}
 				})
 			}
@@ -205,7 +205,7 @@ func (a *App) replayMilestoneTimelineItem(
 
 func (a *App) replaySnapshotColumn(
 	periodID string,
-	year int,
+	year, milestone int,
 	storefront string,
 	heading string,
 	kind string,
@@ -231,18 +231,9 @@ func (a *App) replaySnapshotColumn(
 					uikit.StPointerCursor,
 					style.Hover(style.Background(adaptiveInk.Wash)),
 				)
-			row.OnClick(func() {
-				switch kind {
-				case "artist":
-					a.openReplayArtist(ref, storefront)
-				case "song":
-					a.playReplaySong(ref, storefront)
-				default:
-					a.openReplayAlbum(ref, storefront)
-				}
-			})
 			row.Children(func() {
-				a.replayArtwork(ref, 30, radius, periodID, year, "")
+				cover := a.replayArtwork(ref, 30, radius, periodID, year, "")
+				a.replayMediaButton(row, cover, fmt.Sprintf("snapshot-%d-%d", milestone, i), kind, ref, storefront)
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(1)).Children(func() {
 					ui.Text(ref.Name).Style(
 						style.FontSize(12.5), style.FontWeight(600),

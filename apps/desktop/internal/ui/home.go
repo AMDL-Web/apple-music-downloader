@@ -125,7 +125,7 @@ func (a *App) home(page func() float32) {
 	isDocked := func() bool {
 		_ = a.sig.revOmni.Get()
 		_ = a.sig.revArtist.Get()
-		return strings.TrimSpace(a.liveFieldText()) != "" || s.Search.Artist.ID != ""
+		return strings.TrimSpace(a.liveFieldText()) != "" || s.Search.Artist.ID != "" || a.artistFly.returningToReplay()
 	}
 	ui.Watch(isDocked, func(docked, _ bool) {
 		if docked != a.docked {
@@ -214,7 +214,7 @@ func (a *App) home(page func() float32) {
 	bodyKind := func() homeBodyKind {
 		_ = a.sig.revOmni.Get()
 		_ = a.sig.revArtist.Get()
-		inArtist := s.Search.Artist.ID != ""
+		inArtist := s.Search.Artist.ID != "" || a.artistFly.returningToReplay()
 		if strings.TrimSpace(a.liveFieldText()) == "" && !inArtist {
 			return homeBodyNone
 		}

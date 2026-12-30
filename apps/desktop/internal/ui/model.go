@@ -776,6 +776,9 @@ func (a *App) setScreen(next Screen) {
 
 func (a *App) enterScreenNow(s Screen, focusHome bool) {
 	a.cancelPendingRouteJob()
+	if a.artistFly.returningToReplay() {
+		a.artistFly.reset()
+	}
 	a.mobileSettingsPending = ""
 	a.closeSidebarDrawer()
 	leavingHome := a.rootTab() == ScreenHome
@@ -1036,10 +1039,10 @@ func (a *App) backTo() Screen {
 	return ScreenQueue
 }
 
-// navScreen is the sidebar's screen for the one shown: the album screen
-// lights the root tab it was opened from.
+// An artist opened from Replay lives on Home's search stage, but its
+// origin stays selected, just like an album opened from the same shelf.
 func (a *App) navScreen() Screen {
-	if a.Screen == ScreenAlbum {
+	if a.Screen == ScreenAlbum || a.Screen == ScreenHome && a.rootTab() == ScreenReplay {
 		return a.rootTab()
 	}
 	return a.Screen

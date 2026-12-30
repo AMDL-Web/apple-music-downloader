@@ -19,9 +19,10 @@ const (
 	ScrollGutter = 12
 	// Compact controls stay within the room reserved by settings pins.
 	// Song rows and cover grids have progressively more ink to dissolve.
-	ScrollFade     = 28
-	ScrollFadeRow  = 44
-	ScrollFadeGrid = 64
+	ScrollFade      = 28
+	ScrollFadeRow   = 44
+	ScrollFadeStrip = 12
+	ScrollFadeGrid  = 64
 	// Grow the feather with the amount of content beyond the viewport.
 	ScrollFadeRamp = 3
 	// ScrollHold is how long thumbs stay after the content stops moving,

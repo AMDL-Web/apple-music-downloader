@@ -34,6 +34,9 @@ type replayUIState struct {
 	dashSlide          replayPeriodSlide
 	shelfPage          replayStoryKey
 	shelfScrolls       map[string]*ui.ScrollState
+	artistSurface      ui.Element
+	viewport           ui.Element
+	viewports          []*replayPager
 
 	// Share card modal state.
 	shareOpen      bool

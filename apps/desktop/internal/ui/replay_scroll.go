@@ -2,6 +2,7 @@ package ui
 
 import (
 	"math"
+	"slices"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -110,6 +111,12 @@ func (a *App) replayShelf(period, key, title string, view *domain.ReplayView, se
 	a.replaySectionHeading(title, view.Highlights, seeAll, &p)
 	p.strip = uikit.ScrollXStrip(key, children).Style(style.Width(style.Fill)).TrackScroll(p.state).FractionalScroll()
 	a.noteReplayLayoutEl(key, p.strip)
+	a.replay.viewports = append(a.replay.viewports, &p)
+	ui.OnCleanup(func() {
+		if i := slices.Index(a.replay.viewports, &p); i >= 0 {
+			a.replay.viewports = slices.Delete(a.replay.viewports, i, i+1)
+		}
+	})
 }
 
 // Measure the whole row and the uncut track. Comparing the narrowed

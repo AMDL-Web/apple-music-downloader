@@ -309,6 +309,8 @@ type flight struct {
 	// whose bounds populate views/viewsPrev each flight frame (flightClip).
 	viewEls          []screenEl
 	views, viewsPrev []ui.Rect
+	// Nested sources also clip horizontally, independently of their page.
+	sourceMask func(ui.Rect) coverMask
 	// grow is set while the page shown opened from a cover it grows out of
 	// (flight_grow.go); main is the main column's box in the window as the
 	// frame before laid it out; ride is how far the surface carries the page

@@ -63,7 +63,7 @@ func firstGraphicRune(s string) rune {
 // replayArtwork renders Replay entity artwork with a fallback chain:
 // primary ArtworkURL -> FallbackArtworkURL -> deterministic period-tinted
 // initials monogram (zero broken images even on 404 artist portraits).
-func (a *App) replayArtwork(ref domain.ReplayMediaRef, size, radius float32, periodID string, year int, motionMaster string) {
+func (a *App) replayArtwork(ref domain.ReplayMediaRef, size, radius float32, periodID string, year int, motionMaster string) replayCover {
 	accent := replayInk(periodID, year).accent
 	bg := accent.Alpha(0.18)
 	if ref.ArtworkColors != nil && ref.ArtworkColors.Bg != "" {
@@ -82,7 +82,7 @@ func (a *App) replayArtwork(ref domain.ReplayMediaRef, size, radius float32, per
 		fallback = ""
 	}
 	fontSize := max(11, size*0.32)
-	ui.Box().Style(
+	art := ui.Box().Style(
 		style.Width(size), style.Height(size),
 		style.Radius(radius), style.Overflow(style.Clip),
 		style.Background(bg),
@@ -124,6 +124,7 @@ func (a *App) replayArtwork(ref domain.ReplayMediaRef, size, radius float32, per
 			})
 		}
 	})
+	return replayCover{el: art, period: periodID, primary: primary, fallback: fallback, px: px, radius: radius}
 }
 
 func (a *App) replayMilestoneArtwork(m domain.ReplayMilestone, size float32, periodID string, year int) {
@@ -257,15 +258,6 @@ func (a *App) replayPlaylistHit(pl *domain.ReplayPlaylistRef, storefront string)
 		h.ArtworkTextColor4 = pl.ArtworkColors.Text4
 	}
 	return h
-}
-
-func (a *App) openReplayArtist(ref domain.ReplayMediaRef, storefront string) {
-	if ref.ID == "" {
-		return
-	}
-	ref.Type = "artist"
-	sf := a.replayStorefront(storefront)
-	a.openArtistDirect(a.replayMediaHit(ref, sf), sf)
 }
 
 func (a *App) openReplayAlbum(ref domain.ReplayMediaRef, storefront string) {
@@ -611,9 +603,9 @@ func (a *App) replayTopArtistsShelf(p *domain.ReplayPeriod, view *domain.ReplayV
 						style.Hover(style.Background(adaptiveInk.Wash)),
 						style.Pressed(style.Background(adaptiveInk.Track)),
 					)
-				tile.OnClick(func() { a.openReplayArtist(e.Item, p.Storefront) })
 				tile.Children(func() {
-					a.replayArtwork(e.Item, 128, radiusFull, p.ID, p.Year, "")
+					cover := a.replayArtwork(e.Item, 128, radiusFull, p.ID, p.Year, "")
+					a.replayMediaButton(tile, cover, fmt.Sprintf("top-%d", i), "artist", e.Item, p.Storefront)
 					ui.Column().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(2)).Children(func() {
 						// Latin and CJK names use different fallback-font metrics.
 						// Keep the stat line and following shelf on the same baseline.
@@ -821,9 +813,9 @@ func (a *App) replayTopAlbumsShelf(p *domain.ReplayPeriod, view *domain.ReplayVi
 						style.Hover(style.Background(adaptiveInk.Wash)),
 						style.Pressed(style.Background(adaptiveInk.Track)),
 					)
-				tile.OnClick(func() { a.openReplayAlbum(e.Item, p.Storefront) })
 				tile.Children(func() {
-					a.replayArtwork(e.Item, 156, radiusCover, p.ID, p.Year, "")
+					cover := a.replayArtwork(e.Item, 156, radiusCover, p.ID, p.Year, "")
+					a.replayMediaButton(tile, cover, fmt.Sprintf("top-%d", i), "album", e.Item, p.Storefront)
 					ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 						uikit.TileTitle(e.Item.Name, 1)
 						if e.Item.ArtistName != "" {
@@ -944,18 +936,9 @@ func (a *App) replayMonthlyChampionsSection(p *domain.ReplayPeriod, title string
 						style.Hover(style.Background(adaptiveInk.Track)),
 						uikit.StPointerCursor,
 					)
-				card.OnClick(func() {
-					switch kind {
-					case "artist":
-						a.openReplayArtist(e.Item, p.Storefront)
-					case "song":
-						a.playReplaySong(e.Item, p.Storefront)
-					default:
-						a.openReplayAlbum(e.Item, p.Storefront)
-					}
-				})
 				card.Children(func() {
-					a.replayArtwork(e.Item, 44, radius, p.ID, p.Year, "")
+					cover := a.replayArtwork(e.Item, 44, radius, p.ID, p.Year, "")
+					a.replayMediaButton(card, cover, fmt.Sprintf("monthly-%d", i), kind, e.Item, p.Storefront)
 					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 						if monthsLabel != "" {
 							uikit.MetaText(monthsLabel, 10.5).Style(
@@ -1190,18 +1173,9 @@ func (a *App) replayComparisonHalf(p *domain.ReplayPeriod, year int, e *domain.R
 		uikit.StPointerCursor,
 		style.Hover(style.Background(adaptiveInk.Wash)),
 	)
-	btn.OnClick(func() {
-		switch kind {
-		case "artist":
-			a.openReplayArtist(entry.Item, p.Storefront)
-		case "song":
-			a.playReplaySong(entry.Item, p.Storefront)
-		default:
-			a.openReplayAlbum(entry.Item, p.Storefront)
-		}
-	})
 	btn.Children(func() {
-		a.replayArtwork(entry.Item, 48, radius, fmt.Sprintf("year-%d", year), year, "")
+		cover := a.replayArtwork(entry.Item, 48, radius, fmt.Sprintf("year-%d", year), year, "")
+		a.replayMediaButton(btn, cover, fmt.Sprintf("comparison-%t", current), kind, entry.Item, p.Storefront)
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			yearCol := adaptiveInk.Faint
 			if current {
@@ -1254,15 +1228,11 @@ func (a *App) replayTopMediaShelf(p *domain.ReplayPeriod, title string, view *do
 						uikit.StPointerCursor,
 						style.Hover(style.Background(adaptiveInk.Wash)),
 					)
-				if kind == "playlist" {
-					tile.OnClick(func() {
-						ref := e.Item
-						ref.Type = "playlist"
-						a.openReplayAlbum(ref, p.Storefront)
-					})
-				}
 				tile.Children(func() {
-					a.replayArtwork(e.Item, 156, radiusCover, p.ID, p.Year, "")
+					cover := a.replayArtwork(e.Item, 156, radiusCover, p.ID, p.Year, "")
+					if kind == "playlist" {
+						a.replayMediaButton(tile, cover, fmt.Sprintf("top-%d", i), kind, e.Item, p.Storefront)
+					}
 					ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 						uikit.TileTitle(e.Item.Name, 1)
 						if sub := cmp.Or(strings.TrimSpace(e.ArtistNames), strings.TrimSpace(e.Item.ArtistName)); sub != "" {
@@ -1365,9 +1335,12 @@ func (a *App) replayPlaylistSuperHero(p *domain.ReplayPeriod, pl *domain.ReplayP
 			uikit.StPointerCursor,
 			style.Hover(style.Opacity(0.95)),
 		)
-		coverBtn.OnClick(func() { a.openReplayPlaylist(pl, p.Storefront) })
+		a.replayHoverMotion(coverBtn)
+		var open func(ui.Element)
 		coverBtn.Children(func() {
-			a.replayArtwork(coverRef, 200, radiusCover, p.ID, p.Year, motionURL)
+			cover := a.replayArtwork(coverRef, 200, radiusCover, p.ID, p.Year, motionURL)
+			open = a.replayRecordLink(cover, "playlist", pl.ID, func() { a.openReplayPlaylist(pl, p.Storefront) })
+			coverBtn.OnClick(func() { open(coverBtn) })
 		})
 
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(240), style.Gap(8)).Children(func() {
@@ -1377,7 +1350,8 @@ func (a *App) replayPlaylistSuperHero(p *domain.ReplayPeriod, pl *domain.ReplayP
 				uikit.StPointerCursor,
 				style.Hover(style.Opacity(0.85)),
 			)
-			titleBtn.OnClick(func() { a.openReplayPlaylist(pl, p.Storefront) })
+			a.replayHoverMotion(titleBtn)
+			titleBtn.OnClick(func() { open(titleBtn) })
 			titleBtn.Children(func() {
 				uikit.Display(title, 28).Style(style.MaxLines(2), style.Ellipsis("…"))
 			})
@@ -1576,19 +1550,15 @@ func (a *App) replayRankedEntryRow(periodID string, year int, storefront, sectio
 			style.When(func() bool { return !isGenre && e.Item.ID != "" }, uikit.StPointerCursor),
 			style.Hover(style.Background(adaptiveInk.Fg.Alpha(0.055))),
 		)
-		if !isGenre && e.Item.ID != "" {
-			row.OnClick(func() {
-				if isArtist {
-					a.openReplayArtist(e.Item, storefront)
-				} else {
-					a.openReplayAlbum(e.Item, storefront)
-				}
-			})
-		}
 		row.Children(func() {
 			replayRankColumn(e.Rank)
 			if !isGenre {
-				a.replayArtwork(e.Item, 40, radius, periodID, year, "")
+				cover := a.replayArtwork(e.Item, 40, radius, periodID, year, "")
+				kind := "album"
+				if isArtist {
+					kind = "artist"
+				}
+				a.replayMediaButton(row, cover, fmt.Sprintf("rank-%s-%d", sectionKey, idx), kind, e.Item, storefront)
 			}
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 				ui.Row().Style(style.Align(style.Center), style.Gap(8), style.MinWidth(0)).Children(func() {

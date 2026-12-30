@@ -19,7 +19,7 @@ func (a *App) ControlMotion(label string, anim ui.Animation) ui.Animation {
 func (a *App) BindScrollEdges(sc ui.Element, horizontal bool, pad float32) {
 	opts := scrollEdgeOptions{depth: uitheme.ScrollFade, padTop: pad, padBottom: pad, horizontal: horizontal}
 	if horizontal {
-		opts.depth = 12
+		opts.depth = uitheme.ScrollFadeStrip
 	}
 	a.bindScrollEdges(sc, opts)
 }

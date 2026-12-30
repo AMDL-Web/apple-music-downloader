@@ -258,14 +258,21 @@ func (a *App) searchStage(width, bottom func() float32) {
 		style.Grow(1), style.Width(style.Fill), style.Overflow(style.Clip),
 		a.dockMotion(),
 	)
-	a.artistFlightQ(stage)
+	// Replay supplies a larger surface. Its portraits can be above the
+	// search field, outside this clipped stage.
+	replay := a.artistFly.fromReplay()
+	if replay {
+		a.artistFlightQ(a.replay.artistSurface)
+	} else {
+		a.artistFlightQ(stage)
+	}
 	stage.Children(func() {
 		ui.Show(func() bool {
 			_ = a.sig.revSearch.Get()
 			_ = a.sig.revArtist.Get()
 			_ = a.sig.revSearchUI.Get()
 			_ = a.sig.fly.Get()
-			return a.artistFly.showResults(q.Artist.ID != "") && q.Term != ""
+			return !replay && a.artistFly.showResults(q.Artist.ID != "") && q.Term != ""
 		}, func() {
 			layer := a.scrollArea("home-body", 0, func() {
 				ui.Column().Style(
@@ -317,10 +324,14 @@ func (a *App) searchStage(width, bottom func() float32) {
 					a.syncSearchSel()
 				}
 			})
-			a.styleArtistView(layer)
+			if !replay {
+				a.styleArtistView(layer)
+			}
 		})
 
-		a.artistFlyOverlay(stage)
+		if !replay {
+			a.artistFlyOverlay(stage)
+		}
 	})
 }
 
@@ -2447,7 +2458,7 @@ func (a *App) searchKeys() {
 		case a.sig.suggestions.Peek() != nil:
 			a.dismissSuggestions()
 		case s.Search.Artist.ID != "":
-			a.closeArtist(a.artistOpenedByKeys)
+			a.closeArtist(a.artistOpenedByKeys || a.artistFly.fromReplay())
 			a.Sync()
 		case s.Search.Focus != "":
 			a.focusGroup("")
