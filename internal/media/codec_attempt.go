@@ -110,6 +110,8 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 		return false, "", fetchErr
 	}
 	if fetchAttempts > 1 {
+		// Recovery serializes the item before the reporter sees the event.
+		r.gate.flush(ctx)
 		d.emitRecoveredEvent(ctx, r.reporter, r.job.ID, item, "download", codec, fetchAttempts)
 	}
 

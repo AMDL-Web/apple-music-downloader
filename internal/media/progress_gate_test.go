@@ -323,6 +323,9 @@ func TestDownloadMeterFlushesLatestBytesAndRoundedTail(t *testing.T) {
 	meter(10, 0)
 	meter(125, 1000)
 	meter(126, 1000)
+	if run.item.StatusMessage != "start" {
+		t.Fatalf("held meter replaced the live message with %q", run.item.StatusMessage)
+	}
 	if len(base.events) != 1 {
 		t.Fatal("unexpected publish inside interval")
 	}

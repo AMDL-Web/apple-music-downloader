@@ -875,6 +875,7 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 			continue
 		}
 		if fetchAttempts > 1 {
+			r.gate.flush(ctx)
 			d.emitRecoveredEvent(ctx, r.reporter, r.job.ID, item, "download", tier, fetchAttempts)
 		}
 
