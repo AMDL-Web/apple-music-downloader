@@ -190,3 +190,5 @@ func TestUpdateChannelPlatformGuardAndNormalization(t *testing.T) {
 		t.Fatalf("legacy true = %q, want rc", got)
 	}
 }
+
+// Temporary smoke-test comment for Z16 dual-slot runner concurrency verification.
