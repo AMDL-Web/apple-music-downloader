@@ -1105,6 +1105,99 @@ func SimulateWideGamut8BitRequantization(src *image.RGBA, bt2020 bool) *image.RG
 	return dst
 }
 
+// RenderDirectDisplayP38Bit evaluates an sRGB [0, 1] float64 scene callback
+// directly into an 8-bit Display-P3 framebuffer using the exact single-pass
+// production WebGL2 display-p3 pipeline: finishBackdrop skips sRGB pre-dither
+// when outputDithered() is true, and MyGo's effect.glsl converts float32 sRGB
+// -> Display-P3 (with exact neutral-gray R == G == B identity) before applying
+// chroma-aware 3-channel decorrelated IGN dither once in Display-P3 at
+// pixel + (19, 47) with exact-integer taper mask.
+func RenderDirectDisplayP38Bit(w, h int, eval func(x, y int) [3]float64) *image.RGBA {
+	dst := image.NewRGBA(image.Rect(0, 0, w, h))
+	srgbToLinear := func(u float64) float64 {
+		if u <= 0 {
+			return 0
+		}
+		if u >= 1 {
+			return 1
+		}
+		if u <= 0.04045 {
+			return u / 12.92
+		}
+		return math.Pow((u+0.055)/1.055, 2.4)
+	}
+	linearToSRGB := func(u float64) float64 {
+		if u <= 0 {
+			return 0
+		}
+		if u >= 1 {
+			return 1
+		}
+		if u <= 0.0031308 {
+			return 12.92 * u
+		}
+		return 1.055*math.Pow(u, 1.0/2.4) - 0.055
+	}
+	ignUnit := func(px, py float64) float64 {
+		dot := px*0.06711056 + py*0.00583715
+		f1 := dot - math.Floor(dot)
+		v := 52.982919 * f1
+		return (v - math.Floor(v)) - 0.5
+	}
+	// W3C CSS Color 4 linear sRGB -> Display-P3 (D65) matrix matching
+	// MyGo internal/gpu/gl/shader.glsl srgbToP3RGB.
+	const (
+		m00, m01, m02 = 0.8224621, 0.1775379, 0.0
+		m10, m11, m12 = 0.0331941, 0.9668059, 0.0
+		m20, m21, m22 = 0.0170827, 0.0723974, 0.9105199
+	)
+	for y := range h {
+		py := float64(y) + 0.5 + 47.0
+		for x := range w {
+			px := float64(x) + 0.5 + 19.0
+			raw := eval(x, y)
+			sr := max(0.0, min(1.0, raw[0]))
+			sg := max(0.0, min(1.0, raw[1]))
+			sb := max(0.0, min(1.0, raw[2]))
+			var p3 [3]float64
+			if sr == sg && sg == sb {
+				p3 = [3]float64{sr, sg, sb}
+			} else {
+				lr, lg, lb := srgbToLinear(sr), srgbToLinear(sg), srgbToLinear(sb)
+				p3 = [3]float64{
+					linearToSRGB(m00*lr + m01*lg + m02*lb),
+					linearToSRGB(m10*lr + m11*lg + m12*lb),
+					linearToSRGB(m20*lr + m21*lg + m22*lb),
+				}
+			}
+			n0 := ignUnit(px, py)
+			nUnit := [3]float64{n0, n0, n0}
+			if max(p3[0], max(p3[1], p3[2]))-min(p3[0], min(p3[1], p3[2])) > 1e-5 {
+				nUnit[1] = ignUnit(px+17.0, py+29.0)
+				nUnit[2] = ignUnit(px+41.0, py+13.0)
+			}
+			off := dst.PixOffset(x, y)
+			for ch := range 3 {
+				scaled := p3[ch] * 255.0
+				frac := math.Abs(scaled - math.Floor(scaled+0.5))
+				ditherMask := max(0.0, min(1.0, frac*250.0))
+				n := nUnit[ch] * ditherMask * ((254.0 / 255.0) / 255.0)
+				room := min(p3[ch], 1.0-p3[ch])
+				delta := max(-room, min(room, n))
+				iv := int(math.Round((p3[ch] + delta) * 255.0))
+				if iv < 0 {
+					iv = 0
+				} else if iv > 255 {
+					iv = 255
+				}
+				dst.Pix[off+ch] = uint8(iv)
+			}
+			dst.Pix[off+3] = 255
+		}
+	}
+	return dst
+}
+
 func absDiffByte(a, b uint8) int {
 	if a >= b {
 		return int(a - b)

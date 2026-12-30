@@ -141,11 +141,9 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	if PanelTint.a > 0.001 {
 		col = mix(col, PanelTint.rgb, PanelTint.a)
 	}
-	n := (fract(52.982919 * fract(dot(dst.xy, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0
-	col = clamp(col + vec3(n), vec3(0.0), vec3(1.0))
-	return vec4(col * cover, cover)
+	return finishBackdrop(vec4(col*cover, cover), dst.xy)
 }
-`)
+` + widgets.BackdropOutput)
 
 var (
 	WefStripOrigin = WallpaperEdgeFade.Uniform("StripOrigin")
