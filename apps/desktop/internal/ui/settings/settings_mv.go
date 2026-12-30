@@ -86,7 +86,6 @@ func (a View) MusicVideoSettings() {
 		a.Form().Opening.AfterGroup("music_video", func() {
 			a.mvSubtitlesGroup()
 			a.drmKeyPoolGroup()
-			a.mvFilePathGroup()
 		})
 	})
 }
@@ -135,20 +134,6 @@ func (a View) mvSubtitlesGroup() {
 				a.FieldRow(embedField)
 				a.FieldRow(filesField)
 			})
-		})
-	})
-}
-
-func (a View) mvFilePathGroup() {
-	byKey := FieldsByKey(FieldsOf("music_video"))
-	pField := byKey["download.music_video_path_format"]
-	if pField == nil {
-		return
-	}
-	ui.Column().Key("group-MVFileNames").Style(s.Gap(8)).Children(func() {
-		a.GroupHeading(FieldGroupLabel("File names"), []*ConfigField{pField})
-		uikit.SettingsGroupCard("fields-MVFileNames").Children(func() {
-			a.FieldRow(pField)
 		})
 	})
 }

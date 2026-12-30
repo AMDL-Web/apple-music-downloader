@@ -430,6 +430,7 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 					"library_path_format":        "library/{AlbumName}/{SongNumber}",
 					"playlist_path_format":       "playlists/{PlaylistName}",
 					"station_path_format":        "stations/{StationName}",
+					"music_video_path_format":    "music-videos/{ArtistName}/{SongName}",
 				},
 				"library_sync": map[string]any{
 					"enabled": true,

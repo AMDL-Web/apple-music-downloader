@@ -357,6 +357,7 @@ test('MusicVideoPanel suppresses spurious Reset when Max resolution is clamped w
   const mvField = el.querySelector('.field[data-key="download.music_video_quality"]');
   assert.equal(mvField.querySelector('select').value, '1080p');
   assert.equal(mvField.querySelector('.field-reset'), null, 'clamped default 2160p must not render dead Reset button');
+  assert.equal(el.querySelector('.field[data-key="download.music_video_path_format"]'), null, 'music_video section must not render music_video_path_format');
 
   draw('720p');
   await tick(15);
@@ -364,6 +365,20 @@ test('MusicVideoPanel suppresses spurious Reset when Max resolution is clamped w
   assert.ok(resetBtn, 'non-default 720p must still offer Reset');
   resetBtn.click();
   assert.deepEqual(sets, [['download.music_video_quality', '1080p']]);
+
+  const filesForm = { valueOf: (k) => base[k], dirtyKeys: [], errors: {}, warnings: {}, lockedKeys: {}, setValue() {}, revert() {}, showKeys: false };
+  render(html`<${AppContext.Provider} value=${app}>
+    <${SectionBody} section=${{ id: 'files' }} cfg=${{ loaded: true, base, persisted: true, lockedKeys: {} }} form=${filesForm} dirty=${false} st=${st} now=${1000} offline=${false} />
+  </${AppContext.Provider}>`, el);
+  await tick(10);
+  const nameKeys = Array.from(el.querySelectorAll('section[aria-labelledby="group-names"] .field')).map((n) => n.getAttribute('data-key'));
+  assert.deepEqual(nameKeys, [
+    'download.library_path_format',
+    'download.playlist_path_format',
+    'download.station_path_format',
+    'download.music_video_path_format',
+    'download.disc_folder_format',
+  ]);
 });
 
 test('Account settings shows wrapper.enabled off when URL is blank, styles TokenEditor selects, and avoids spellcheck="false"', async (t) => {
