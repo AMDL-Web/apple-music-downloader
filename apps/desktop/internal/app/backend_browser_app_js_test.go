@@ -22,6 +22,7 @@ import (
 
 func TestBrowserStandaloneStartsOnHome(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	a := &App{opts: Options{BrowserStandalone: true}}
 	if err := a.load(); err != nil {
 		t.Fatal(err)
