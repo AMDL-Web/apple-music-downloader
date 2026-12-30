@@ -514,6 +514,7 @@ func TestBlurredWallpaperPreservesFractionalLevels(t *testing.T) {
 	if distinctFractional < 8 {
 		t.Fatalf("expected smoothly dithered fractional column means across slow dark ramp, got only %d/22 fractional columns", distinctFractional)
 	}
+	testkit.AssertNoSpatialBanding(t, img, "blurred-wallpaper-16bit")
 }
 
 // TestSidebarInitialMeasureSkipsBootSlide reproduces the WASM cold-load race

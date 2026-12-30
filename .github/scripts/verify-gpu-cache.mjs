@@ -52,7 +52,7 @@ const execFileAsync = promisify(execFile);
 
 export const VERIFY_GPU_CACHE_SCHEMA = 'amdl-verify-gpu-cache-v2';
 export const VERIFY_GPU_CACHE_DIRNAME = 'amdl-verify-gpu-cache';
-export const MIN_GPU_BANDING_SCENES = 8;
+export const MIN_GPU_BANDING_SCENES = 9;
 export const DESKTOP_SCENE_KINDS = ['screen', 'action', 'roundtrip', 'settings-auto'];
 const MAX_CACHED_ENTRIES = 32;
 
@@ -962,8 +962,8 @@ export function parseGpuBandingResult(output, outDir = null, { requireArtifacts 
   if (doneLines.length === 0 || !/\blint_failures=0\b/.test(doneLines.at(-1)) || doneLines.some((l) => /\blint_failures=[1-9]\d*\b/.test(l))) {
     return { ok: false, scenesCount: 0, reason: 'missing ui-preview [DONE] with lint_failures=0' };
   }
-  if (/motion-lint \[FAIL\]/.test(text)) {
-    return { ok: false, scenesCount: 0, reason: 'motion-lint reported failure' };
+  if (/motion-lint \[(?:FAIL|WARN)\]/.test(text)) {
+    return { ok: false, scenesCount: 0, reason: 'motion-lint reported failure or warning' };
   }
 
   const captured = new Map();
@@ -985,7 +985,7 @@ export function parseGpuBandingResult(output, outDir = null, { requireArtifacts 
       curLintScene = lintHeader[1];
       continue;
     }
-    if (curLintScene && /^motion-lint \[(?:PASS|WARN)\]/.test(line)) {
+    if (curLintScene && /^motion-lint \[PASS\]/.test(line)) {
       lintPassed.add(curLintScene);
       curLintScene = null;
     }
@@ -1022,7 +1022,7 @@ export function parseGpuBandingResult(output, outDir = null, { requireArtifacts 
           return { ok: false, scenesCount: scenes.length, reason: `invalid banding meta.json for ${sc.id}` };
         }
         const report = JSON.parse(readFileSync(path.join(sceneDir, 'lint-artifacts', 'report.json'), 'utf8'));
-        if (!(Number(report.frameCount) >= 1) || !['PASS', 'WARN'].includes(report.status)) {
+        if (!(Number(report.frameCount) >= 1) || report.status !== 'PASS') {
           return { ok: false, scenesCount: scenes.length, reason: `invalid motion-lint report.json for ${sc.id}` };
         }
       }

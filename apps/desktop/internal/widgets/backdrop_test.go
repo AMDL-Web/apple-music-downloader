@@ -77,6 +77,7 @@ func TestTheLightShowsNoSteps(t *testing.T) {
 			}
 		}
 	}
+	testkit.AssertNoSpatialBanding(t, img, "backdrop-solid-ground")
 }
 
 // Over a wallpaper (Ground.A == 0), ShowBackdrop mixes Light and Deep directly
@@ -124,6 +125,34 @@ func TestGlowOverWallpaperShowsNoAlphaSteps(t *testing.T) {
 				t.Fatalf("column %d channel %d mean off by %.3f levels", x, ch, total/128)
 			}
 		}
+	}
+	testkit.AssertNoSpatialBanding(t, img, "backdrop-over-wallpaper")
+}
+
+func TestPrismBackdropShowsNoSpatialOrChromaticBanding(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	for _, tc := range []struct {
+		name   string
+		dark   bool
+		ground s.Color
+	}{
+		{name: "dark", dark: true, ground: s.Hex("#111219")},
+		{name: "light", dark: false, ground: s.Hex("#f5f6fa")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tt := ui.NewTester(func() {
+				ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill), s.Background(tc.ground)).Children(func() {
+					ShowPrismBackdrop(tc.ground, false)
+				})
+			}, 640, 400)
+			t.Cleanup(tt.Close)
+			tt.SetDark(tc.dark)
+			tt.SetScale(1)
+			tt.Frame()
+			img := testkit.RenderImage(t, tt)
+			testkit.AssertNoSpatialBanding(t, img, "prism-backdrop-"+tc.name)
+		})
 	}
 }
 

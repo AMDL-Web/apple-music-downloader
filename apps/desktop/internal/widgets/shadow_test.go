@@ -94,16 +94,7 @@ func TestBackdropShadowShowsNoSteps(t *testing.T) {
 			if far-near < 4.0 {
 				t.Fatalf("shadow halo too weak: near(x=%d)=%.2f far(x=%d)=%.2f", tc.probeXMin, near, tc.probeXMax, far)
 			}
-			// Check that adjacent 1px shifts in the ramp never jump by > 0.75
-			// levels (an 8-bit staircase jumps ~1.0 level across 2px then sits flat).
-			prev := near
-			for x := tc.probeXMin + 1; x <= tc.probeXMax; x++ {
-				cur := boxMeanB(x, tc.probeY)
-				if cur-prev > 0.75 {
-					t.Fatalf("abrupt staircase jump at x=%d: %.3f -> %.3f (delta %.3f)", x, prev, cur, cur-prev)
-				}
-				prev = cur
-			}
+			testkit.AssertNoSpatialBanding(t, img, "backdrop-shadow-"+tc.name)
 		})
 	}
 }
@@ -187,6 +178,7 @@ func TestSoftShadowSolidAndBackdropCutout(t *testing.T) {
 			if math.Abs(float64(corner.B)-float64(ground.B)) > 0 {
 				t.Fatalf("untouched corner (8,8) = %v, want exact ground %v", corner, ground)
 			}
+			testkit.AssertNoSpatialBanding(t, img, "soft-shadow-"+tc.name)
 		})
 	}
 }
