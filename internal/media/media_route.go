@@ -110,7 +110,7 @@ func (d *Downloader) audioPlaylistClient() *http.Client {
 	if d.routes == nil || d.cfg.Simulate.Enabled {
 		return d.http
 	}
-	return d.routes.clientFor(d.routes.selector.CurrentMediaCDNRoute(), d.cfg.Download.MaxParallelDownloads)
+	return d.routes.clientFor(d.routes.selector.CurrentMediaCDNRoute(), d.downloadLimit.Limit())
 }
 
 func (d *Downloader) fetchAudioPlaylistText(ctx context.Context, rawURL string) (string, error) {
@@ -126,7 +126,7 @@ func (d *Downloader) fetchAudioPlaylistText(ctx context.Context, rawURL string) 
 		return downloadText(ctx, d.http, rawURL, d.requestGate)
 	}
 	value, finish := d.routes.selector.BeginMediaCDNPlaylist()
-	client := d.routes.clientFor(value, d.cfg.Download.MaxParallelDownloads)
+	client := d.routes.clientFor(value, d.downloadLimit.Limit())
 	text, err := downloadText(ctx, client, rawURL, d.requestGate)
 	if err == nil || ctx.Err() != nil {
 		finish(nil)
@@ -138,7 +138,7 @@ func (d *Downloader) fetchAudioPlaylistText(ctx context.Context, rawURL string) 
 	}
 	finish(err)
 	if next := d.routes.selector.CurrentMediaCDNRoute(); next != value {
-		fallback := d.routes.clientFor(next, d.cfg.Download.MaxParallelDownloads)
+		fallback := d.routes.clientFor(next, d.downloadLimit.Limit())
 		return downloadText(ctx, fallback, rawURL, d.requestGate)
 	}
 	return "", err
@@ -154,7 +154,7 @@ func (d *Downloader) beginMediaTransfer(uri string) (*http.Client, func(cdnhttp.
 		return d.http, nil
 	}
 	value, finish := pool.selector.BeginMediaCDNTransfer()
-	client := pool.clientFor(value, d.cfg.Download.MaxParallelDownloads)
+	client := pool.clientFor(value, d.downloadLimit.Limit())
 	return client, func(res cdnhttp.DownloadResult, err error) {
 		finish(res, err)
 		pool.mu.Lock()

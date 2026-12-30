@@ -610,6 +610,7 @@ func Run(ctx context.Context, opts Options) (err error) {
 		CloudLibrary: cloud,
 		Config:       cfgStore, Store: store, Hub: hub, Manager: manager,
 		Logger: logSystem.Logger, Logging: logSystem,
+		DownloadCapacity: downloader.DownloadWindow(),
 		RuntimePressure: func() api.RuntimePressure {
 			return api.RuntimePressure{Pressure: downloader.PressureSnapshot(), Catalog: catalog.PressureSnapshot()}
 		},
