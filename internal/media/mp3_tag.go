@@ -20,6 +20,76 @@ import (
 // metadata and optional cover image to an MP3 file, replacing any existing
 // leading ID3v2 header while preserving all MPEG audio frames verbatim.
 func writeMP3Tags(ctx context.Context, path string, song applemusic.Song, cover []byte, disabled []string) error {
+	tag := encodeID3v23Tag(song, cover, disabled)
+	if len(tag) == 0 {
+		return nil
+	}
+	src, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	fi, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	fileSize := fi.Size()
+
+	// Skip any existing structurally valid leading ID3v2 tag before copying MPEG
+	// audio frames. Reject out-of-bounds ID3 lengths so audio frames can never
+	// be silently truncated to zero bytes.
+	var hdr [10]byte
+	if n, _ := io.ReadFull(src, hdr[:]); n == 10 && hdr[0] == 'I' && hdr[1] == 'D' && hdr[2] == '3' {
+		tagEnd, ok := parseID3v2TotalSize(hdr[:])
+		if !ok || tagEnd >= fileSize {
+			return fmt.Errorf("invalid leading ID3v2 header (size=%d file=%d)", tagEnd, fileSize)
+		}
+		if _, err := src.Seek(tagEnd, io.SeekStart); err != nil {
+			return err
+		}
+	} else {
+		if _, err := src.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".mp3tag-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		_ = tmp.Close()
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmp.Write(tag); err != nil {
+		return err
+	}
+	copied, err := io.Copy(tmp, src)
+	if err != nil {
+		return err
+	}
+	if copied == 0 {
+		return fmt.Errorf("mp3 contains no audio payload after ID3v2 header")
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	_ = src.Close()
+	if err := replaceFile(ctx, tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+// encodeID3v23Tag builds a complete ID3v2.3 tag, header included, or nil when
+// song and cover have nothing to write.
+func encodeID3v23Tag(song applemusic.Song, cover []byte, disabled []string) []byte {
 	var body bytes.Buffer
 	addText := func(key, frameID, val string) {
 		val = strings.TrimSpace(val)
@@ -63,77 +133,13 @@ func writeMP3Tags(ctx context.Context, path string, song applemusic.Song, cover 
 	if body.Len() == 0 {
 		return nil
 	}
-
-	src, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer src.Close()
-	fi, err := src.Stat()
-	if err != nil {
-		return err
-	}
-	fileSize := fi.Size()
-
-	// Skip any existing structurally valid leading ID3v2 tag before copying MPEG
-	// audio frames. Reject out-of-bounds ID3 lengths so audio frames can never
-	// be silently truncated to zero bytes.
-	var hdr [10]byte
-	if n, _ := io.ReadFull(src, hdr[:]); n == 10 && hdr[0] == 'I' && hdr[1] == 'D' && hdr[2] == '3' {
-		tagEnd, ok := parseID3v2TotalSize(hdr[:])
-		if !ok || tagEnd >= fileSize {
-			return fmt.Errorf("invalid leading ID3v2 header (size=%d file=%d)", tagEnd, fileSize)
-		}
-		if _, err := src.Seek(tagEnd, io.SeekStart); err != nil {
-			return err
-		}
-	} else {
-		if _, err := src.Seek(0, io.SeekStart); err != nil {
-			return err
-		}
-	}
-
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".mp3tag-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		_ = tmp.Close()
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
-
 	var tagHdr [10]byte
 	copy(tagHdr[:3], "ID3")
 	tagHdr[3] = 3 // ID3v2.3.0
 	tagHdr[4] = 0
 	tagHdr[5] = 0
 	putSynchsafe32(tagHdr[6:10], uint32(body.Len()))
-	if _, err := tmp.Write(tagHdr[:]); err != nil {
-		return err
-	}
-	if _, err := tmp.Write(body.Bytes()); err != nil {
-		return err
-	}
-	copied, err := io.Copy(tmp, src)
-	if err != nil {
-		return err
-	}
-	if copied == 0 {
-		return fmt.Errorf("mp3 contains no audio payload after ID3v2 header")
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	_ = src.Close()
-	if err := replaceFile(ctx, tmpPath, path); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return append(tagHdr[:], body.Bytes()...)
 }
 
 // parseID3v2TotalSize validates a 10-byte ID3v2 header (v2.2/2.3/2.4) and

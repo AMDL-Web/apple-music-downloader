@@ -5172,5 +5172,89 @@
   "replayEmptyOffline": "Connect to an AMDL server to view Replay.",
   "replayPreviewExclusiveNotice": "Audio preview paused while exclusive output is active.",
   "replayPreviewMutedNotice": "Preview audio muted",
-  "replayLoadFailed": "Couldn’t load Replay summary."
+  "replayLoadFailed": "Couldn’t load Replay summary.",
+  "navConvert": "Convert",
+  "menuConvert": "Convert Library…",
+  "convertFrom": "From",
+  "convertTo": "Save to",
+  "convertFormat": "Format",
+  "convertQuality": "Quality",
+  "convertBitrate": "Bitrate",
+  "convertSampleRate": "Sample rate",
+  "convertStereo": "Stereo",
+  "convertMono": "Mono",
+  "convertReplace": "Replace existing copies",
+  "convertChoose": "Choose…",
+  "convertNoFolder": "No folder chosen",
+  "convertFilter": "Filter albums and artists",
+  "convertSelectAll": "Select all",
+  "convertSelectNone": "Select none",
+  "convertScanning": "Reading folder…",
+  "convertEmpty": "No M4A or FLAC songs in this folder",
+  "convertScanFailed": "This folder can’t be read. Is its disk connected?",
+  "convertSongs": "{count, plural, one {# song} other {# songs}}",
+  "@convertSongs": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "convertSelected": "{count, plural, one {# song selected} other {# songs selected}} · {size}",
+  "@convertSelected": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "size": {
+        "type": "String"
+      }
+    }
+  },
+  "convertStart": "Convert",
+  "convertStop": "Stop",
+  "convertShow": "Show in Finder",
+  "convertProgress": "{done} of {total} · {name}",
+  "@convertProgress": {
+    "placeholders": {
+      "done": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      },
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "convertDone": "{count, plural, one {# song converted} other {# songs converted}}",
+  "@convertDone": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "convertSkipped": "{count} already there",
+  "@convertSkipped": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "convertFailed": "{count} failed ({reason})",
+  "@convertFailed": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "reason": {
+        "type": "String"
+      }
+    }
+  },
+  "convertStopped": "Stopped",
+  "convertInside": "Choose a folder outside the one you convert from"
 }

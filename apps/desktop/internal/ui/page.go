@@ -306,6 +306,8 @@ func (a *App) backLabel() string {
 		return locales.NavLibrary()
 	case ScreenRecognize:
 		return locales.NavRecognize()
+	case ScreenConvert:
+		return locales.NavConvert()
 	}
 	return locales.NavQueue()
 }

@@ -217,6 +217,8 @@ func (a *App) screen(s Screen, page func() float32) {
 		a.libraryArtistLayers(page)
 	case ScreenRecognize:
 		a.recognizeScreen()
+	case ScreenConvert:
+		a.convertScreen()
 	default:
 		a.home(page)
 	}

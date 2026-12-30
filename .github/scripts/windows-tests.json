@@ -50,6 +50,9 @@
   "internal/config": {
     "required": ["TestWriteFileAtomicProtectsConfigWithOwnerOnlyDACL", "TestSaveConfigRoundTripUsesOwnerOnlyPermissions"]
   },
+  "internal/convert": {
+    "required": ["TestFitKeepsBitrateTheEncoderAccepts", "TestScanSkipsHiddenAndForeignFiles"]
+  },
   "internal/credstore": {
     "required": ["TestSharedVaultScopeSerializesAcrossDistinctStateDirs"]
   },

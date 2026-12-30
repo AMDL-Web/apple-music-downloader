@@ -10,6 +10,7 @@ import (
 	appui "amdl/apps/desktop/internal/ui"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
+	"amdl/internal/convert"
 )
 
 func findMenuItemByLabel(items []*mygo.MenuItem, label string) *mygo.MenuItem {
@@ -184,4 +185,24 @@ func TestBuildMenuItemsReflectsSetupContainment(t *testing.T) {
 			t.Fatalf("Sidebar should be enabled on ScreenHome")
 		}
 	})
+}
+
+func TestMenuOpensConvert(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a := newInitialScreenTestApp(t, mode.DefaultSettings(), "2.7.0")
+	a.headless = newHeadlessLoop(1280, 800, 1)
+
+	a.view.Convert = nil
+	if findMenuItemByLabel(a.buildMenuItems(true, false, false, false), locales.MenuConvert()) != nil {
+		t.Fatal("Convert is offered without an encoder")
+	}
+	a.view.Convert = &appui.ConvertHost{Formats: []convert.Format{convert.AAC}}
+	if it := findMenuItemByLabel(a.buildMenuItems(true, false, true, true), locales.MenuConvert()); it == nil || !it.Disabled {
+		t.Fatalf("during setup the item is %+v, want it disabled", it)
+	}
+	it := findMenuItemByLabel(a.buildMenuItems(true, false, false, false), locales.MenuConvert())
+	if it == nil || it.Disabled || it.Click == nil {
+		t.Fatalf("item = %+v", it)
+	}
 }

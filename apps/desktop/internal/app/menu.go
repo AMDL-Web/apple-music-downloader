@@ -12,7 +12,7 @@ import (
 
 // syncMenu installs the macOS menu bar whenever the sidebar's state, setup
 // containment, UI language, or CLI install state changes: the application menu
-// (About, Check for Updates, Settings, Command-Line Tool, Services, Hide/Quit),
+// (About, Check for Updates, Settings, Command-Line Tool, Convert Library, Services, Hide/Quit),
 // Edit, View (Hide/Show Sidebar under Control-Command-S above Enter Full
 // Screen), and Window. Elsewhere the window draws no menu bar and the view's
 // own shortcuts handle Settings and toggling the sidebar.
@@ -119,6 +119,21 @@ func (a *App) buildMenuItems(shown, cliBusy, setupBlocked, inSetup bool) []*mygo
 			Label:    cliLabel,
 			Disabled: cliBusy,
 			Click:    toggleCLI,
+		})
+	}
+	if a.view.CanConvert() {
+		appItems = append(appItems, &mygo.MenuItem{
+			Label:    locales.MenuConvert(),
+			Disabled: setupBlocked,
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				a.post(func() {
+					if a.view.SetupBlocksNavigation() {
+						return
+					}
+					a.ShowWindow()
+					a.view.Go(appui.ScreenConvert)
+				})
+			},
 		})
 	}
 	appItems = append(appItems,

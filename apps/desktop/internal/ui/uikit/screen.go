@@ -17,4 +17,6 @@ const (
 	ScreenLibrary
 	// ScreenRecognize identifies songs from audio clips.
 	ScreenRecognize
+	// ScreenConvert makes copies of downloaded songs for older players.
+	ScreenConvert
 )

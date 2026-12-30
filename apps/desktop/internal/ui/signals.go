@@ -138,6 +138,7 @@ type appSignals struct {
 	revDRM             *ui.Signal[uint64]
 	revCloud           *ui.Signal[uint64]
 	revRecognize       *ui.Signal[uint64]
+	revConvert         *ui.Signal[uint64]
 	revReplay          *ui.Signal[uint64]
 	cloudOpen          *ui.Signal[bool]
 
@@ -300,6 +301,7 @@ func (a *App) ensureSignals() {
 	a.sig.revDRM = ui.NewSignal(uint64(1))
 	a.sig.revCloud = ui.NewSignal(uint64(1))
 	a.sig.revRecognize = ui.NewSignal(uint64(1))
+	a.sig.revConvert = ui.NewSignal(uint64(1))
 	a.sig.revReplay = ui.NewSignal(uint64(1))
 	a.sig.cloudOpen = ui.NewSignal(false)
 	a.sig.revSetup = ui.NewSignal(uint64(1))

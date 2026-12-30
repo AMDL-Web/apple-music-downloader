@@ -242,6 +242,10 @@ type App struct {
 	// ScanAudioPaths recursively scans OS-dropped file and folder paths off
 	// the UI thread and invokes done on the UI thread.
 	ScanAudioPaths func(paths []string, done func(AudioSelection))
+	// Convert encodes copies of local songs; nil where the app cannot, which
+	// hides the Convert screen.
+	Convert *ConvertHost
+	convert convertState
 	// PickRecognizeFile opens a native or browser file chooser for audio/video
 	// clips to recognize and invokes done on the UI thread.
 	PickRecognizeFile func(done RecognizeFileReady)
@@ -980,7 +984,7 @@ func (a *App) focusAdjacentSidebar(keyed bool) bool {
 		el.Focus(opts)
 		return true
 	}
-	for _, sc := range []Screen{ScreenSettings, ScreenRecognize, ScreenLibrary, ScreenQueue, ScreenHome} {
+	for _, sc := range []Screen{ScreenSettings, ScreenConvert, ScreenRecognize, ScreenLibrary, ScreenQueue, ScreenHome} {
 		if el, ok := a.sidebarNavEl[sc]; ok && el.Valid() {
 			el.Focus(opts)
 			return true

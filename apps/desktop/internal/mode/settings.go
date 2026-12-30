@@ -84,6 +84,17 @@ func ResolveSavedUpdateChannel(explicit *string, legacyPrereleases *bool, goos, 
 	return UpdateChannelStable
 }
 
+// ConvertSettings are the choices of the Convert screen. Source is empty while
+// it follows the download folder.
+type ConvertSettings struct {
+	Source     string `json:"source,omitempty"`
+	Dest       string `json:"dest,omitempty"`
+	Format     string `json:"format,omitempty"`
+	Bitrate    int    `json:"bitrate,omitempty"`
+	SampleRate int    `json:"sample_rate,omitempty"`
+	Channels   int    `json:"channels,omitempty"`
+}
+
 // Settings are the app's own preferences, kept in settings.json in the user
 // data directory. The embedded backend's config.yaml is generated from them.
 type Settings struct {
@@ -108,6 +119,8 @@ type Settings struct {
 	// RecognizeAutoPlay automatically continues live playback at the matched
 	// real-time timestamp once a live recognition match finishes prefetching.
 	RecognizeAutoPlay bool `json:"recognize_auto_play,omitempty"`
+	// Convert is what the Convert screen was last set to.
+	Convert ConvertSettings `json:"convert,omitzero"`
 	// Preferences for the separately installed native audio component.
 	playerstate.AudioPreferences
 	LyricDetail string `json:"player_lyric_detail,omitempty"`

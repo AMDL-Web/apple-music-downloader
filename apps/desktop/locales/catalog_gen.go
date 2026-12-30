@@ -25116,3 +25116,363 @@ func ReplayLoadFailed() string {
 func (msgs Messages) ReplayLoadFailed() string {
 	return Catalog.Format(msgs.locale, "replayLoadFailed", nil)
 }
+
+// NavConvert says "Convert"
+// in the language the app shows.
+func NavConvert() string {
+	return Catalog.Say("navConvert", nil)
+}
+
+// NavConvert says "Convert"
+// in the language of msgs.
+func (msgs Messages) NavConvert() string {
+	return Catalog.Format(msgs.locale, "navConvert", nil)
+}
+
+// MenuConvert says "Convert Library…"
+// in the language the app shows.
+func MenuConvert() string {
+	return Catalog.Say("menuConvert", nil)
+}
+
+// MenuConvert says "Convert Library…"
+// in the language of msgs.
+func (msgs Messages) MenuConvert() string {
+	return Catalog.Format(msgs.locale, "menuConvert", nil)
+}
+
+// ConvertFrom says "From"
+// in the language the app shows.
+func ConvertFrom() string {
+	return Catalog.Say("convertFrom", nil)
+}
+
+// ConvertFrom says "From"
+// in the language of msgs.
+func (msgs Messages) ConvertFrom() string {
+	return Catalog.Format(msgs.locale, "convertFrom", nil)
+}
+
+// ConvertTo says "Save to"
+// in the language the app shows.
+func ConvertTo() string {
+	return Catalog.Say("convertTo", nil)
+}
+
+// ConvertTo says "Save to"
+// in the language of msgs.
+func (msgs Messages) ConvertTo() string {
+	return Catalog.Format(msgs.locale, "convertTo", nil)
+}
+
+// ConvertFormat says "Format"
+// in the language the app shows.
+func ConvertFormat() string {
+	return Catalog.Say("convertFormat", nil)
+}
+
+// ConvertFormat says "Format"
+// in the language of msgs.
+func (msgs Messages) ConvertFormat() string {
+	return Catalog.Format(msgs.locale, "convertFormat", nil)
+}
+
+// ConvertQuality says "Quality"
+// in the language the app shows.
+func ConvertQuality() string {
+	return Catalog.Say("convertQuality", nil)
+}
+
+// ConvertQuality says "Quality"
+// in the language of msgs.
+func (msgs Messages) ConvertQuality() string {
+	return Catalog.Format(msgs.locale, "convertQuality", nil)
+}
+
+// ConvertBitrate says "Bitrate"
+// in the language the app shows.
+func ConvertBitrate() string {
+	return Catalog.Say("convertBitrate", nil)
+}
+
+// ConvertBitrate says "Bitrate"
+// in the language of msgs.
+func (msgs Messages) ConvertBitrate() string {
+	return Catalog.Format(msgs.locale, "convertBitrate", nil)
+}
+
+// ConvertSampleRate says "Sample rate"
+// in the language the app shows.
+func ConvertSampleRate() string {
+	return Catalog.Say("convertSampleRate", nil)
+}
+
+// ConvertSampleRate says "Sample rate"
+// in the language of msgs.
+func (msgs Messages) ConvertSampleRate() string {
+	return Catalog.Format(msgs.locale, "convertSampleRate", nil)
+}
+
+// ConvertStereo says "Stereo"
+// in the language the app shows.
+func ConvertStereo() string {
+	return Catalog.Say("convertStereo", nil)
+}
+
+// ConvertStereo says "Stereo"
+// in the language of msgs.
+func (msgs Messages) ConvertStereo() string {
+	return Catalog.Format(msgs.locale, "convertStereo", nil)
+}
+
+// ConvertMono says "Mono"
+// in the language the app shows.
+func ConvertMono() string {
+	return Catalog.Say("convertMono", nil)
+}
+
+// ConvertMono says "Mono"
+// in the language of msgs.
+func (msgs Messages) ConvertMono() string {
+	return Catalog.Format(msgs.locale, "convertMono", nil)
+}
+
+// ConvertReplace says "Replace existing copies"
+// in the language the app shows.
+func ConvertReplace() string {
+	return Catalog.Say("convertReplace", nil)
+}
+
+// ConvertReplace says "Replace existing copies"
+// in the language of msgs.
+func (msgs Messages) ConvertReplace() string {
+	return Catalog.Format(msgs.locale, "convertReplace", nil)
+}
+
+// ConvertChoose says "Choose…"
+// in the language the app shows.
+func ConvertChoose() string {
+	return Catalog.Say("convertChoose", nil)
+}
+
+// ConvertChoose says "Choose…"
+// in the language of msgs.
+func (msgs Messages) ConvertChoose() string {
+	return Catalog.Format(msgs.locale, "convertChoose", nil)
+}
+
+// ConvertNoFolder says "No folder chosen"
+// in the language the app shows.
+func ConvertNoFolder() string {
+	return Catalog.Say("convertNoFolder", nil)
+}
+
+// ConvertNoFolder says "No folder chosen"
+// in the language of msgs.
+func (msgs Messages) ConvertNoFolder() string {
+	return Catalog.Format(msgs.locale, "convertNoFolder", nil)
+}
+
+// ConvertFilter says "Filter albums and artists"
+// in the language the app shows.
+func ConvertFilter() string {
+	return Catalog.Say("convertFilter", nil)
+}
+
+// ConvertFilter says "Filter albums and artists"
+// in the language of msgs.
+func (msgs Messages) ConvertFilter() string {
+	return Catalog.Format(msgs.locale, "convertFilter", nil)
+}
+
+// ConvertSelectAll says "Select all"
+// in the language the app shows.
+func ConvertSelectAll() string {
+	return Catalog.Say("convertSelectAll", nil)
+}
+
+// ConvertSelectAll says "Select all"
+// in the language of msgs.
+func (msgs Messages) ConvertSelectAll() string {
+	return Catalog.Format(msgs.locale, "convertSelectAll", nil)
+}
+
+// ConvertSelectNone says "Select none"
+// in the language the app shows.
+func ConvertSelectNone() string {
+	return Catalog.Say("convertSelectNone", nil)
+}
+
+// ConvertSelectNone says "Select none"
+// in the language of msgs.
+func (msgs Messages) ConvertSelectNone() string {
+	return Catalog.Format(msgs.locale, "convertSelectNone", nil)
+}
+
+// ConvertScanning says "Reading folder…"
+// in the language the app shows.
+func ConvertScanning() string {
+	return Catalog.Say("convertScanning", nil)
+}
+
+// ConvertScanning says "Reading folder…"
+// in the language of msgs.
+func (msgs Messages) ConvertScanning() string {
+	return Catalog.Format(msgs.locale, "convertScanning", nil)
+}
+
+// ConvertEmpty says "No M4A or FLAC songs in this folder"
+// in the language the app shows.
+func ConvertEmpty() string {
+	return Catalog.Say("convertEmpty", nil)
+}
+
+// ConvertEmpty says "No M4A or FLAC songs in this folder"
+// in the language of msgs.
+func (msgs Messages) ConvertEmpty() string {
+	return Catalog.Format(msgs.locale, "convertEmpty", nil)
+}
+
+// ConvertScanFailed says "This folder can’t be read. Is its disk connected?"
+// in the language the app shows.
+func ConvertScanFailed() string {
+	return Catalog.Say("convertScanFailed", nil)
+}
+
+// ConvertScanFailed says "This folder can’t be read. Is its disk connected?"
+// in the language of msgs.
+func (msgs Messages) ConvertScanFailed() string {
+	return Catalog.Format(msgs.locale, "convertScanFailed", nil)
+}
+
+// ConvertSongs says "{count, plural, one {# song} other {# songs}}"
+// in the language the app shows.
+func ConvertSongs(count int) string {
+	return Catalog.Say("convertSongs", map[string]any{"count": count})
+}
+
+// ConvertSongs says "{count, plural, one {# song} other {# songs}}"
+// in the language of msgs.
+func (msgs Messages) ConvertSongs(count int) string {
+	return Catalog.Format(msgs.locale, "convertSongs", map[string]any{"count": count})
+}
+
+// ConvertSelected says "{count, plural, one {# song selected} other {# songs selected}} · {size}"
+// in the language the app shows.
+func ConvertSelected(count int, size string) string {
+	return Catalog.Say("convertSelected", map[string]any{"count": count, "size": size})
+}
+
+// ConvertSelected says "{count, plural, one {# song selected} other {# songs selected}} · {size}"
+// in the language of msgs.
+func (msgs Messages) ConvertSelected(count int, size string) string {
+	return Catalog.Format(msgs.locale, "convertSelected", map[string]any{"count": count, "size": size})
+}
+
+// ConvertStart says "Convert"
+// in the language the app shows.
+func ConvertStart() string {
+	return Catalog.Say("convertStart", nil)
+}
+
+// ConvertStart says "Convert"
+// in the language of msgs.
+func (msgs Messages) ConvertStart() string {
+	return Catalog.Format(msgs.locale, "convertStart", nil)
+}
+
+// ConvertStop says "Stop"
+// in the language the app shows.
+func ConvertStop() string {
+	return Catalog.Say("convertStop", nil)
+}
+
+// ConvertStop says "Stop"
+// in the language of msgs.
+func (msgs Messages) ConvertStop() string {
+	return Catalog.Format(msgs.locale, "convertStop", nil)
+}
+
+// ConvertShow says "Show in Finder"
+// in the language the app shows.
+func ConvertShow() string {
+	return Catalog.Say("convertShow", nil)
+}
+
+// ConvertShow says "Show in Finder"
+// in the language of msgs.
+func (msgs Messages) ConvertShow() string {
+	return Catalog.Format(msgs.locale, "convertShow", nil)
+}
+
+// ConvertProgress says "{done} of {total} · {name}"
+// in the language the app shows.
+func ConvertProgress(done int, total int, name string) string {
+	return Catalog.Say("convertProgress", map[string]any{"done": done, "total": total, "name": name})
+}
+
+// ConvertProgress says "{done} of {total} · {name}"
+// in the language of msgs.
+func (msgs Messages) ConvertProgress(done int, total int, name string) string {
+	return Catalog.Format(msgs.locale, "convertProgress", map[string]any{"done": done, "total": total, "name": name})
+}
+
+// ConvertDone says "{count, plural, one {# song converted} other {# songs converted}}"
+// in the language the app shows.
+func ConvertDone(count int) string {
+	return Catalog.Say("convertDone", map[string]any{"count": count})
+}
+
+// ConvertDone says "{count, plural, one {# song converted} other {# songs converted}}"
+// in the language of msgs.
+func (msgs Messages) ConvertDone(count int) string {
+	return Catalog.Format(msgs.locale, "convertDone", map[string]any{"count": count})
+}
+
+// ConvertSkipped says "{count} already there"
+// in the language the app shows.
+func ConvertSkipped(count int) string {
+	return Catalog.Say("convertSkipped", map[string]any{"count": count})
+}
+
+// ConvertSkipped says "{count} already there"
+// in the language of msgs.
+func (msgs Messages) ConvertSkipped(count int) string {
+	return Catalog.Format(msgs.locale, "convertSkipped", map[string]any{"count": count})
+}
+
+// ConvertFailed says "{count} failed ({reason})"
+// in the language the app shows.
+func ConvertFailed(count int, reason string) string {
+	return Catalog.Say("convertFailed", map[string]any{"count": count, "reason": reason})
+}
+
+// ConvertFailed says "{count} failed ({reason})"
+// in the language of msgs.
+func (msgs Messages) ConvertFailed(count int, reason string) string {
+	return Catalog.Format(msgs.locale, "convertFailed", map[string]any{"count": count, "reason": reason})
+}
+
+// ConvertStopped says "Stopped"
+// in the language the app shows.
+func ConvertStopped() string {
+	return Catalog.Say("convertStopped", nil)
+}
+
+// ConvertStopped says "Stopped"
+// in the language of msgs.
+func (msgs Messages) ConvertStopped() string {
+	return Catalog.Format(msgs.locale, "convertStopped", nil)
+}
+
+// ConvertInside says "Choose a folder outside the one you convert from"
+// in the language the app shows.
+func ConvertInside() string {
+	return Catalog.Say("convertInside", nil)
+}
+
+// ConvertInside says "Choose a folder outside the one you convert from"
+// in the language of msgs.
+func (msgs Messages) ConvertInside() string {
+	return Catalog.Format(msgs.locale, "convertInside", nil)
+}

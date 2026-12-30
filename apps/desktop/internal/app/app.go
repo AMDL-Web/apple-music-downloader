@@ -344,6 +344,7 @@ func (a *App) initView() error {
 		PickAudioFiles:        a.pickAudioFiles,
 		PickAudioFolder:       a.pickAudioFolder,
 		ScanAudioPaths:        a.scanAudioPaths,
+		Convert:               a.convertHost(),
 		PickRecognizeFile:     a.pickRecognizeFile,
 		ReadRecognizePath:     a.readRecognizePath,
 		StartAudioCapture:     a.startAudioCapture,

@@ -168,6 +168,23 @@ and open the release page to upgrade through the package manager.
 CLI reads `apps/desktop/mygo.config.ts` with; disk images are made on macOS only, and the
 Windows installer where NSIS is installed.
 
+### Copies for iPods and old iTunes
+
+On macOS, **Convert** in the sidebar (or **AMDL › Convert Library…**) makes copies of the
+M4A and FLAC songs in your download folder, or in any other folder, for players that
+cannot use the originals. Choose the albums, a destination, and:
+
+- **Format**: AAC, MP3, Apple Lossless, or AIFF for iPods and iTunes. MP3 needs `lame`
+  (`brew install lame`). WAV plays there too, but iTunes shows no tags for it. HE-AAC and
+  FLAC are for other players: iPods and iTunes do not open FLAC.
+- **Quality**: bitrate for AAC, HE-AAC, and MP3, sample rate, and stereo or mono. Lossless copies are 16-bit.
+
+AAC at 128 kbps, 44.1 kHz, stereo is the default and plays on every iPod. Copies keep the
+artist and album folders, the standard tags, plain lyrics, and the cover at up to 600 px.
+The originals are never changed, so the destination cannot be inside the source folder.
+Copies are not part of the library: AMDL does not track, upgrade, or play them. Drag the
+destination folder into iTunes to sync it.
+
 ### Built-in playback
 
 The player ships and updates with the desktop app in both **This computer** and
