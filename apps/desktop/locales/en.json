@@ -2336,8 +2336,8 @@
   "accountCancelSignIn": "Cancel sign-in",
   "accountLibrarySync": "Auto-download",
   "accountLibrarySyncTip": "Automatically download new albums added to this Apple Music library",
-  "accountAppleLibrary": "Browse library",
-  "accountAppleLibraryTip": "Browse this account's Apple Music library in the Library tab",
+  "accountAppleLibrary": "Personal library",
+  "accountAppleLibraryTip": "View this account's library and Replay in the Library tab",
   "accountStatusActive": "Active",
   "accountStatusDisabled": "Disabled",
   "accountStatusMissing": "Missing",
@@ -2360,7 +2360,7 @@
       }
     }
   },
-  "accountAppleLibraryFor": "Browse library for {name}",
+  "accountAppleLibraryFor": "Personal library for {name}",
   "@accountAppleLibraryFor": {
     "placeholders": {
       "name": {
@@ -4919,5 +4919,258 @@
   },
   "hookQueuedExclusiveHint": "Queued runs separately from finished/failed/cancelled events.",
   "statusDownloadedCardTitle": "Download stats",
-  "settingsListSeparator": ", "
+  "settingsListSeparator": ", ",
+  "navReplay": "Replay",
+  "replayTitle": "Replay",
+  "replayAllTime": "All Time",
+  "replayFullYear": "Full Year",
+  "replayRefresh": "Refresh",
+  "replayShare": "Share",
+  "replayWatchReel": "Watch Highlight Reel",
+  "replayResumeReel": "Resume Highlight Reel",
+  "replayWatchAgain": "Watch Again",
+  "replayExportCard": "Export Share Card",
+  "replayExporting": "Exporting…",
+  "replayScrollLeft": "Scroll left",
+  "replayScrollRight": "Scroll right",
+  "replaySeeAll": "See All",
+  "replayBack": "Back",
+  "replayKpiMinutes": "Minutes Listened",
+  "replayKpiDailyAvg": "Daily Average",
+  "replayKpiSongs": "Songs",
+  "replayKpiArtists": "Artists",
+  "replayKpiAlbums": "Albums",
+  "replayKpiGenres": "Genres",
+  "replayKpiStreak": "Longest Streak",
+  "replayKpiMilestones": "Milestones",
+  "replayUnitMin": "min",
+  "replayUnitHr": "hr",
+  "replayUnitDays": "days",
+  "replayUnitPlays": "plays",
+  "replayUnitMinPerDay": "min/day",
+  "replayCountMinutes": "{count, plural, one {# min} other {# min}}",
+  "@replayCountMinutes": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "replayCountPlays": "{count, plural, one {# play} other {# plays}}",
+  "@replayCountPlays": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "replayCountDays": "{count, plural, one {# day} other {# days}}",
+  "@replayCountDays": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "replayCountMonths": "{count, plural, one {# month} other {# months}}",
+  "@replayCountMonths": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "replayEditorialMinutesMonth": "You listened for {minutes} minutes in {month}.",
+  "@replayEditorialMinutesMonth": {
+    "placeholders": {
+      "minutes": {
+        "type": "String"
+      },
+      "month": {
+        "type": "String"
+      }
+    }
+  },
+  "replayEditorialMinutesSince": "You’ve listened for {minutes} minutes since {year}.",
+  "@replayEditorialMinutesSince": {
+    "placeholders": {
+      "minutes": {
+        "type": "String"
+      },
+      "year": {
+        "type": "String"
+      }
+    }
+  },
+  "replaySectionTopArtists": "Top Artists",
+  "replaySectionTopSongs": "Top Songs",
+  "replaySectionTopAlbums": "Top Albums",
+  "replaySectionTopGenres": "Top Genres",
+  "replaySectionTopPlaylists": "Top Playlists",
+  "replaySectionTopStations": "Top Stations",
+  "replaySectionMonthlyHighlights": "Monthly Highlights",
+  "replaySectionTopArtistByMonth": "Top Artist by Month",
+  "replaySectionTopSongByMonth": "Top Song by Month",
+  "replaySectionTopAlbumByMonth": "Top Album by Month",
+  "replaySectionYearInReview": "Year in Review",
+  "replaySectionYoY": "Year-over-Year",
+  "replaySectionMilestones": "Milestones",
+  "replaySectionPlaylist": "Replay Playlist",
+  "replayMilestoneInProgress": "In Progress",
+  "replayMilestoneReached": "Reached {date}",
+  "@replayMilestoneReached": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "replayBadgeTop100": "Top 100 Listener",
+  "replayBadgeTop500": "Top 500 Listener",
+  "replayBadgeTop1000": "Top 1000 Listener",
+  "replayBadgeDiscovery": "Discovery",
+  "replayBadgeLoyalty": "Loyalty",
+  "replayBadgeComeback": "Comeback",
+  "replayInsightFirstHeard": "First heard in {year}",
+  "@replayInsightFirstHeard": {
+    "placeholders": {
+      "year": {
+        "type": "String"
+      }
+    }
+  },
+  "replayInsightPeakMonth": "Peak in {month}",
+  "@replayInsightPeakMonth": {
+    "placeholders": {
+      "month": {
+        "type": "String"
+      }
+    }
+  },
+  "replayInsightTopListenerTimes": "{count}× top listener",
+  "@replayInsightTopListenerTimes": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "replayReelCoverKicker": "Your Replay",
+  "replayReelCoverHint": "Scroll or press Down to begin",
+  "replayReelArtistLead": "{minutes} more than {artist}",
+  "@replayReelArtistLead": {
+    "placeholders": {
+      "artist": {
+        "type": "String"
+      },
+      "minutes": {
+        "type": "String"
+      }
+    }
+  },
+  "replayReelMonthWins": "Most played in {months}",
+  "@replayReelMonthWins": {
+    "placeholders": {
+      "months": {
+        "type": "String"
+      }
+    }
+  },
+  "replayReelDaily": "{minutes} per day on average",
+  "@replayReelDaily": {
+    "placeholders": {
+      "minutes": {
+        "type": "String"
+      }
+    }
+  },
+  "replayReelIntroTitle": "Your year in music",
+  "replayReelStreakLabel": "Longest listening streak",
+  "replayReelIntroSummary": "{minutes} minutes total · {daily} min/day",
+  "@replayReelIntroSummary": {
+    "placeholders": {
+      "minutes": {
+        "type": "String"
+      },
+      "daily": {
+        "type": "String"
+      }
+    }
+  },
+  "replayReelTopArtistTitle": "Your #1 Artist",
+  "replayReelTopArtistSub": "{minutes} min out of {artists, plural, one {# artist} other {# artists}}",
+  "@replayReelTopArtistSub": {
+    "placeholders": {
+      "minutes": {
+        "type": "String"
+      },
+      "artists": {
+        "type": "int"
+      }
+    }
+  },
+  "replayReelMonthlyArtistsTitle": "Artist of Every Month",
+  "replayReelTopListenerTitle": "Top Listener",
+  "replayReelTopSongTitle": "Your #1 Song",
+  "replayReelTopSongSub": "{plays} plays across {songs, plural, one {# song} other {# songs}}",
+  "@replayReelTopSongSub": {
+    "placeholders": {
+      "plays": {
+        "type": "String"
+      },
+      "songs": {
+        "type": "int"
+      }
+    }
+  },
+  "replayReelTopAlbumTitle": "Your #1 Album",
+  "replayReelTopAlbumSub": "{minutes} min across {albums, plural, one {# album} other {# albums}}",
+  "@replayReelTopAlbumSub": {
+    "placeholders": {
+      "minutes": {
+        "type": "String"
+      },
+      "albums": {
+        "type": "int"
+      }
+    }
+  },
+  "replayAlbumOnLoop": "On loop: {song}",
+  "@replayAlbumOnLoop": {
+    "placeholders": {
+      "song": {
+        "type": "String"
+      }
+    }
+  },
+  "replayReelMilestonesTitle": "Your milestones",
+  "replayReelMilestonesSub": "{count, plural, one {# milestone reached} other {# milestones reached}}",
+  "@replayReelMilestonesSub": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "replayReelOutroTitle": "Your {year}",
+  "@replayReelOutroTitle": {
+    "placeholders": {
+      "year": {
+        "type": "String"
+      }
+    }
+  },
+  "replayReelMute": "Mute preview",
+  "replayReelUnmute": "Unmute preview",
+  "replayReelPrevSlide": "Previous slide",
+  "replayReelNextSlide": "Next slide",
+  "replayActionPlayFull": "Play Full Track",
+  "replayActionOpenLibrary": "Open in Library",
+  "replayActionDownloadPlaylist": "Download Playlist",
+  "replayEmptyNoAccount": "Connect an Apple Music account in Settings to view Replay.",
+  "replayEmptyNoSummary": "No Replay summary available for this period yet.",
+  "replayEmptyOffline": "Connect to an AMDL server to view Replay.",
+  "replayPreviewExclusiveNotice": "Audio preview paused while exclusive output is active.",
+  "replayPreviewMutedNotice": "Preview audio muted",
+  "replayLoadFailed": "Couldn’t load Replay summary."
 }

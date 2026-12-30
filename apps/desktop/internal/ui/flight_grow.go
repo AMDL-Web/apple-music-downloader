@@ -75,18 +75,12 @@ func (f *flight) growBox(main ui.Rect) (ui.Rect, float32) {
 		// The part of the cover its list shows: a tile cut by the bar over
 		// its list grows from under that bar, as the cover is cut
 		// (clipCover).
-		top, bottom := f.flightClip(src.Box)
-		b := src.Box
-		b.Y, b.H = b.Y+top, max(0, b.H-top-bottom)
-		f.growFrom, f.growRadius = b, src.Size
+		f.growFrom, f.growRadius = f.coverMask(src.Box).visible(src.Box), src.Size
 	} else if f.growFrom.W <= 0 && f.pick.W > 0 {
 		// On the opening sync frame before evaluateFlightParts has populated
 		// f.src[partCover], seed from the visible part of the clicked cover
 		// box so the initial layout starts below any clipping scroll edge.
-		top, bottom := f.flightClip(f.pick)
-		b := f.pick
-		b.Y, b.H = b.Y+top, max(0, b.H-top-bottom)
-		f.growFrom = b
+		f.growFrom = f.coverMask(f.pick).visible(f.pick)
 	}
 	if f.card.Ok {
 		f.growFrom, f.growRadius = f.card.Box, f.card.Size

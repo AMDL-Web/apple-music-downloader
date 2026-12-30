@@ -88,6 +88,8 @@ func gpuDiffMatchTabLabel(got, want string) bool {
 	return false
 }
 
+var gpuDiffExtraLibraryTab func() [2]string
+
 func gpuDiffSemanticTabGroups() []gpuDiffTabGroupSpec {
 	mk := func(id string, exact bool, min int, kv ...string) gpuDiffTabGroupSpec {
 		opts := make([][2]string, 0, len(kv)/2)
@@ -99,17 +101,20 @@ func gpuDiffSemanticTabGroups() []gpuDiffTabGroupSpec {
 		}
 		return gpuDiffTabGroupSpec{id: id, exact: exact, min: min, opts: opts}
 	}
-	searchOpts, libOpts := [][2]string{{"overview", locales.SearchOverview()}}, make([][2]string, 0, len(store.AppleKinds))
+	searchOpts, libOpts := [][2]string{{"overview", locales.SearchOverview()}}, make([][2]string, 0, len(store.AppleKinds)+1)
 	for _, g := range store.SearchGroups {
 		searchOpts = append(searchOpts, [2]string{g, groupTitle(g)})
 	}
 	for _, k := range store.AppleKinds {
 		libOpts = append(libOpts, [2]string{k, groupTitle(k)})
 	}
+	if gpuDiffExtraLibraryTab != nil {
+		libOpts = append(libOpts, gpuDiffExtraLibraryTab())
+	}
 	return []gpuDiffTabGroupSpec{
 		{id: "search-group", exact: true, min: len(searchOpts), opts: searchOpts},
 		mk("queue-tab", true, 0, "all", locales.QueueTabAll(), "active", locales.QueueTabActive("\x00"), "done", locales.QueueTabDone("\x00"), "failed", locales.QueueTabFailed("\x00")),
-		{id: "library-kind", exact: true, min: len(libOpts), opts: libOpts},
+		{id: "library-kind", exact: false, min: len(store.AppleKinds), opts: libOpts},
 		mk("artist-shelf", false, 2, "all", locales.ArtistSectionLabel(domain.ArtistIncludeAll, ""), "albums", locales.ArtistSectionLabel(domain.ArtistIncludeAlbums, ""), "singles-eps", locales.ArtistSectionLabel(domain.ArtistIncludeSingles, ""), "live", locales.ArtistSectionLabel(domain.ArtistIncludeLive, ""), "compilations", locales.ArtistSectionLabel(domain.ArtistIncludeCompilations, ""), "appears-on", locales.ArtistSectionLabel(domain.ArtistIncludeAppearsOn, ""), "music-videos", locales.ArtistSectionLabel(domain.ArtistIncludeMusicVideos, "")),
 		mk("spatial-view", true, 0, "orbit", locales.PlayerSpatialOrbit(), "first-person", locales.PlayerSpatialFirstPerson()),
 		mk("spatial-room", true, 0, "dry", locales.PlayerSpatialRoomDry(), string(spatial.RoomNear), locales.PlayerSpatialRoomNear(), string(spatial.RoomMid), locales.PlayerSpatialRoomMid(), string(spatial.RoomFar), locales.PlayerSpatialRoomFar()),

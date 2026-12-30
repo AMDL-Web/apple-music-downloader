@@ -140,10 +140,14 @@ test('fieldDisabled separates MUT-only fields from MV fields when mvSupported is
     'download.music_video_audio',
     'download.music_video_embed_subtitles',
     'download.music_video_subtitle_files',
-    'download.music_video_path_format',
   ]) {
     assert.equal(fieldDisabled(key, v, opts), false, `${key} should unlock when mvSupported is true`);
   }
+  assert.equal(
+    fieldDisabled('download.music_video_path_format', v, { noLocalAccount: true, mvSupported: false }),
+    false,
+    'music_video_path_format lives in Storage & files and stays enabled regardless of mvSupported',
+  );
 });
 
 test('console user-facing copy unifies on remote decryption backend without decrypt-only wording', () => {

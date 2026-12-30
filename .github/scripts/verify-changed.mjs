@@ -1239,7 +1239,7 @@ export async function runVerifyGpu(required, opts = {}) {
   const r = await runCmd('gpu-banding', bash.bashPath, [
     'scripts/ui-preview.sh', '--demo', '--data', path.join(outDir, 'data'),
     '--scenes', 'banding', '--frames', '1', '--trigger', '0', '--scale', '2',
-    '--renderer', 'auto', '--no-player', '--lint', '--out', outDir,
+    '--renderer', 'auto', '--no-player', '--strict-lint', '--out', outDir,
   ], { capture: true, env: bash.env });
   const bandingCheck = parseGpuBandingResult(r.output, outDir, { requireArtifacts: true });
   if (r.code !== 0 || !bandingCheck.ok) {

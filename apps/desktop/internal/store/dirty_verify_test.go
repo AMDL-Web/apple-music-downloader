@@ -97,6 +97,7 @@ func domainFingerprints(s *Store) map[DirtyDomain]string {
 		DirtyActivity: fmt.Sprintf("total=%d", actLen),
 		DirtyThemes:   fmt.Sprintf("loaded=%v loading=%v saving=%v up=%v err=%q active=%+v custom=%d rev=%d", s.Themes.Loaded, s.Themes.Loading, s.Themes.Saving, s.Themes.Uploading, s.Themes.Err, s.Themes.Active, len(s.Themes.Custom), s.Themes.Rev),
 		DirtyDRM:      fmt.Sprintf("loaded=%v loading=%v imp=%v sav=%v vAll=%v vCnt=%d err=%q creds=%d caps=%+v rev=%d", s.DRM.Loaded, s.DRM.Loading, s.DRM.Importing, s.DRM.Saving, s.DRM.VerifyingAll, len(s.DRM.Verifying), s.DRM.Err, len(s.DRM.Credentials), s.DRM.Capabilities, s.DRM.Rev),
+		DirtyReplay:   fmt.Sprintf("acct=%q idx=%v/%v periods=%d months=%d ab=%d views=%d ms=%d share=%v rev=%d", s.Replay.Account, s.Replay.Index.Loaded, s.Replay.Index.Loading, len(s.Replay.Periods), len(s.Replay.Months), len(s.Replay.Abridged), len(s.Replay.Views), len(s.Replay.Milestones), s.Replay.Share.Loading, s.Replay.Rev),
 	}
 }
 
@@ -140,6 +141,8 @@ func domainName(d DirtyDomain) string {
 		return "DirtyThemes"
 	case DirtyDRM:
 		return "DirtyDRM"
+	case DirtyReplay:
+		return "DirtyReplay"
 	default:
 		return fmt.Sprintf("Dirty(%#x)", uint32(d))
 	}
@@ -276,7 +279,7 @@ func TestDirtyTrackingCompletenessAndIsolation(t *testing.T) {
 		if _, ok := delta.Items[ItemKey{JobID: now.ID, ItemID: it.ID}]; !ok {
 			t.Errorf("SSE item progress missing item key (%q,%q) in delta.Items", now.ID, it.ID)
 		}
-		forbidden := DirtyJobStatus | DirtyConfig | DirtyServer | DirtyLibrary | DirtySearch | DirtyArtist | DirtyAlbum | DirtyOmni | DirtyLogin | DirtyHooks | DirtyNotice | DirtyConn | DirtyQueue | DirtyRecords
+		forbidden := DirtyJobStatus | DirtyConfig | DirtyServer | DirtyLibrary | DirtySearch | DirtyArtist | DirtyAlbum | DirtyOmni | DirtyLogin | DirtyHooks | DirtyNotice | DirtyConn | DirtyQueue | DirtyRecords | DirtyReplay
 		if leaked := delta.Domains & forbidden; leaked != 0 {
 			t.Errorf("SSE item progress leaked into unrelated domains: %#x", uint32(leaked))
 		}

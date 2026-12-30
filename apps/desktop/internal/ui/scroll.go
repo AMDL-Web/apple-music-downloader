@@ -173,29 +173,43 @@ func (a *App) wallpaperScrimSurface(el ui.Element) {
 	})
 }
 
+// dialogInsets reserves the same safe area for conventional dialogs
+// and artwork previews that size themselves to the remaining height.
+func (a *App) dialogInsets(c *ui.Context) ui.Insets {
+	pad, bottom := float32(24), float32(0)
+	if a.isPhone() {
+		pad = 12
+		if a.mobileTabBarShown() {
+			bottom = mobileTabBarBottom + mobileTabBarHeight
+		}
+	}
+	sa := a.effectiveSafeArea()
+	return ui.Insets{
+		Top: max(pad+sa.Top, c.TitleBar().Get().Height), Right: pad + sa.Right,
+		Bottom: pad + sa.Bottom + bottom, Left: pad + sa.Left,
+	}
+}
+
+func (a *App) dialogLayer(open *ui.Signal[bool], fn func(back, panel ui.Element)) {
+	ui.DialogBase(open, func(back, panel ui.Element) {
+		c := ui.Current()
+		back.Style(
+			s.Background(s.RGBA(0, 0, 0, 0.45)),
+			s.Dynamic(func() s.Attr {
+				in := a.dialogInsets(c)
+				return s.Padding(in.Top, in.Right, in.Bottom, in.Left)
+			}),
+		)
+		fn(back, panel)
+	})
+}
+
 // dialogBase wraps ui.DialogBase so every modal scrim, panel shadow, and
 // dialog surface shares one canonical shell (opaque adaptiveInk.Dialog over
 // wallpaper themes so sharp page content never bleeds through, float32-dithered
 // scrim & shadow, and clamped viewport/safe-area margins on narrow screens).
 func (a *App) dialogBase(open *ui.Signal[bool], fn func(back, panel ui.Element)) {
-	ui.DialogBase(open, func(back, panel ui.Element) {
-		bar := ui.Current().TitleBar()
-		back.Style(
-			s.Background(s.RGBA(0, 0, 0, 0.45)),
-			s.Dynamic(func() s.Attr {
-				pad := float32(24)
-				bottomExtra := float32(0)
-				if a.isPhone() {
-					pad = 12
-					if a.mobileTabBarShown() {
-						bottomExtra = mobileTabBarBottom + mobileTabBarHeight
-					}
-				}
-				sa := a.effectiveSafeArea()
-				topPad := max(pad+sa.Top, bar.Get().Height)
-				return s.Padding(topPad, pad+sa.Right, pad+sa.Bottom+bottomExtra, pad+sa.Left)
-			}),
-		)
+	a.dialogLayer(open, func(back, panel ui.Element) {
 		panel.Style(
 			s.MaxWidth(s.Percent(100)),
 			s.MaxHeight(s.Percent(92)),
@@ -262,7 +276,7 @@ func (a *App) scrollPane(key string, gutter float32, children func(scrollViewpor
 		opts := scrollEdgeOptions{cards: cards, depth: uitheme.ScrollFadeRow, ground: adaptiveInk.Ground}
 		if key == "settings" {
 			opts.depth = uitheme.ScrollFade
-		} else if key == "recognize" || key == "home-body" || key == "home-artist" {
+		} else if key == "recognize" || key == "replay" || key == "home-body" || key == "home-artist" {
 			opts.ambient = true
 		}
 		if key == "settings" {

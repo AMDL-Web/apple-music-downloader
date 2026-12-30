@@ -8,9 +8,11 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
+	"amdl/apps/desktop/internal/updater"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
@@ -590,5 +592,110 @@ func TestAlbumGlassSidebarStageBarAvoidsFullSidebarFBO(t *testing.T) {
 	if layers := after.Layers - before.Layers; layers != 0 {
 		t.Fatalf("expected 0 offscreen FBO layers when sidebar StageBar ticks under Album Glass, got Layers=%d (Painted=%d)",
 			layers, after.Painted-before.Painted)
+	}
+}
+
+func TestLibraryReplayTabFollowsPersonalLibraryAccountAndRedirects(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+
+	// Replay is not a standalone sidebar item; it lives inside Library.
+	a.Store.Server.Accounts = []client.Account{
+		{ID: "a1", Region: "jp", Default: true, Enabled: true, AppleLibrary: false, State: client.AccountActive},
+	}
+	a.Sync()
+	tt.Frame()
+	if tt.HasText(locales.NavLibrary()) || tt.HasText(locales.NavReplay()) {
+		t.Fatalf("Library/Replay shown with Personal library disabled: %q", tt.Texts())
+	}
+
+	// Enabling Personal library reveals Library in sidebar (still no separate Replay sidebar item).
+	a.Store.Server.Accounts[0].AppleLibrary = true
+	a.Sync()
+	tt.Frame()
+	if !tt.HasText(locales.NavLibrary()) {
+		t.Fatalf("Library nav item missing with Personal library enabled: %q", tt.Texts())
+	}
+	if tt.HasText(locales.NavReplay()) {
+		t.Fatalf("Replay should not appear as a standalone sidebar item on Home: %q", tt.Texts())
+	}
+
+	// Inside Library, Replay appears as the 5th segmented tab and switches cleanly.
+	a.Go(ScreenLibrary)
+	tt.Frame()
+	if !tt.HasText(locales.NavReplay()) {
+		t.Fatalf("Replay tab missing inside Library: %q", tt.Texts())
+	}
+	if err := tt.Click(locales.NavReplay()); err != nil {
+		t.Fatalf("click Replay tab: %v", err)
+	}
+	tt.Frame()
+	if !a.libraryReplayActive() {
+		t.Fatalf("expected Library Replay tab active, got screen=%v replay=%v", a.Screen, a.lib.replay)
+	}
+
+	// Disabling Personal library on the last account redirects back to Home.
+	a.Store.Server.Accounts[0].AppleLibrary = false
+	a.Sync()
+	tt.Frame()
+	tt.Frame()
+	if a.Screen != ScreenHome || tt.HasText(locales.NavLibrary()) {
+		t.Fatalf("screen = %v, hasLibrary = %v after disabling Personal library", a.Screen, tt.HasText(locales.NavLibrary()))
+	}
+}
+
+func TestSidebarFiveNavItemsFitInside560DIPWithPlayerAndFooterCards(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Store.Server.Accounts = []client.Account{{
+		ID: "a1", Region: "jp", Default: true, Enabled: true, AppleLibrary: true, State: client.AccountActive,
+	}}
+	a.Store.Upgrades.Tools = []client.UpgradeTool{{State: client.UpgradeStateRunning}}
+	a.Updater = &updater.Updater{State: updater.PhaseReadyToRestart, Installed: "2.7.0"}
+	p := NewPlayback()
+	a.Player = p
+	p.Available.Set(true)
+	p.Begin([]listening.Track{{ID: "101", Title: "Track"}}, listening.Start{})
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Running: 1, Total: 1},
+		Downloads:    []domain.Job{{ID: "j", Title: "Still downloading", Type: "album", Status: domain.JobRunning, TotalItems: 2}},
+	})
+	a.Sync()
+
+	tt := stillTester(a.View, 1280, 560)
+	defer tt.Close()
+	tt.Frame()
+	tt.Advance(sidebarSlide)
+	tt.Frame()
+
+	for _, lbl := range []string{locales.NavLibrary(), locales.NavRecognize(), locales.NavSettings()} {
+		if !tt.HasText(lbl) {
+			t.Fatalf("missing sidebar nav item %q at 1280x560", lbl)
+		}
+	}
+	settingsBtn, ok := tt.AccessByRole(ui.RoleButton, locales.NavSettings())
+	if !ok || settingsBtn.Offscreen {
+		t.Fatalf("Settings nav button missing/offscreen at 1280x560: %+v", settingsBtn)
+	}
+	if settingsBtn.Bounds.H < 27.5 || settingsBtn.Bounds.H > 28.5 {
+		t.Fatalf("Settings nav row height = %.1f, want fixed 28 DIP (no dynamic shrink jitter)", settingsBtn.Bounds.H)
+	}
+	dock, ok := tt.Find(locales.PlayerNow())
+	if !ok {
+		t.Fatalf("mini player missing at 1280x560")
+	}
+	server, ok := tt.Find(locales.SidebarConnectionSettings())
+	if !ok {
+		t.Fatalf("server connection card missing at 1280x560")
+	}
+	if dock.Y < settingsBtn.Bounds.Y+settingsBtn.Bounds.H-0.5 {
+		t.Fatalf("mini player %+v overlaps Settings nav %+v at 560 DIP", dock, settingsBtn.Bounds)
+	}
+	if server.Y+server.H > 560.5 {
+		t.Fatalf("server card %+v clipped past 560 DIP viewport", server)
 	}
 }

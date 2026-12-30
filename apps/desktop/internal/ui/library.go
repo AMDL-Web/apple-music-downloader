@@ -12,10 +12,13 @@ import (
 	"amdl/internal/client"
 )
 
-// libraryForm is the Library screen's own state: its Apple list as the
-// segmented control holds it.
+const libraryTabReplay = "replay"
+
+// libraryForm is the Library screen's own state: its Apple list or Replay tab
+// as the segmented control holds it.
 type libraryForm struct {
 	apple            int
+	replay           bool
 	filter           string
 	lastSyncedFilter string
 	appleSig         *ui.Signal[int]
@@ -29,6 +32,123 @@ type libraryForm struct {
 	// and addedAt when each Apple item's Add was clicked, by URL.
 	appleLists map[string]*ui.ScrollState
 	addedAt    map[string]time.Time
+}
+
+func (a *App) isLibraryReplay() bool {
+	return a.lib.replay
+}
+
+func (a *App) isLibraryReplayTracked() bool {
+	if a.sig.ready && a.sig.revLibraryUI != nil {
+		_ = a.sig.revLibraryUI.Get()
+	}
+	return a.lib.replay
+}
+
+func (a *App) libraryReplayActive() bool {
+	return a.Screen == ScreenLibrary && a.lib.replay
+}
+
+func (a *App) leaveReplayTabState() {
+	a.closeReplayShare()
+	if a.replay.highlightsOpen {
+		a.closeReplayHighlights(false)
+	}
+}
+
+func (a *App) selectLibraryReplayTab(animate bool) {
+	f := &a.lib
+	replayIdx := len(libraryKinds)
+	prev := f.apple
+	if !f.replay {
+		prevKind := ""
+		if a.Store != nil {
+			prevKind = a.Store.Library.Kind()
+		}
+		if prev >= 0 && prev < len(libraryKinds) {
+			prevKind = libraryKinds[prev]
+		}
+		f.replay = true
+		f.apple = replayIdx
+		if f.appleSig != nil && f.appleSig.Peek() != replayIdx {
+			f.appleSig.Set(replayIdx)
+		}
+		if animate {
+			a.beginAppleStageSwitch(uikit.SwitchDir(prev, replayIdx), appleKindDebugName(prevKind)+" → "+locales.NavReplay())
+		}
+	} else if f.apple != replayIdx {
+		f.apple = replayIdx
+		if f.appleSig != nil && f.appleSig.Peek() != replayIdx {
+			f.appleSig.Set(replayIdx)
+		}
+	}
+	if a.Store != nil {
+		if acct := a.Store.Library.AppleAccount; acct != "" && acct != a.activeReplayAccount() {
+			for _, ac := range a.Store.ReplayAccounts() {
+				if ac.ID == acct {
+					a.switchReplayAccount(acct)
+					break
+				}
+			}
+		}
+	}
+	a.ensureReplayLoaded()
+	a.Sync()
+}
+
+func (a *App) selectLibraryMediaTab(idx int, animate bool) {
+	if idx < 0 || idx >= len(libraryKinds) {
+		idx = 0
+	}
+	f := &a.lib
+	wantKind := libraryKinds[idx]
+	prev := f.apple
+	wasReplay := f.replay
+	if !wasReplay && idx == f.apple && a.Store != nil && a.Store.Library.Kind() == wantKind {
+		return
+	}
+	prevLabel := locales.NavReplay()
+	if !wasReplay {
+		prevKind := ""
+		if a.Store != nil {
+			prevKind = a.Store.Library.Kind()
+		}
+		if prev >= 0 && prev < len(libraryKinds) {
+			prevKind = libraryKinds[prev]
+		}
+		prevLabel = appleKindDebugName(prevKind)
+	} else {
+		a.leaveReplayTabState()
+	}
+	f.replay = false
+	f.apple = idx
+	if f.appleSig != nil && f.appleSig.Peek() != idx {
+		f.appleSig.Set(idx)
+	}
+	if animate {
+		a.beginAppleStageSwitch(uikit.SwitchDir(prev, idx), prevLabel+" → "+appleKindDebugName(wantKind))
+	}
+	f.setFilter("")
+	if a.Store != nil {
+		if wasReplay {
+			if acct := a.activeReplayAccount(); acct != "" && acct != a.Store.Library.AppleAccount {
+				for _, e := range a.Store.Library.AppleAccounts() {
+					if e.AccountID == acct {
+						a.Store.SetAppleAccount(acct)
+						break
+					}
+				}
+			}
+		}
+		a.Store.SetAppleKind(wantKind)
+	}
+	a.Sync()
+}
+
+// openReplayScreen opens Library on the Replay tab (used by routes & tests).
+func (a *App) openReplayScreen() {
+	a.selectLibraryReplayTab(false)
+	a.goScreen(ScreenLibrary, false)
 }
 
 func (f *libraryForm) ensureSignals() {
@@ -99,7 +219,9 @@ func (a *App) libraryScreen(_ bool) {
 	}
 	// The header and the list must observe the same signals after remount.
 	f := &a.lib
-	if idx := slices.Index(libraryKinds, s.Library.Kind()); idx >= 0 {
+	if f.replay {
+		f.apple = len(libraryKinds)
+	} else if idx := slices.Index(libraryKinds, s.Library.Kind()); idx >= 0 {
 		f.apple = idx
 	}
 	f.ensureSignals()
@@ -127,12 +249,14 @@ func (a *App) libraryScreen(_ bool) {
 	// The Library paints no ground of its own, the main column's shows: the
 	// light of the screen left fades over it as over the title bar, with no
 	// edge where the bar ends.
-	ui.Row().Style(style.Dynamic(func() style.Attr {
+	hdr := ui.Row().Key("library-header").Style(style.Dynamic(func() style.Attr {
 		if a.isPhone() {
-			return style.Of(style.Padding(12, 16, 8, 16), style.GapX(8), style.GapY(8))
+			return style.Of(style.Padding(12, 16, 8, 16), style.GapX(8), style.GapY(8), style.MinHeight(58))
 		}
-		return style.Of(style.Padding(14, 18, 10, 18), style.GapX(12), style.GapY(8))
-	}), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Wrap(true)).Children(func() {
+		return style.Of(style.Padding(14, 18, 10, 18), style.GapX(12), style.GapY(8), style.MinHeight(54))
+	}), style.Align(style.Center), style.AlignContent(style.Center), style.Justify(style.SpaceBetween), style.Wrap(true))
+	a.noteReplayLayoutEl("replay-header", hdr)
+	hdr.Children(func() {
 		uikit.Display(locales.NavLibrary(), 22).Style(style.SingleLine(true), style.NoShrink(true))
 		ui.Row().Style(style.Align(style.Center), style.Wrap(true), style.NoShrink(true), style.MaxWidth(style.Percent(100)), style.Dynamic(func() style.Attr {
 			if a.isPhone() {
@@ -140,10 +264,16 @@ func (a *App) libraryScreen(_ bool) {
 			}
 			return style.Of(style.GapX(12), style.GapY(8))
 		})).Children(func() {
-			a.appleSyncBar(isCompact)
+			ui.DynamicOn(a.isLibraryReplayTracked, func(inReplay bool) {
+				if inReplay {
+					a.replayShareHeaderAction()
+					return
+				}
+				a.appleSyncBar(isCompact)
+			})
 		})
 	})
-	ui.Show(a.isPhone, func() {
+	ui.Show(func() bool { return a.isPhone() && !a.isLibraryReplayTracked() }, func() {
 		ui.Box().Style(style.Padding(0, 16, 0, 16)).Children(a.cloudNowSlot)
 	})
 	a.appleList()

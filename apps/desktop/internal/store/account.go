@@ -237,6 +237,7 @@ func (s *Store) accountListChanged() {
 	s.followSearchOwner()
 	s.refreshArtistLinks()
 	s.onRecognizeAccountChanged()
+	s.onReplayAccountChanged()
 }
 
 // AccountChanging reports whether a change to an account waits for its

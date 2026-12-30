@@ -168,6 +168,10 @@ func (a *App) pageIdentityKey(album domain.ResourceRef, job string) string {
 func (a *App) openPage(album domain.ResourceRef, job string) {
 	f := &a.fly
 	f.from, f.next, f.closeDetail = f.next, "", false
+	f.sourceMask = nil
+	if strings.HasPrefix(f.from, "replay:") {
+		f.sourceMask = a.replayCoverMask
+	}
 	if a.Screen != ScreenAlbum {
 		// Setup and phone screens leave the window to the page at once (phone
 		// uses a centered vertical layout instead of desktop hero cross-morphs).
@@ -296,6 +300,9 @@ func (a *App) backLabel() string {
 	case ScreenSettings:
 		return locales.NavSettings()
 	case ScreenLibrary:
+		if a.isLibraryReplay() {
+			return locales.NavReplay()
+		}
 		return locales.NavLibrary()
 	case ScreenRecognize:
 		return locales.NavRecognize()
@@ -2491,12 +2498,19 @@ func (a *App) pageURL(p *store.AlbumPage, j *store.Job) string {
 // navigation return stack so Back walks cleanly back through multi-level
 // drill-downs.
 func (a *App) openArtistDirect(h client.SearchHit, storefront string) {
+	a.openArtistDirectFrom(h, storefront, nil)
+}
+
+func (a *App) openArtistDirectFrom(h client.SearchHit, storefront string, source *artistSourceReg) {
 	if h.ID == "" || a.SetupBlocksNavigation() {
 		return
 	}
 	a.cancelPendingRouteJob()
 	origin := a.leaveRoute(false)
 	prev := a.Screen
+	if source != nil {
+		origin.returnTarget = detailReturnTarget{el: source.button, keyed: source.button.FocusVisible()}
+	}
 
 	if a.rootTab() != ScreenHome && len(a.Store.Omni.Links) > 0 {
 		a.Store.SetOmniText("")
@@ -2530,6 +2544,14 @@ func (a *App) openArtistDirect(h client.SearchHit, storefront string) {
 		a.savedHomeView = nil
 	}
 	a.Store.OpenArtistIn(h, storefront)
+	if prev == ScreenLibrary && a.isLibraryReplay() && source != nil && source.el.Valid() && h.ArtworkURL != "" && a.PageMotion && !a.replayReduceMotion() && !a.isPhoneNow() {
+		a.beginMotionCapture("Artist open", 800*time.Millisecond)
+		f := &a.artistFly
+		f.instant, f.moving = false, true
+		f.artistID, f.hit, f.from = h.ID, h, source.from
+		f.term, f.focus = a.Store.Search.Term, a.Store.Search.Focus
+		f.pick, f.srcPx = source.el.Bounds(), source.srcPx
+	}
 	a.focusField = false
 	a.setScreen(ScreenHome)
 	a.Sync()

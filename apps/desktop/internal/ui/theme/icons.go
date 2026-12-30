@@ -72,6 +72,7 @@ var (
 	IcFolder    = Icon(`<path d="M2.2 4.3a1.3 1.3 0 0 1 1.3-1.3h2.9l1.4 1.5h4.7a1.3 1.3 0 0 1 1.3 1.3v5.9a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.3z"/>`)
 	IcSpatial   = Icon(`<circle cx="8" cy="8" r="1.9"/><ellipse cx="8" cy="8" rx="5.8" ry="2.6"/><ellipse cx="8" cy="8" rx="2.6" ry="5.8"/>`)
 	IcRecognize = Icon(`<path d="M2.5 8v0M5.2 5.4v5.2M8 3v10M10.8 5.4v5.2M13.5 8v0"/>`)
+	IcReplay    = Icon(`<path d="M3.1 5.7A5.4 5.4 0 1 1 3.3 10.7"/><path d="M2.6 3.4l.5 2.3 2.3-.5"/><path d="M6.8 6.3 10.1 8 6.8 9.7z"/>`)
 	IcMic       = Icon(`<rect x="5.8" y="2.2" width="4.4" height="7" rx="2.2"/><path d="M3.6 7.8a4.4 4.4 0 0 0 8.8 0M8 12.2V14M5.8 14h4.4"/>`)
 	IcShield    = Icon(`<path d="M8 2.2 3.2 4.3v3.6c0 3 2 5.2 4.8 6 2.8-.8 4.8-3 4.8-6V4.3L8 2.2z"/><path d="M5.7 8.1 7.3 9.7 10.5 6.4"/>`)
 )

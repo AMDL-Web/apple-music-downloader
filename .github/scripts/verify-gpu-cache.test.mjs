@@ -35,20 +35,21 @@ const BANDING_SCENE_IDS = [
   'banding-queue-wall',
   'banding-album-solid',
   'banding-home-solid',
+  'banding-prism',
 ];
 
 function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
-function makeBandingOutput(sceneIds = BANDING_SCENE_IDS, { renderer = 'Vulkan (NVIDIA GeForce RTX 5080)', lintIds = sceneIds, lintFailures = 0 } = {}) {
+function makeBandingOutput(sceneIds = BANDING_SCENE_IDS, { renderer = 'Vulkan (NVIDIA GeForce RTX 5080)', lintIds = sceneIds, lintStatus = 'PASS', lintFailures = 0 } = {}) {
   const lines = [];
   for (const id of sceneIds) {
     lines.push(`preview [OK] ${id.padEnd(22)} | 2560x1600 @2x | 1f @ 60fps | trigger=F0 click=none | ${renderer} | 200ms`);
   }
   for (const id of lintIds) {
     lines.push(`=== motion-lint: ${id} ===`);
-    lines.push('motion-lint [PASS] PASS: 1 static frame analyzed, 0 failures, 0 warnings.');
+    lines.push(`motion-lint [${lintStatus}] ${lintStatus}: 1 static frame analyzed.`);
   }
   lines.push(`ui-preview [DONE] total=100ms (build=10ms, capture=80ms, player=0ms, lint=10ms, lint_failures=${lintFailures})`);
   return lines.join('\n') + '\n';
@@ -387,16 +388,17 @@ test('failed, degraded, or incomplete forced --gpu re-verification invalidates p
   }
 });
 
-test('parseGpuBandingResult requires all 8 hardware-rendered scenes with motion-lint pass and validates real artifacts', (t) => {
+test('parseGpuBandingResult requires all 9 hardware-rendered scenes with strict motion-lint PASS and validates real artifacts', (t) => {
   assert.equal(parseGpuBandingResult('ui-preview [DONE] total=10ms (lint_failures=0)\n').ok, false);
-  assert.equal(parseGpuBandingResult(makeBandingOutput(BANDING_SCENE_IDS.slice(0, 7))).ok, false);
+  assert.equal(parseGpuBandingResult(makeBandingOutput(BANDING_SCENE_IDS.slice(0, 8))).ok, false);
   assert.equal(parseGpuBandingResult(makeBandingOutput(BANDING_SCENE_IDS, { renderer: 'CPU' })).ok, false);
-  assert.equal(parseGpuBandingResult(makeBandingOutput(BANDING_SCENE_IDS, { lintIds: BANDING_SCENE_IDS.slice(0, 7) })).ok, false);
+  assert.equal(parseGpuBandingResult(makeBandingOutput(BANDING_SCENE_IDS, { lintIds: BANDING_SCENE_IDS.slice(0, 8) })).ok, false);
+  assert.equal(parseGpuBandingResult(makeBandingOutput(BANDING_SCENE_IDS, { lintStatus: 'WARN' })).ok, false);
 
   const okOut = makeBandingOutput();
   const parsed = parseGpuBandingResult(okOut);
   assert.equal(parsed.ok, true);
-  assert.equal(parsed.scenesCount, 8);
+  assert.equal(parsed.scenesCount, 9);
 
   const outDir = mkdtempSync(join(tmpdir(), 'amdl-banding-art-'));
   t.after(() => rmSync(outDir, { recursive: true, force: true }));
@@ -412,6 +414,8 @@ test('parseGpuBandingResult requires all 8 hardware-rendered scenes with motion-
   assert.equal(parseGpuBandingResult(okOut, outDir, { requireArtifacts: true }).ok, false);
 
   writeBandingArtifacts(outDir, BANDING_SCENE_IDS, { reportStatus: 'UNKNOWN' });
+  assert.equal(parseGpuBandingResult(okOut, outDir, { requireArtifacts: true }).ok, false);
+  writeBandingArtifacts(outDir, BANDING_SCENE_IDS, { reportStatus: 'WARN' });
   assert.equal(parseGpuBandingResult(okOut, outDir, { requireArtifacts: true }).ok, false);
   writeBandingArtifacts(outDir, BANDING_SCENE_IDS, { reportStatus: 'FAIL' });
   assert.equal(parseGpuBandingResult(okOut, outDir, { requireArtifacts: true }).ok, false);
@@ -516,7 +520,7 @@ test('skipped, failed, degraded, corrupt, unknown-input, or missing-stamp states
       version: 1, schema: VERIFY_GPU_CACHE_SCHEMA, key: snap.key, status: 'passed', complete: true,
       degraded: false, skipped: false, gpu: 'Vulkan (NVIDIA GeForce RTX 5080)', baseRef: snap.baseRef,
       baseSha: snap.baseSha, uiTreeFingerprint: snap.uiTreeFingerprint, verifiedAt: new Date().toISOString(),
-      checks: { gpuMotion: 'passed', gpuBanding: 'passed', gpuBandingScenes: 8, gpuVisualDiff: 'passed', gpuVisualDiffMode: 'base-vs-head', gpuVisualDiffScenes: 20, gpuVisualDiffPass: 20, gpuVisualDiffNew: 0, gpuVisualDiffIgnored: 0, gpuVisualDiffChanged: 0, gpuVisualDiffFail: 0 },
+      checks: { gpuMotion: 'passed', gpuBanding: 'passed', gpuBandingScenes: 9, gpuVisualDiff: 'passed', gpuVisualDiffMode: 'base-vs-head', gpuVisualDiffScenes: 20, gpuVisualDiffPass: 20, gpuVisualDiffNew: 0, gpuVisualDiffIgnored: 0, gpuVisualDiffChanged: 0, gpuVisualDiffFail: 0 },
     };
     writeFileSync(entryPath, '{broken json', 'utf8');
     assert.equal(readVerifiedGpuCacheEntry(cacheDir, snap), null);
@@ -753,7 +757,7 @@ test('concurrent processes writing the same GPU key leave one complete entry', a
     version: 1, schema: VERIFY_GPU_CACHE_SCHEMA, key: snap.key, status: 'passed', complete: true,
     degraded: false, skipped: false, gpu: 'Vulkan (NVIDIA GeForce RTX 5080)', baseRef: snap.baseRef,
     baseSha: snap.baseSha, uiTreeFingerprint: snap.uiTreeFingerprint, verifiedAt: new Date().toISOString(),
-    checks: { gpuMotion: 'passed', gpuBanding: 'passed', gpuBandingScenes: 8, gpuVisualDiff: 'passed', gpuVisualDiffMode: 'base-vs-head', gpuVisualDiffScenes: 20, gpuVisualDiffPass: 20, gpuVisualDiffNew: 0, gpuVisualDiffIgnored: 0, gpuVisualDiffChanged: 0, gpuVisualDiffFail: 0 },
+    checks: { gpuMotion: 'passed', gpuBanding: 'passed', gpuBandingScenes: 9, gpuVisualDiff: 'passed', gpuVisualDiffMode: 'base-vs-head', gpuVisualDiffScenes: 20, gpuVisualDiffPass: 20, gpuVisualDiffNew: 0, gpuVisualDiffIgnored: 0, gpuVisualDiffChanged: 0, gpuVisualDiffFail: 0 },
     diffSummary: 'total=20', diffWarnings: [], diffChanged: [],
   };
   // Calling a synchronous writer inside Promise.resolve serializes the writes.
@@ -788,7 +792,7 @@ test('writeVerifiedGpuCacheEntry retries transient Windows EPERM/EACCES/EBUSY re
     degraded: false, skipped: false, gpu: 'Vulkan (NVIDIA GeForce RTX 5080)', baseRef: snap.baseRef,
     baseSha: snap.baseSha, uiTreeFingerprint: snap.uiTreeFingerprint, verifiedAt: new Date().toISOString(),
     checks: {
-      gpuMotion: 'passed', gpuBanding: 'passed', gpuBandingScenes: 8,
+      gpuMotion: 'passed', gpuBanding: 'passed', gpuBandingScenes: 9,
       gpuVisualDiff: 'passed', gpuVisualDiffMode: 'base-vs-head',
       gpuVisualDiffScenes: 20, gpuVisualDiffPass: 20, gpuVisualDiffNew: 0,
       gpuVisualDiffIgnored: 0, gpuVisualDiffChanged: 0, gpuVisualDiffFail: 0,

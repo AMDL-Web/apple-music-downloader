@@ -11065,25 +11065,25 @@ func (msgs Messages) AccountLibrarySyncTip() string {
 	return Catalog.Format(msgs.locale, "accountLibrarySyncTip", nil)
 }
 
-// AccountAppleLibrary says "Browse library"
+// AccountAppleLibrary says "Personal library"
 // in the language the app shows.
 func AccountAppleLibrary() string {
 	return Catalog.Say("accountAppleLibrary", nil)
 }
 
-// AccountAppleLibrary says "Browse library"
+// AccountAppleLibrary says "Personal library"
 // in the language of msgs.
 func (msgs Messages) AccountAppleLibrary() string {
 	return Catalog.Format(msgs.locale, "accountAppleLibrary", nil)
 }
 
-// AccountAppleLibraryTip says "Browse this account's Apple Music library in the Library tab"
+// AccountAppleLibraryTip says "View this account's library and Replay in the Library tab"
 // in the language the app shows.
 func AccountAppleLibraryTip() string {
 	return Catalog.Say("accountAppleLibraryTip", nil)
 }
 
-// AccountAppleLibraryTip says "Browse this account's Apple Music library in the Library tab"
+// AccountAppleLibraryTip says "View this account's library and Replay in the Library tab"
 // in the language of msgs.
 func (msgs Messages) AccountAppleLibraryTip() string {
 	return Catalog.Format(msgs.locale, "accountAppleLibraryTip", nil)
@@ -11185,13 +11185,13 @@ func (msgs Messages) AccountLibrarySyncFor(name string) string {
 	return Catalog.Format(msgs.locale, "accountLibrarySyncFor", map[string]any{"name": name})
 }
 
-// AccountAppleLibraryFor says "Browse library for {name}"
+// AccountAppleLibraryFor says "Personal library for {name}"
 // in the language the app shows.
 func AccountAppleLibraryFor(name string) string {
 	return Catalog.Say("accountAppleLibraryFor", map[string]any{"name": name})
 }
 
-// AccountAppleLibraryFor says "Browse library for {name}"
+// AccountAppleLibraryFor says "Personal library for {name}"
 // in the language of msgs.
 func (msgs Messages) AccountAppleLibraryFor(name string) string {
 	return Catalog.Format(msgs.locale, "accountAppleLibraryFor", map[string]any{"name": name})
@@ -24011,4 +24011,1108 @@ func SettingsListSeparator() string {
 // in the language of msgs.
 func (msgs Messages) SettingsListSeparator() string {
 	return Catalog.Format(msgs.locale, "settingsListSeparator", nil)
+}
+
+// NavReplay says "Replay"
+// in the language the app shows.
+func NavReplay() string {
+	return Catalog.Say("navReplay", nil)
+}
+
+// NavReplay says "Replay"
+// in the language of msgs.
+func (msgs Messages) NavReplay() string {
+	return Catalog.Format(msgs.locale, "navReplay", nil)
+}
+
+// ReplayTitle says "Replay"
+// in the language the app shows.
+func ReplayTitle() string {
+	return Catalog.Say("replayTitle", nil)
+}
+
+// ReplayTitle says "Replay"
+// in the language of msgs.
+func (msgs Messages) ReplayTitle() string {
+	return Catalog.Format(msgs.locale, "replayTitle", nil)
+}
+
+// ReplayAllTime says "All Time"
+// in the language the app shows.
+func ReplayAllTime() string {
+	return Catalog.Say("replayAllTime", nil)
+}
+
+// ReplayAllTime says "All Time"
+// in the language of msgs.
+func (msgs Messages) ReplayAllTime() string {
+	return Catalog.Format(msgs.locale, "replayAllTime", nil)
+}
+
+// ReplayFullYear says "Full Year"
+// in the language the app shows.
+func ReplayFullYear() string {
+	return Catalog.Say("replayFullYear", nil)
+}
+
+// ReplayFullYear says "Full Year"
+// in the language of msgs.
+func (msgs Messages) ReplayFullYear() string {
+	return Catalog.Format(msgs.locale, "replayFullYear", nil)
+}
+
+// ReplayRefresh says "Refresh"
+// in the language the app shows.
+func ReplayRefresh() string {
+	return Catalog.Say("replayRefresh", nil)
+}
+
+// ReplayRefresh says "Refresh"
+// in the language of msgs.
+func (msgs Messages) ReplayRefresh() string {
+	return Catalog.Format(msgs.locale, "replayRefresh", nil)
+}
+
+// ReplayShare says "Share"
+// in the language the app shows.
+func ReplayShare() string {
+	return Catalog.Say("replayShare", nil)
+}
+
+// ReplayShare says "Share"
+// in the language of msgs.
+func (msgs Messages) ReplayShare() string {
+	return Catalog.Format(msgs.locale, "replayShare", nil)
+}
+
+// ReplayWatchReel says "Watch Highlight Reel"
+// in the language the app shows.
+func ReplayWatchReel() string {
+	return Catalog.Say("replayWatchReel", nil)
+}
+
+// ReplayWatchReel says "Watch Highlight Reel"
+// in the language of msgs.
+func (msgs Messages) ReplayWatchReel() string {
+	return Catalog.Format(msgs.locale, "replayWatchReel", nil)
+}
+
+// ReplayResumeReel says "Resume Highlight Reel"
+// in the language the app shows.
+func ReplayResumeReel() string {
+	return Catalog.Say("replayResumeReel", nil)
+}
+
+// ReplayResumeReel says "Resume Highlight Reel"
+// in the language of msgs.
+func (msgs Messages) ReplayResumeReel() string {
+	return Catalog.Format(msgs.locale, "replayResumeReel", nil)
+}
+
+// ReplayWatchAgain says "Watch Again"
+// in the language the app shows.
+func ReplayWatchAgain() string {
+	return Catalog.Say("replayWatchAgain", nil)
+}
+
+// ReplayWatchAgain says "Watch Again"
+// in the language of msgs.
+func (msgs Messages) ReplayWatchAgain() string {
+	return Catalog.Format(msgs.locale, "replayWatchAgain", nil)
+}
+
+// ReplayExportCard says "Export Share Card"
+// in the language the app shows.
+func ReplayExportCard() string {
+	return Catalog.Say("replayExportCard", nil)
+}
+
+// ReplayExportCard says "Export Share Card"
+// in the language of msgs.
+func (msgs Messages) ReplayExportCard() string {
+	return Catalog.Format(msgs.locale, "replayExportCard", nil)
+}
+
+// ReplayExporting says "Exporting…"
+// in the language the app shows.
+func ReplayExporting() string {
+	return Catalog.Say("replayExporting", nil)
+}
+
+// ReplayExporting says "Exporting…"
+// in the language of msgs.
+func (msgs Messages) ReplayExporting() string {
+	return Catalog.Format(msgs.locale, "replayExporting", nil)
+}
+
+// ReplayScrollLeft says "Scroll left"
+// in the language the app shows.
+func ReplayScrollLeft() string {
+	return Catalog.Say("replayScrollLeft", nil)
+}
+
+// ReplayScrollLeft says "Scroll left"
+// in the language of msgs.
+func (msgs Messages) ReplayScrollLeft() string {
+	return Catalog.Format(msgs.locale, "replayScrollLeft", nil)
+}
+
+// ReplayScrollRight says "Scroll right"
+// in the language the app shows.
+func ReplayScrollRight() string {
+	return Catalog.Say("replayScrollRight", nil)
+}
+
+// ReplayScrollRight says "Scroll right"
+// in the language of msgs.
+func (msgs Messages) ReplayScrollRight() string {
+	return Catalog.Format(msgs.locale, "replayScrollRight", nil)
+}
+
+// ReplaySeeAll says "See All"
+// in the language the app shows.
+func ReplaySeeAll() string {
+	return Catalog.Say("replaySeeAll", nil)
+}
+
+// ReplaySeeAll says "See All"
+// in the language of msgs.
+func (msgs Messages) ReplaySeeAll() string {
+	return Catalog.Format(msgs.locale, "replaySeeAll", nil)
+}
+
+// ReplayBack says "Back"
+// in the language the app shows.
+func ReplayBack() string {
+	return Catalog.Say("replayBack", nil)
+}
+
+// ReplayBack says "Back"
+// in the language of msgs.
+func (msgs Messages) ReplayBack() string {
+	return Catalog.Format(msgs.locale, "replayBack", nil)
+}
+
+// ReplayKpiMinutes says "Minutes Listened"
+// in the language the app shows.
+func ReplayKpiMinutes() string {
+	return Catalog.Say("replayKpiMinutes", nil)
+}
+
+// ReplayKpiMinutes says "Minutes Listened"
+// in the language of msgs.
+func (msgs Messages) ReplayKpiMinutes() string {
+	return Catalog.Format(msgs.locale, "replayKpiMinutes", nil)
+}
+
+// ReplayKpiDailyAvg says "Daily Average"
+// in the language the app shows.
+func ReplayKpiDailyAvg() string {
+	return Catalog.Say("replayKpiDailyAvg", nil)
+}
+
+// ReplayKpiDailyAvg says "Daily Average"
+// in the language of msgs.
+func (msgs Messages) ReplayKpiDailyAvg() string {
+	return Catalog.Format(msgs.locale, "replayKpiDailyAvg", nil)
+}
+
+// ReplayKpiSongs says "Songs"
+// in the language the app shows.
+func ReplayKpiSongs() string {
+	return Catalog.Say("replayKpiSongs", nil)
+}
+
+// ReplayKpiSongs says "Songs"
+// in the language of msgs.
+func (msgs Messages) ReplayKpiSongs() string {
+	return Catalog.Format(msgs.locale, "replayKpiSongs", nil)
+}
+
+// ReplayKpiArtists says "Artists"
+// in the language the app shows.
+func ReplayKpiArtists() string {
+	return Catalog.Say("replayKpiArtists", nil)
+}
+
+// ReplayKpiArtists says "Artists"
+// in the language of msgs.
+func (msgs Messages) ReplayKpiArtists() string {
+	return Catalog.Format(msgs.locale, "replayKpiArtists", nil)
+}
+
+// ReplayKpiAlbums says "Albums"
+// in the language the app shows.
+func ReplayKpiAlbums() string {
+	return Catalog.Say("replayKpiAlbums", nil)
+}
+
+// ReplayKpiAlbums says "Albums"
+// in the language of msgs.
+func (msgs Messages) ReplayKpiAlbums() string {
+	return Catalog.Format(msgs.locale, "replayKpiAlbums", nil)
+}
+
+// ReplayKpiGenres says "Genres"
+// in the language the app shows.
+func ReplayKpiGenres() string {
+	return Catalog.Say("replayKpiGenres", nil)
+}
+
+// ReplayKpiGenres says "Genres"
+// in the language of msgs.
+func (msgs Messages) ReplayKpiGenres() string {
+	return Catalog.Format(msgs.locale, "replayKpiGenres", nil)
+}
+
+// ReplayKpiStreak says "Longest Streak"
+// in the language the app shows.
+func ReplayKpiStreak() string {
+	return Catalog.Say("replayKpiStreak", nil)
+}
+
+// ReplayKpiStreak says "Longest Streak"
+// in the language of msgs.
+func (msgs Messages) ReplayKpiStreak() string {
+	return Catalog.Format(msgs.locale, "replayKpiStreak", nil)
+}
+
+// ReplayKpiMilestones says "Milestones"
+// in the language the app shows.
+func ReplayKpiMilestones() string {
+	return Catalog.Say("replayKpiMilestones", nil)
+}
+
+// ReplayKpiMilestones says "Milestones"
+// in the language of msgs.
+func (msgs Messages) ReplayKpiMilestones() string {
+	return Catalog.Format(msgs.locale, "replayKpiMilestones", nil)
+}
+
+// ReplayUnitMin says "min"
+// in the language the app shows.
+func ReplayUnitMin() string {
+	return Catalog.Say("replayUnitMin", nil)
+}
+
+// ReplayUnitMin says "min"
+// in the language of msgs.
+func (msgs Messages) ReplayUnitMin() string {
+	return Catalog.Format(msgs.locale, "replayUnitMin", nil)
+}
+
+// ReplayUnitHr says "hr"
+// in the language the app shows.
+func ReplayUnitHr() string {
+	return Catalog.Say("replayUnitHr", nil)
+}
+
+// ReplayUnitHr says "hr"
+// in the language of msgs.
+func (msgs Messages) ReplayUnitHr() string {
+	return Catalog.Format(msgs.locale, "replayUnitHr", nil)
+}
+
+// ReplayUnitDays says "days"
+// in the language the app shows.
+func ReplayUnitDays() string {
+	return Catalog.Say("replayUnitDays", nil)
+}
+
+// ReplayUnitDays says "days"
+// in the language of msgs.
+func (msgs Messages) ReplayUnitDays() string {
+	return Catalog.Format(msgs.locale, "replayUnitDays", nil)
+}
+
+// ReplayUnitPlays says "plays"
+// in the language the app shows.
+func ReplayUnitPlays() string {
+	return Catalog.Say("replayUnitPlays", nil)
+}
+
+// ReplayUnitPlays says "plays"
+// in the language of msgs.
+func (msgs Messages) ReplayUnitPlays() string {
+	return Catalog.Format(msgs.locale, "replayUnitPlays", nil)
+}
+
+// ReplayUnitMinPerDay says "min/day"
+// in the language the app shows.
+func ReplayUnitMinPerDay() string {
+	return Catalog.Say("replayUnitMinPerDay", nil)
+}
+
+// ReplayUnitMinPerDay says "min/day"
+// in the language of msgs.
+func (msgs Messages) ReplayUnitMinPerDay() string {
+	return Catalog.Format(msgs.locale, "replayUnitMinPerDay", nil)
+}
+
+// ReplayCountMinutes says "{count, plural, one {# min} other {# min}}"
+// in the language the app shows.
+func ReplayCountMinutes(count int) string {
+	return Catalog.Say("replayCountMinutes", map[string]any{"count": count})
+}
+
+// ReplayCountMinutes says "{count, plural, one {# min} other {# min}}"
+// in the language of msgs.
+func (msgs Messages) ReplayCountMinutes(count int) string {
+	return Catalog.Format(msgs.locale, "replayCountMinutes", map[string]any{"count": count})
+}
+
+// ReplayCountPlays says "{count, plural, one {# play} other {# plays}}"
+// in the language the app shows.
+func ReplayCountPlays(count int) string {
+	return Catalog.Say("replayCountPlays", map[string]any{"count": count})
+}
+
+// ReplayCountPlays says "{count, plural, one {# play} other {# plays}}"
+// in the language of msgs.
+func (msgs Messages) ReplayCountPlays(count int) string {
+	return Catalog.Format(msgs.locale, "replayCountPlays", map[string]any{"count": count})
+}
+
+// ReplayCountDays says "{count, plural, one {# day} other {# days}}"
+// in the language the app shows.
+func ReplayCountDays(count int) string {
+	return Catalog.Say("replayCountDays", map[string]any{"count": count})
+}
+
+// ReplayCountDays says "{count, plural, one {# day} other {# days}}"
+// in the language of msgs.
+func (msgs Messages) ReplayCountDays(count int) string {
+	return Catalog.Format(msgs.locale, "replayCountDays", map[string]any{"count": count})
+}
+
+// ReplayCountMonths says "{count, plural, one {# month} other {# months}}"
+// in the language the app shows.
+func ReplayCountMonths(count int) string {
+	return Catalog.Say("replayCountMonths", map[string]any{"count": count})
+}
+
+// ReplayCountMonths says "{count, plural, one {# month} other {# months}}"
+// in the language of msgs.
+func (msgs Messages) ReplayCountMonths(count int) string {
+	return Catalog.Format(msgs.locale, "replayCountMonths", map[string]any{"count": count})
+}
+
+// ReplayEditorialMinutesMonth says "You listened for {minutes} minutes in {month}."
+// in the language the app shows.
+func ReplayEditorialMinutesMonth(minutes string, month string) string {
+	return Catalog.Say("replayEditorialMinutesMonth", map[string]any{"minutes": minutes, "month": month})
+}
+
+// ReplayEditorialMinutesMonth says "You listened for {minutes} minutes in {month}."
+// in the language of msgs.
+func (msgs Messages) ReplayEditorialMinutesMonth(minutes string, month string) string {
+	return Catalog.Format(msgs.locale, "replayEditorialMinutesMonth", map[string]any{"minutes": minutes, "month": month})
+}
+
+// ReplayEditorialMinutesSince says "You’ve listened for {minutes} minutes since {year}."
+// in the language the app shows.
+func ReplayEditorialMinutesSince(minutes string, year string) string {
+	return Catalog.Say("replayEditorialMinutesSince", map[string]any{"minutes": minutes, "year": year})
+}
+
+// ReplayEditorialMinutesSince says "You’ve listened for {minutes} minutes since {year}."
+// in the language of msgs.
+func (msgs Messages) ReplayEditorialMinutesSince(minutes string, year string) string {
+	return Catalog.Format(msgs.locale, "replayEditorialMinutesSince", map[string]any{"minutes": minutes, "year": year})
+}
+
+// ReplaySectionTopArtists says "Top Artists"
+// in the language the app shows.
+func ReplaySectionTopArtists() string {
+	return Catalog.Say("replaySectionTopArtists", nil)
+}
+
+// ReplaySectionTopArtists says "Top Artists"
+// in the language of msgs.
+func (msgs Messages) ReplaySectionTopArtists() string {
+	return Catalog.Format(msgs.locale, "replaySectionTopArtists", nil)
+}
+
+// ReplaySectionTopSongs says "Top Songs"
+// in the language the app shows.
+func ReplaySectionTopSongs() string {
+	return Catalog.Say("replaySectionTopSongs", nil)
+}
+
+// ReplaySectionTopSongs says "Top Songs"
+// in the language of msgs.
+func (msgs Messages) ReplaySectionTopSongs() string {
+	return Catalog.Format(msgs.locale, "replaySectionTopSongs", nil)
+}
+
+// ReplaySectionTopAlbums says "Top Albums"
+// in the language the app shows.
+func ReplaySectionTopAlbums() string {
+	return Catalog.Say("replaySectionTopAlbums", nil)
+}
+
+// ReplaySectionTopAlbums says "Top Albums"
+// in the language of msgs.
+func (msgs Messages) ReplaySectionTopAlbums() string {
+	return Catalog.Format(msgs.locale, "replaySectionTopAlbums", nil)
+}
+
+// ReplaySectionTopGenres says "Top Genres"
+// in the language the app shows.
+func ReplaySectionTopGenres() string {
+	return Catalog.Say("replaySectionTopGenres", nil)
+}
+
+// ReplaySectionTopGenres says "Top Genres"
+// in the language of msgs.
+func (msgs Messages) ReplaySectionTopGenres() string {
+	return Catalog.Format(msgs.locale, "replaySectionTopGenres", nil)
+}
+
+// ReplaySectionTopPlaylists says "Top Playlists"
+// in the language the app shows.
+func ReplaySectionTopPlaylists() string {
+	return Catalog.Say("replaySectionTopPlaylists", nil)
+}
+
+// ReplaySectionTopPlaylists says "Top Playlists"
+// in the language of msgs.
+func (msgs Messages) ReplaySectionTopPlaylists() string {
+	return Catalog.Format(msgs.locale, "replaySectionTopPlaylists", nil)
+}
+
+// ReplaySectionTopStations says "Top Stations"
+// in the language the app shows.
+func ReplaySectionTopStations() string {
+	return Catalog.Say("replaySectionTopStations", nil)
+}
+
+// ReplaySectionTopStations says "Top Stations"
+// in the language of msgs.
+func (msgs Messages) ReplaySectionTopStations() string {
+	return Catalog.Format(msgs.locale, "replaySectionTopStations", nil)
+}
+
+// ReplaySectionMonthlyHighlights says "Monthly Highlights"
+// in the language the app shows.
+func ReplaySectionMonthlyHighlights() string {
+	return Catalog.Say("replaySectionMonthlyHighlights", nil)
+}
+
+// ReplaySectionMonthlyHighlights says "Monthly Highlights"
+// in the language of msgs.
+func (msgs Messages) ReplaySectionMonthlyHighlights() string {
+	return Catalog.Format(msgs.locale, "replaySectionMonthlyHighlights", nil)
+}
+
+// ReplaySectionTopArtistByMonth says "Top Artist by Month"
+// in the language the app shows.
+func ReplaySectionTopArtistByMonth() string {
+	return Catalog.Say("replaySectionTopArtistByMonth", nil)
+}
+
+// ReplaySectionTopArtistByMonth says "Top Artist by Month"
+// in the language of msgs.
+func (msgs Messages) ReplaySectionTopArtistByMonth() string {
+	return Catalog.Format(msgs.locale, "replaySectionTopArtistByMonth", nil)
+}
+
+// ReplaySectionTopSongByMonth says "Top Song by Month"
+// in the language the app shows.
+func ReplaySectionTopSongByMonth() string {
+	return Catalog.Say("replaySectionTopSongByMonth", nil)
+}
+
+// ReplaySectionTopSongByMonth says "Top Song by Month"
+// in the language of msgs.
+func (msgs Messages) ReplaySectionTopSongByMonth() string {
+	return Catalog.Format(msgs.locale, "replaySectionTopSongByMonth", nil)
+}
+
+// ReplaySectionTopAlbumByMonth says "Top Album by Month"
+// in the language the app shows.
+func ReplaySectionTopAlbumByMonth() string {
+	return Catalog.Say("replaySectionTopAlbumByMonth", nil)
+}
+
+// ReplaySectionTopAlbumByMonth says "Top Album by Month"
+// in the language of msgs.
+func (msgs Messages) ReplaySectionTopAlbumByMonth() string {
+	return Catalog.Format(msgs.locale, "replaySectionTopAlbumByMonth", nil)
+}
+
+// ReplaySectionYearInReview says "Year in Review"
+// in the language the app shows.
+func ReplaySectionYearInReview() string {
+	return Catalog.Say("replaySectionYearInReview", nil)
+}
+
+// ReplaySectionYearInReview says "Year in Review"
+// in the language of msgs.
+func (msgs Messages) ReplaySectionYearInReview() string {
+	return Catalog.Format(msgs.locale, "replaySectionYearInReview", nil)
+}
+
+// ReplaySectionYoY says "Year-over-Year"
+// in the language the app shows.
+func ReplaySectionYoY() string {
+	return Catalog.Say("replaySectionYoY", nil)
+}
+
+// ReplaySectionYoY says "Year-over-Year"
+// in the language of msgs.
+func (msgs Messages) ReplaySectionYoY() string {
+	return Catalog.Format(msgs.locale, "replaySectionYoY", nil)
+}
+
+// ReplaySectionMilestones says "Milestones"
+// in the language the app shows.
+func ReplaySectionMilestones() string {
+	return Catalog.Say("replaySectionMilestones", nil)
+}
+
+// ReplaySectionMilestones says "Milestones"
+// in the language of msgs.
+func (msgs Messages) ReplaySectionMilestones() string {
+	return Catalog.Format(msgs.locale, "replaySectionMilestones", nil)
+}
+
+// ReplaySectionPlaylist says "Replay Playlist"
+// in the language the app shows.
+func ReplaySectionPlaylist() string {
+	return Catalog.Say("replaySectionPlaylist", nil)
+}
+
+// ReplaySectionPlaylist says "Replay Playlist"
+// in the language of msgs.
+func (msgs Messages) ReplaySectionPlaylist() string {
+	return Catalog.Format(msgs.locale, "replaySectionPlaylist", nil)
+}
+
+// ReplayMilestoneInProgress says "In Progress"
+// in the language the app shows.
+func ReplayMilestoneInProgress() string {
+	return Catalog.Say("replayMilestoneInProgress", nil)
+}
+
+// ReplayMilestoneInProgress says "In Progress"
+// in the language of msgs.
+func (msgs Messages) ReplayMilestoneInProgress() string {
+	return Catalog.Format(msgs.locale, "replayMilestoneInProgress", nil)
+}
+
+// ReplayMilestoneReached says "Reached {date}"
+// in the language the app shows.
+func ReplayMilestoneReached(date string) string {
+	return Catalog.Say("replayMilestoneReached", map[string]any{"date": date})
+}
+
+// ReplayMilestoneReached says "Reached {date}"
+// in the language of msgs.
+func (msgs Messages) ReplayMilestoneReached(date string) string {
+	return Catalog.Format(msgs.locale, "replayMilestoneReached", map[string]any{"date": date})
+}
+
+// ReplayBadgeTop100 says "Top 100 Listener"
+// in the language the app shows.
+func ReplayBadgeTop100() string {
+	return Catalog.Say("replayBadgeTop100", nil)
+}
+
+// ReplayBadgeTop100 says "Top 100 Listener"
+// in the language of msgs.
+func (msgs Messages) ReplayBadgeTop100() string {
+	return Catalog.Format(msgs.locale, "replayBadgeTop100", nil)
+}
+
+// ReplayBadgeTop500 says "Top 500 Listener"
+// in the language the app shows.
+func ReplayBadgeTop500() string {
+	return Catalog.Say("replayBadgeTop500", nil)
+}
+
+// ReplayBadgeTop500 says "Top 500 Listener"
+// in the language of msgs.
+func (msgs Messages) ReplayBadgeTop500() string {
+	return Catalog.Format(msgs.locale, "replayBadgeTop500", nil)
+}
+
+// ReplayBadgeTop1000 says "Top 1000 Listener"
+// in the language the app shows.
+func ReplayBadgeTop1000() string {
+	return Catalog.Say("replayBadgeTop1000", nil)
+}
+
+// ReplayBadgeTop1000 says "Top 1000 Listener"
+// in the language of msgs.
+func (msgs Messages) ReplayBadgeTop1000() string {
+	return Catalog.Format(msgs.locale, "replayBadgeTop1000", nil)
+}
+
+// ReplayBadgeDiscovery says "Discovery"
+// in the language the app shows.
+func ReplayBadgeDiscovery() string {
+	return Catalog.Say("replayBadgeDiscovery", nil)
+}
+
+// ReplayBadgeDiscovery says "Discovery"
+// in the language of msgs.
+func (msgs Messages) ReplayBadgeDiscovery() string {
+	return Catalog.Format(msgs.locale, "replayBadgeDiscovery", nil)
+}
+
+// ReplayBadgeLoyalty says "Loyalty"
+// in the language the app shows.
+func ReplayBadgeLoyalty() string {
+	return Catalog.Say("replayBadgeLoyalty", nil)
+}
+
+// ReplayBadgeLoyalty says "Loyalty"
+// in the language of msgs.
+func (msgs Messages) ReplayBadgeLoyalty() string {
+	return Catalog.Format(msgs.locale, "replayBadgeLoyalty", nil)
+}
+
+// ReplayBadgeComeback says "Comeback"
+// in the language the app shows.
+func ReplayBadgeComeback() string {
+	return Catalog.Say("replayBadgeComeback", nil)
+}
+
+// ReplayBadgeComeback says "Comeback"
+// in the language of msgs.
+func (msgs Messages) ReplayBadgeComeback() string {
+	return Catalog.Format(msgs.locale, "replayBadgeComeback", nil)
+}
+
+// ReplayInsightFirstHeard says "First heard in {year}"
+// in the language the app shows.
+func ReplayInsightFirstHeard(year string) string {
+	return Catalog.Say("replayInsightFirstHeard", map[string]any{"year": year})
+}
+
+// ReplayInsightFirstHeard says "First heard in {year}"
+// in the language of msgs.
+func (msgs Messages) ReplayInsightFirstHeard(year string) string {
+	return Catalog.Format(msgs.locale, "replayInsightFirstHeard", map[string]any{"year": year})
+}
+
+// ReplayInsightPeakMonth says "Peak in {month}"
+// in the language the app shows.
+func ReplayInsightPeakMonth(month string) string {
+	return Catalog.Say("replayInsightPeakMonth", map[string]any{"month": month})
+}
+
+// ReplayInsightPeakMonth says "Peak in {month}"
+// in the language of msgs.
+func (msgs Messages) ReplayInsightPeakMonth(month string) string {
+	return Catalog.Format(msgs.locale, "replayInsightPeakMonth", map[string]any{"month": month})
+}
+
+// ReplayInsightTopListenerTimes says "{count}× top listener"
+// in the language the app shows.
+func ReplayInsightTopListenerTimes(count int) string {
+	return Catalog.Say("replayInsightTopListenerTimes", map[string]any{"count": count})
+}
+
+// ReplayInsightTopListenerTimes says "{count}× top listener"
+// in the language of msgs.
+func (msgs Messages) ReplayInsightTopListenerTimes(count int) string {
+	return Catalog.Format(msgs.locale, "replayInsightTopListenerTimes", map[string]any{"count": count})
+}
+
+// ReplayReelCoverKicker says "Your Replay"
+// in the language the app shows.
+func ReplayReelCoverKicker() string {
+	return Catalog.Say("replayReelCoverKicker", nil)
+}
+
+// ReplayReelCoverKicker says "Your Replay"
+// in the language of msgs.
+func (msgs Messages) ReplayReelCoverKicker() string {
+	return Catalog.Format(msgs.locale, "replayReelCoverKicker", nil)
+}
+
+// ReplayReelCoverHint says "Scroll or press Down to begin"
+// in the language the app shows.
+func ReplayReelCoverHint() string {
+	return Catalog.Say("replayReelCoverHint", nil)
+}
+
+// ReplayReelCoverHint says "Scroll or press Down to begin"
+// in the language of msgs.
+func (msgs Messages) ReplayReelCoverHint() string {
+	return Catalog.Format(msgs.locale, "replayReelCoverHint", nil)
+}
+
+// ReplayReelArtistLead says "{minutes} more than {artist}"
+// in the language the app shows.
+func ReplayReelArtistLead(artist string, minutes string) string {
+	return Catalog.Say("replayReelArtistLead", map[string]any{"artist": artist, "minutes": minutes})
+}
+
+// ReplayReelArtistLead says "{minutes} more than {artist}"
+// in the language of msgs.
+func (msgs Messages) ReplayReelArtistLead(artist string, minutes string) string {
+	return Catalog.Format(msgs.locale, "replayReelArtistLead", map[string]any{"artist": artist, "minutes": minutes})
+}
+
+// ReplayReelMonthWins says "Most played in {months}"
+// in the language the app shows.
+func ReplayReelMonthWins(months string) string {
+	return Catalog.Say("replayReelMonthWins", map[string]any{"months": months})
+}
+
+// ReplayReelMonthWins says "Most played in {months}"
+// in the language of msgs.
+func (msgs Messages) ReplayReelMonthWins(months string) string {
+	return Catalog.Format(msgs.locale, "replayReelMonthWins", map[string]any{"months": months})
+}
+
+// ReplayReelDaily says "{minutes} per day on average"
+// in the language the app shows.
+func ReplayReelDaily(minutes string) string {
+	return Catalog.Say("replayReelDaily", map[string]any{"minutes": minutes})
+}
+
+// ReplayReelDaily says "{minutes} per day on average"
+// in the language of msgs.
+func (msgs Messages) ReplayReelDaily(minutes string) string {
+	return Catalog.Format(msgs.locale, "replayReelDaily", map[string]any{"minutes": minutes})
+}
+
+// ReplayReelIntroTitle says "Your year in music"
+// in the language the app shows.
+func ReplayReelIntroTitle() string {
+	return Catalog.Say("replayReelIntroTitle", nil)
+}
+
+// ReplayReelIntroTitle says "Your year in music"
+// in the language of msgs.
+func (msgs Messages) ReplayReelIntroTitle() string {
+	return Catalog.Format(msgs.locale, "replayReelIntroTitle", nil)
+}
+
+// ReplayReelStreakLabel says "Longest listening streak"
+// in the language the app shows.
+func ReplayReelStreakLabel() string {
+	return Catalog.Say("replayReelStreakLabel", nil)
+}
+
+// ReplayReelStreakLabel says "Longest listening streak"
+// in the language of msgs.
+func (msgs Messages) ReplayReelStreakLabel() string {
+	return Catalog.Format(msgs.locale, "replayReelStreakLabel", nil)
+}
+
+// ReplayReelIntroSummary says "{minutes} minutes total · {daily} min/day"
+// in the language the app shows.
+func ReplayReelIntroSummary(minutes string, daily string) string {
+	return Catalog.Say("replayReelIntroSummary", map[string]any{"minutes": minutes, "daily": daily})
+}
+
+// ReplayReelIntroSummary says "{minutes} minutes total · {daily} min/day"
+// in the language of msgs.
+func (msgs Messages) ReplayReelIntroSummary(minutes string, daily string) string {
+	return Catalog.Format(msgs.locale, "replayReelIntroSummary", map[string]any{"minutes": minutes, "daily": daily})
+}
+
+// ReplayReelTopArtistTitle says "Your #1 Artist"
+// in the language the app shows.
+func ReplayReelTopArtistTitle() string {
+	return Catalog.Say("replayReelTopArtistTitle", nil)
+}
+
+// ReplayReelTopArtistTitle says "Your #1 Artist"
+// in the language of msgs.
+func (msgs Messages) ReplayReelTopArtistTitle() string {
+	return Catalog.Format(msgs.locale, "replayReelTopArtistTitle", nil)
+}
+
+// ReplayReelTopArtistSub says "{minutes} min out of {artists, plural, one {# artist} other {# artists}}"
+// in the language the app shows.
+func ReplayReelTopArtistSub(minutes string, artists int) string {
+	return Catalog.Say("replayReelTopArtistSub", map[string]any{"minutes": minutes, "artists": artists})
+}
+
+// ReplayReelTopArtistSub says "{minutes} min out of {artists, plural, one {# artist} other {# artists}}"
+// in the language of msgs.
+func (msgs Messages) ReplayReelTopArtistSub(minutes string, artists int) string {
+	return Catalog.Format(msgs.locale, "replayReelTopArtistSub", map[string]any{"minutes": minutes, "artists": artists})
+}
+
+// ReplayReelMonthlyArtistsTitle says "Artist of Every Month"
+// in the language the app shows.
+func ReplayReelMonthlyArtistsTitle() string {
+	return Catalog.Say("replayReelMonthlyArtistsTitle", nil)
+}
+
+// ReplayReelMonthlyArtistsTitle says "Artist of Every Month"
+// in the language of msgs.
+func (msgs Messages) ReplayReelMonthlyArtistsTitle() string {
+	return Catalog.Format(msgs.locale, "replayReelMonthlyArtistsTitle", nil)
+}
+
+// ReplayReelTopListenerTitle says "Top Listener"
+// in the language the app shows.
+func ReplayReelTopListenerTitle() string {
+	return Catalog.Say("replayReelTopListenerTitle", nil)
+}
+
+// ReplayReelTopListenerTitle says "Top Listener"
+// in the language of msgs.
+func (msgs Messages) ReplayReelTopListenerTitle() string {
+	return Catalog.Format(msgs.locale, "replayReelTopListenerTitle", nil)
+}
+
+// ReplayReelTopSongTitle says "Your #1 Song"
+// in the language the app shows.
+func ReplayReelTopSongTitle() string {
+	return Catalog.Say("replayReelTopSongTitle", nil)
+}
+
+// ReplayReelTopSongTitle says "Your #1 Song"
+// in the language of msgs.
+func (msgs Messages) ReplayReelTopSongTitle() string {
+	return Catalog.Format(msgs.locale, "replayReelTopSongTitle", nil)
+}
+
+// ReplayReelTopSongSub says "{plays} plays across {songs, plural, one {# song} other {# songs}}"
+// in the language the app shows.
+func ReplayReelTopSongSub(plays string, songs int) string {
+	return Catalog.Say("replayReelTopSongSub", map[string]any{"plays": plays, "songs": songs})
+}
+
+// ReplayReelTopSongSub says "{plays} plays across {songs, plural, one {# song} other {# songs}}"
+// in the language of msgs.
+func (msgs Messages) ReplayReelTopSongSub(plays string, songs int) string {
+	return Catalog.Format(msgs.locale, "replayReelTopSongSub", map[string]any{"plays": plays, "songs": songs})
+}
+
+// ReplayReelTopAlbumTitle says "Your #1 Album"
+// in the language the app shows.
+func ReplayReelTopAlbumTitle() string {
+	return Catalog.Say("replayReelTopAlbumTitle", nil)
+}
+
+// ReplayReelTopAlbumTitle says "Your #1 Album"
+// in the language of msgs.
+func (msgs Messages) ReplayReelTopAlbumTitle() string {
+	return Catalog.Format(msgs.locale, "replayReelTopAlbumTitle", nil)
+}
+
+// ReplayReelTopAlbumSub says "{minutes} min across {albums, plural, one {# album} other {# albums}}"
+// in the language the app shows.
+func ReplayReelTopAlbumSub(minutes string, albums int) string {
+	return Catalog.Say("replayReelTopAlbumSub", map[string]any{"minutes": minutes, "albums": albums})
+}
+
+// ReplayReelTopAlbumSub says "{minutes} min across {albums, plural, one {# album} other {# albums}}"
+// in the language of msgs.
+func (msgs Messages) ReplayReelTopAlbumSub(minutes string, albums int) string {
+	return Catalog.Format(msgs.locale, "replayReelTopAlbumSub", map[string]any{"minutes": minutes, "albums": albums})
+}
+
+// ReplayAlbumOnLoop says "On loop: {song}"
+// in the language the app shows.
+func ReplayAlbumOnLoop(song string) string {
+	return Catalog.Say("replayAlbumOnLoop", map[string]any{"song": song})
+}
+
+// ReplayAlbumOnLoop says "On loop: {song}"
+// in the language of msgs.
+func (msgs Messages) ReplayAlbumOnLoop(song string) string {
+	return Catalog.Format(msgs.locale, "replayAlbumOnLoop", map[string]any{"song": song})
+}
+
+// ReplayReelMilestonesTitle says "Your milestones"
+// in the language the app shows.
+func ReplayReelMilestonesTitle() string {
+	return Catalog.Say("replayReelMilestonesTitle", nil)
+}
+
+// ReplayReelMilestonesTitle says "Your milestones"
+// in the language of msgs.
+func (msgs Messages) ReplayReelMilestonesTitle() string {
+	return Catalog.Format(msgs.locale, "replayReelMilestonesTitle", nil)
+}
+
+// ReplayReelMilestonesSub says "{count, plural, one {# milestone reached} other {# milestones reached}}"
+// in the language the app shows.
+func ReplayReelMilestonesSub(count int) string {
+	return Catalog.Say("replayReelMilestonesSub", map[string]any{"count": count})
+}
+
+// ReplayReelMilestonesSub says "{count, plural, one {# milestone reached} other {# milestones reached}}"
+// in the language of msgs.
+func (msgs Messages) ReplayReelMilestonesSub(count int) string {
+	return Catalog.Format(msgs.locale, "replayReelMilestonesSub", map[string]any{"count": count})
+}
+
+// ReplayReelOutroTitle says "Your {year}"
+// in the language the app shows.
+func ReplayReelOutroTitle(year string) string {
+	return Catalog.Say("replayReelOutroTitle", map[string]any{"year": year})
+}
+
+// ReplayReelOutroTitle says "Your {year}"
+// in the language of msgs.
+func (msgs Messages) ReplayReelOutroTitle(year string) string {
+	return Catalog.Format(msgs.locale, "replayReelOutroTitle", map[string]any{"year": year})
+}
+
+// ReplayReelMute says "Mute preview"
+// in the language the app shows.
+func ReplayReelMute() string {
+	return Catalog.Say("replayReelMute", nil)
+}
+
+// ReplayReelMute says "Mute preview"
+// in the language of msgs.
+func (msgs Messages) ReplayReelMute() string {
+	return Catalog.Format(msgs.locale, "replayReelMute", nil)
+}
+
+// ReplayReelUnmute says "Unmute preview"
+// in the language the app shows.
+func ReplayReelUnmute() string {
+	return Catalog.Say("replayReelUnmute", nil)
+}
+
+// ReplayReelUnmute says "Unmute preview"
+// in the language of msgs.
+func (msgs Messages) ReplayReelUnmute() string {
+	return Catalog.Format(msgs.locale, "replayReelUnmute", nil)
+}
+
+// ReplayReelPrevSlide says "Previous slide"
+// in the language the app shows.
+func ReplayReelPrevSlide() string {
+	return Catalog.Say("replayReelPrevSlide", nil)
+}
+
+// ReplayReelPrevSlide says "Previous slide"
+// in the language of msgs.
+func (msgs Messages) ReplayReelPrevSlide() string {
+	return Catalog.Format(msgs.locale, "replayReelPrevSlide", nil)
+}
+
+// ReplayReelNextSlide says "Next slide"
+// in the language the app shows.
+func ReplayReelNextSlide() string {
+	return Catalog.Say("replayReelNextSlide", nil)
+}
+
+// ReplayReelNextSlide says "Next slide"
+// in the language of msgs.
+func (msgs Messages) ReplayReelNextSlide() string {
+	return Catalog.Format(msgs.locale, "replayReelNextSlide", nil)
+}
+
+// ReplayActionPlayFull says "Play Full Track"
+// in the language the app shows.
+func ReplayActionPlayFull() string {
+	return Catalog.Say("replayActionPlayFull", nil)
+}
+
+// ReplayActionPlayFull says "Play Full Track"
+// in the language of msgs.
+func (msgs Messages) ReplayActionPlayFull() string {
+	return Catalog.Format(msgs.locale, "replayActionPlayFull", nil)
+}
+
+// ReplayActionOpenLibrary says "Open in Library"
+// in the language the app shows.
+func ReplayActionOpenLibrary() string {
+	return Catalog.Say("replayActionOpenLibrary", nil)
+}
+
+// ReplayActionOpenLibrary says "Open in Library"
+// in the language of msgs.
+func (msgs Messages) ReplayActionOpenLibrary() string {
+	return Catalog.Format(msgs.locale, "replayActionOpenLibrary", nil)
+}
+
+// ReplayActionDownloadPlaylist says "Download Playlist"
+// in the language the app shows.
+func ReplayActionDownloadPlaylist() string {
+	return Catalog.Say("replayActionDownloadPlaylist", nil)
+}
+
+// ReplayActionDownloadPlaylist says "Download Playlist"
+// in the language of msgs.
+func (msgs Messages) ReplayActionDownloadPlaylist() string {
+	return Catalog.Format(msgs.locale, "replayActionDownloadPlaylist", nil)
+}
+
+// ReplayEmptyNoAccount says "Connect an Apple Music account in Settings to view Replay."
+// in the language the app shows.
+func ReplayEmptyNoAccount() string {
+	return Catalog.Say("replayEmptyNoAccount", nil)
+}
+
+// ReplayEmptyNoAccount says "Connect an Apple Music account in Settings to view Replay."
+// in the language of msgs.
+func (msgs Messages) ReplayEmptyNoAccount() string {
+	return Catalog.Format(msgs.locale, "replayEmptyNoAccount", nil)
+}
+
+// ReplayEmptyNoSummary says "No Replay summary available for this period yet."
+// in the language the app shows.
+func ReplayEmptyNoSummary() string {
+	return Catalog.Say("replayEmptyNoSummary", nil)
+}
+
+// ReplayEmptyNoSummary says "No Replay summary available for this period yet."
+// in the language of msgs.
+func (msgs Messages) ReplayEmptyNoSummary() string {
+	return Catalog.Format(msgs.locale, "replayEmptyNoSummary", nil)
+}
+
+// ReplayEmptyOffline says "Connect to an AMDL server to view Replay."
+// in the language the app shows.
+func ReplayEmptyOffline() string {
+	return Catalog.Say("replayEmptyOffline", nil)
+}
+
+// ReplayEmptyOffline says "Connect to an AMDL server to view Replay."
+// in the language of msgs.
+func (msgs Messages) ReplayEmptyOffline() string {
+	return Catalog.Format(msgs.locale, "replayEmptyOffline", nil)
+}
+
+// ReplayPreviewExclusiveNotice says "Audio preview paused while exclusive output is active."
+// in the language the app shows.
+func ReplayPreviewExclusiveNotice() string {
+	return Catalog.Say("replayPreviewExclusiveNotice", nil)
+}
+
+// ReplayPreviewExclusiveNotice says "Audio preview paused while exclusive output is active."
+// in the language of msgs.
+func (msgs Messages) ReplayPreviewExclusiveNotice() string {
+	return Catalog.Format(msgs.locale, "replayPreviewExclusiveNotice", nil)
+}
+
+// ReplayPreviewMutedNotice says "Preview audio muted"
+// in the language the app shows.
+func ReplayPreviewMutedNotice() string {
+	return Catalog.Say("replayPreviewMutedNotice", nil)
+}
+
+// ReplayPreviewMutedNotice says "Preview audio muted"
+// in the language of msgs.
+func (msgs Messages) ReplayPreviewMutedNotice() string {
+	return Catalog.Format(msgs.locale, "replayPreviewMutedNotice", nil)
+}
+
+// ReplayLoadFailed says "Couldn’t load Replay summary."
+// in the language the app shows.
+func ReplayLoadFailed() string {
+	return Catalog.Say("replayLoadFailed", nil)
+}
+
+// ReplayLoadFailed says "Couldn’t load Replay summary."
+// in the language of msgs.
+func (msgs Messages) ReplayLoadFailed() string {
+	return Catalog.Format(msgs.locale, "replayLoadFailed", nil)
 }

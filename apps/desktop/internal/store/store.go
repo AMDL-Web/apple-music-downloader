@@ -220,6 +220,8 @@ type Store struct {
 	Cloud         *CloudLibrary
 	CloudActivity CloudActivity
 	Recognize     RecognizeState
+	Replay        ReplayState
+	onReplay      func(uint64)
 	// accountOps counts the account changes waiting for their answer.
 	accountOps          int
 	librarySyncEnabling bool
@@ -432,6 +434,7 @@ func (s *Store) reset() {
 	s.Queue.reset()
 	s.Library.reset()
 	s.resetRecognizeView()
+	s.Replay.reset()
 	s.pendingDirectSubmits = nil
 	s.submittedBeforeSnap = nil
 	s.connGen++

@@ -166,7 +166,7 @@ func (a *App) appleGridStageWith(stage func() appleStageKey, filter func() strin
 	c := ui.Current()
 	shown := ui.NewSignal(appleStageKey{})
 	ui.Watch(stage, func(next, prev appleStageKey) {
-		if !a.PageMotion || c.Preferences().ReduceMotion || prev.state != "reading" || next.state != "list" || prev.kind != next.kind || prev.account != next.account || c.WindowHidden().Peek() {
+		if next.kind == libraryTabReplay || !a.PageMotion || c.Preferences().ReduceMotion || prev.state != "reading" || next.state != "list" || prev.kind != next.kind || prev.account != next.account || c.WindowHidden().Peek() {
 			shown.Set(next)
 			return
 		}
@@ -364,7 +364,9 @@ func (a *App) appleList() {
 	// Mirror external store/plain-field updates into library signals without
 	// overwriting in-flight user typing on unrelated SSE ticks.
 	ui.Watch(func() uint64 { return a.sig.revLibrary.Get() ^ (a.sig.revLibraryUI.Get() << 32) }, func(_, _ uint64) {
-		if idx := slices.Index(libraryKinds, l.Kind()); idx >= 0 && idx != f.apple {
+		if f.replay {
+			f.apple = len(libraryKinds)
+		} else if idx := slices.Index(libraryKinds, l.Kind()); idx >= 0 && idx != f.apple {
 			f.apple = idx
 		}
 		if appleSig.Peek() != f.apple {
@@ -375,25 +377,18 @@ func (a *App) appleList() {
 		}
 	})
 
-	// React to kind segmented control clicks.
+	// React to kind segmented control clicks (4 Apple media kinds + Replay).
 	ui.Watch(appleSig.Get, func(next, _ int) {
+		if next == len(libraryKinds) {
+			if !f.replay {
+				a.selectLibraryReplayTab(true)
+			}
+			return
+		}
 		if next < 0 || next >= len(libraryKinds) {
 			return
 		}
-		wantKind := libraryKinds[next]
-		if next == f.apple && l.Kind() == wantKind {
-			return
-		}
-		prev := f.apple
-		prevKind := l.Kind()
-		if prev >= 0 && prev < len(libraryKinds) {
-			prevKind = libraryKinds[prev]
-		}
-		f.apple = next
-		a.beginAppleStageSwitch(uikit.SwitchDir(prev, next), appleKindDebugName(prevKind)+" → "+appleKindDebugName(wantKind))
-		f.setFilter("")
-		s.SetAppleKind(wantKind)
-		a.Sync()
+		a.selectLibraryMediaTab(next, true)
 	})
 
 	// Mirror user filter input into f.filter synchronously.
@@ -470,11 +465,17 @@ func (a *App) appleList() {
 	}
 
 	ui.DynamicOn(a.isPhone, func(phone bool) {
-		appleTabs := []string{locales.SearchGroupAlbums(), locales.SearchGroupSongs(), locales.SearchGroupPlaylists(), locales.FieldGroupMusicVideos()}
+		appleTabs := []string{
+			locales.SearchGroupAlbums(),
+			locales.SearchGroupSongs(),
+			locales.SearchGroupPlaylists(),
+			locales.FieldGroupMusicVideos(),
+			locales.NavReplay(),
+		}
 		if phone {
-			// On 390px narrow screens, keep the 4 category tabs on Row 1 and
-			// place the region switcher beside the filter field on Row 2 so the
-			// region pill is never clipped at the right edge (c07-web-dual-14).
+			// On 390px narrow screens, keep the category tabs in a scrollable
+			// strip on Row 1 and place the filter field (with inline count) and
+			// account switcher on Row 2 so pills never clip at the right edge.
 			ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.ZIndex(1), style.Padding(0, 16, 10, 16)).Children(func() {
 				uikit.ScrollXStrip("library-tabs-scroll", func() {
 					ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
@@ -482,7 +483,13 @@ func (a *App) appleList() {
 					})
 				}).Style(style.Width(style.Fill))
 				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
-					a.appleFilterField()
+					ui.DynamicOn(a.isLibraryReplayTracked, func(inReplay bool) {
+						if inReplay {
+							a.replayPeriodSelect()
+							return
+						}
+						a.appleFilterFieldWith(curFilter, filterCache)
+					})
 					a.appleAccounts()
 				})
 			})
@@ -490,27 +497,14 @@ func (a *App) appleList() {
 		}
 		ui.Row().Style(style.Padding(0, libraryPadX, 10, libraryPadX), style.ZIndex(1), style.Gap(8), style.Align(style.Center)).Children(func() {
 			uikit.Segmented("apple", f.appleSig, appleTabs, nil)
-			ui.Show(func() bool {
-				_ = a.sig.revLibrary.Get()
-				_ = a.sig.revLibraryUI.Get()
-				return len(l.Apple.Items) > 0
-			}, func() {
-				metaTextFn(func() string {
-					rev := a.sig.revLibrary.Get()
-					_ = a.sig.revLibraryUI.Get()
-					total := max(l.Apple.Total, len(l.Apple.Items))
-					if l.AppleLoadingMore && len(l.Apple.Items) < total {
-						return locales.LibraryLoadingMore(len(l.Apple.Items), total)
-					}
-					count := appleKindCount(l.AppleKind, total)
-					if q := curFilter(); strings.TrimSpace(q) != "" {
-						count = locales.LibraryCountFiltered(len(filterCache.filter(rev, l.Apple.Items, q)), count)
-					}
-					return count
-				}, 11.5).Style(style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.NoShrink(true), style.FontFeatures("tnum"))
-			})
 			ui.Spacer()
-			a.appleFilterField()
+			ui.DynamicOn(a.isLibraryReplayTracked, func(inReplay bool) {
+				if inReplay {
+					a.replayPeriodSelect()
+					return
+				}
+				a.appleFilterFieldWith(curFilter, filterCache)
+			})
 			a.appleAccounts()
 		})
 	})
@@ -520,7 +514,7 @@ func (a *App) appleList() {
 	ui.Show(func() bool {
 		_ = a.sig.revLibrary.Get()
 		_ = a.sig.revLibraryUI.Get()
-		return l.AppleSyncing() && len(l.Apple.Items) > 0
+		return !f.replay && l.AppleSyncing() && len(l.Apple.Items) > 0
 	}, func() {
 		a.appleSyncProgressBanner()
 	})
@@ -542,6 +536,9 @@ func (a *App) appleList() {
 		ui.DynamicOn(a.appleGridStageWith(func() appleStageKey {
 			_ = a.sig.revLibrary.Get()
 			_ = a.sig.revLibraryUI.Get()
+			if f.replay {
+				return appleStageKey{kind: libraryTabReplay, state: "replay"}
+			}
 			return appleStageKey{kind: l.AppleKind, account: l.AppleAccount, state: curState()}
 		}, curFilter, filterCache), func(sk appleStageKey) {
 			enterMode := stageEnterNone
@@ -557,6 +554,10 @@ func (a *App) appleList() {
 			}
 			shown := ui.Column().Key(sk.kind + "/" + sk.account + "/" + sk.state).Style(attrs...)
 			shown.Children(func() {
+				if sk.kind == libraryTabReplay {
+					a.replayView()
+					return
+				}
 				switch sk.state {
 				case "failed":
 					a.appleUnavailableView()
@@ -1032,12 +1033,21 @@ func filterAppleItems(items []domain.AppleLibraryItem, q string) []domain.AppleL
 }
 
 func (a *App) appleFilterField() {
+	a.appleFilterFieldWith(func() string {
+		_ = a.sig.revLibrary.Get()
+		_ = a.sig.revLibraryUI.Get()
+		return a.lib.currentFilter(true)
+	}, nil)
+}
+
+func (a *App) appleFilterFieldWith(curFilter func() string, filterCache *appleFilterCache) {
 	f := &a.lib
+	l := &a.Store.Library
 	f.ensureSignals()
 	phFn := func() string {
 		_ = a.sig.revLibrary.Get()
 		_ = a.sig.revLibraryUI.Get()
-		switch a.Store.Library.Kind() {
+		switch l.Kind() {
 		case "albums":
 			return locales.LibraryFilterAlbums()
 		case "songs":
@@ -1050,6 +1060,23 @@ func (a *App) appleFilterField() {
 			return locales.LibraryFilterDefault()
 		}
 	}
+	countBadgeFn := func() (short, full string) {
+		rev := a.sig.revLibrary.Get()
+		_ = a.sig.revLibraryUI.Get()
+		if len(l.Apple.Items) == 0 {
+			return "", ""
+		}
+		total := max(l.Apple.Total, len(l.Apple.Items))
+		if l.AppleLoadingMore && len(l.Apple.Items) < total {
+			return fmt.Sprintf("%d/%d…", len(l.Apple.Items), total), locales.LibraryLoadingMore(len(l.Apple.Items), total)
+		}
+		fullCount := appleKindCount(l.AppleKind, total)
+		if q := curFilter(); strings.TrimSpace(q) != "" {
+			shown := len(filterCache.filter(rev, l.Apple.Items, q))
+			return fmt.Sprintf("%d/%d", shown, total), locales.LibraryCountFiltered(shown, fullCount)
+		}
+		return fmt.Sprintf("%d", total), fullCount
+	}
 	c := ui.Current()
 	wrap := ui.Box().Key("apple-filter-wrap").Style(
 		style.Dynamic(func() style.Attr {
@@ -1057,11 +1084,15 @@ func (a *App) appleFilterField() {
 				return style.Of(style.Grow(1), style.Shrink(1), style.MinWidth(0))
 			}
 			// Size the desktop filter input to fit the active locale's
-			// placeholder (e.g. Japanese Music Videos) without truncation
-			// while keeping room for the count label and multi-account pills.
+			// placeholder and inline trailing count without truncation while
+			// keeping comfortable room beside 5 library tabs and 3 accounts.
 			_ = c.Locale()
 			tw := c.ShapeText(phFn(), style.Of(style.FontSize(12.5), style.SingleLine(true)), 0).Width
-			w := min(float32(280), max(float32(210), tw+56))
+			cw := float32(0)
+			if short, _ := countBadgeFn(); short != "" {
+				cw = c.ShapeText(short, style.Of(style.FontSize(11.5), style.FontFeatures("tnum"), style.SingleLine(true)), 0).Width + 14
+			}
+			w := min(float32(300), max(float32(210), tw+cw+56))
 			return style.Width(w)
 		}),
 		style.Height(30), style.Radius(radiusControl),
@@ -1079,6 +1110,10 @@ func (a *App) appleFilterField() {
 				_ = a.sig.revLibraryUI.Get()
 				return f.currentFilter(true) != ""
 			}
+			hasCount := func() bool {
+				short, _ := countBadgeFn()
+				return short != ""
+			}
 			uikit.FieldBoxAdornment(func() { uikit.FocusInputFrame(c, wrap, in) }, style.Pad(0, 0, 0, 10), func() {
 				ui.Icon(icSearch).Style(style.FontSize(13), style.TextColor(adaptiveInk.Faint))
 			})
@@ -1087,7 +1122,7 @@ func (a *App) appleFilterField() {
 				uikit.StSingleLineInput,
 				style.FontSize(12.5),
 				style.Padding(func() style.Edges {
-					if hasFilter() {
+					if hasFilter() || hasCount() {
 						return style.Pad(0, 6, 0, 6)
 					}
 					return style.Pad(0, 10, 0, 6)
@@ -1095,6 +1130,27 @@ func (a *App) appleFilterField() {
 			).Label(phFn).FocusRing(false)
 			in.OnChange(func() {
 				f.updateFilter(f.filterSig.Peek())
+			})
+			ui.Show(hasCount, func() {
+				ui.Text(func() string {
+					short, _ := countBadgeFn()
+					return short
+				}).Tooltip(func() string {
+					_, full := countBadgeFn()
+					return full
+				}).Style(
+					style.FontSize(11.5),
+					style.TextColor(adaptiveInk.Faint),
+					style.FontFeatures("tnum"),
+					style.SingleLine(true),
+					style.NoShrink(true),
+					style.Dynamic(func() style.Attr {
+						if hasFilter() {
+							return style.Margin(0, 6, 0, 0)
+						}
+						return style.Margin(0, 10, 0, 0)
+					}),
+				)
 			})
 			ui.Show(hasFilter, func() {
 				clr := ui.ButtonBase().Key("apple-filter-clear").Style(
@@ -1766,11 +1822,28 @@ func (a *App) appleAccounts() {
 	ui.DynamicOn(func() string {
 		_ = a.sig.revLibrary.Get()
 		_ = a.sig.revLibraryUI.Get()
+		_ = a.sig.revServer.Get()
+		if a.lib.replay {
+			accts := a.Store.ReplayAccounts()
+			if len(accts) < 2 {
+				return ""
+			}
+			var sb strings.Builder
+			sb.WriteString("replay:")
+			for _, ac := range accts {
+				sb.WriteString(ac.ID)
+				sb.WriteByte(':')
+				sb.WriteString(ac.Region)
+				sb.WriteByte(',')
+			}
+			return sb.String()
+		}
 		on := l.AppleAccounts()
 		if len(on) < 2 {
 			return ""
 		}
 		var sb strings.Builder
+		sb.WriteString("media:")
 		for _, e := range on {
 			sb.WriteString(e.AccountID)
 			sb.WriteByte(':')
@@ -1780,6 +1853,48 @@ func (a *App) appleAccounts() {
 		return sb.String()
 	}, func(key string) {
 		if key == "" {
+			return
+		}
+		if strings.HasPrefix(key, "replay:") {
+			accts := a.Store.ReplayAccounts()
+			if len(accts) < 2 {
+				return
+			}
+			labels, tips := replayAccountLabels(accts)
+			findSel := func() int {
+				cur := a.activeReplayAccount()
+				for i, ac := range accts {
+					if ac.ID == cur {
+						return i
+					}
+				}
+				return 0
+			}
+			selSig := ui.NewSignal(findSel())
+			ui.Watch(func() uint64 {
+				return a.sig.revReplayUI.Get() ^ a.sig.revReplay.Get()
+			}, func(_, _ uint64) {
+				if idx := findSel(); selSig.Peek() != idx {
+					selSig.Set(idx)
+				}
+			})
+			ui.Watch(selSig.Get, func(sel, _ int) {
+				if sel < 0 || sel >= len(accts) {
+					return
+				}
+				id := accts[sel].ID
+				if id == a.activeReplayAccount() {
+					return
+				}
+				a.switchReplayAccount(id)
+				for _, e := range l.AppleAccounts() {
+					if e.AccountID == id {
+						a.Store.SetAppleAccount(id)
+						break
+					}
+				}
+			})
+			uikit.SegmentedTips("apple-account", selSig, labels, labels, nil, tips)
 			return
 		}
 		on := l.AppleAccounts()
@@ -1805,11 +1920,18 @@ func (a *App) appleAccounts() {
 			if sel < 0 || sel >= len(on) {
 				return
 			}
-			if on[sel].AccountID == l.AppleAccount {
+			id := on[sel].AccountID
+			if id == l.AppleAccount {
 				return
 			}
 			a.beginAppleStageSwitch(uikit.SwitchDir(prev, sel), "Library → "+labels[sel])
-			a.Store.SetAppleAccount(on[sel].AccountID)
+			a.Store.SetAppleAccount(id)
+			for _, ac := range a.Store.ReplayAccounts() {
+				if ac.ID == id {
+					a.switchReplayAccount(id)
+					break
+				}
+			}
 			a.Sync()
 		})
 		uikit.SegmentedTips("apple-account", selSig, labels, labels, nil, names)

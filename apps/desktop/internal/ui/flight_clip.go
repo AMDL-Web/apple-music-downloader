@@ -5,30 +5,33 @@ import (
 	"github.com/egoist/mygo/ui/shader"
 
 	"amdl/apps/desktop/internal/ui/textmorph"
+	"amdl/apps/desktop/internal/ui/uikit"
 	"amdl/apps/desktop/internal/widgets"
 )
 
-// coverClip hides what an element draws above Top DIPs from its top, and
-// below Bottom DIPs from its bottom: the page's cover, flying to or from a
-// tile the screen under it clips at the top or bottom of its list, is cut
-// the way that tile is (flightClip) rather than flying over the bar above
-// the list and vanishing as the tile takes over.
+// Both the artwork and the growing detail surface start at the visible
+// part of the tile. Reuse the list's exact edge profile for feathered clips.
 var coverClip = widgets.MustPrepareShader(`package main
 
-var Top float
-var Bottom float
+var Inset vec4
+var Fade vec4
+` + uikit.EdgeProfile + `
+
+func mask(d, band float) float {
+	if d < 0 { return 0 }
+	if band <= 0 { return 1 }
+	return edgeInk(d, band)
+}
 
 func ColorEffect(pos vec2, color vec4) vec4 {
-	if pos.y < Top || pos.y > rectSize().y-Bottom {
-		return vec4(0)
-	}
-	return color
+	end := rectSize() - pos
+	return color * mask(pos.x-Inset.x, Fade.x) * mask(pos.y-Inset.y, Fade.y) * mask(end.x-Inset.z, Fade.z) * mask(end.y-Inset.w, Fade.w)
 }
 `)
 
 var (
-	coverClipTop    = coverClip.Uniform("Top")
-	coverClipBottom = coverClip.Uniform("Bottom")
+	coverClipInset = coverClip.Uniform("Inset")
+	coverClipFade  = coverClip.Uniform("Fade")
 )
 
 // coverClipMargin is how far beyond its box the clipped cover still draws,
@@ -64,27 +67,49 @@ func (f *flight) flightClip(box ui.Rect) (top, bottom float32) {
 	return max(0, view.Y-box.Y), max(0, box.Y+box.H-(view.Y+view.H))
 }
 
-// clipCover is the effect that cuts the page's cover's picture as the
-// match it flies to or from is cut (flightClip), by how far it is from it:
-// all of it at the match, none at its own place; nil when it cuts nothing.
-func (f *flight) clipCover(src ui.Rect, t, scale float32) ui.ElementEffect {
-	if scale <= 0 || t >= .98 {
-		return nil
+// A negative cut is useful when just the fade, not the hard clip, crosses
+// the picture. Empty edges never clip a shadow.
+type coverEdge struct{ inset, fade float32 }
+type coverMask struct{ left, top, right, bottom coverEdge }
+
+func (m coverMask) visible(box ui.Rect) ui.Rect {
+	left, top := max(m.left.inset, 0), max(m.top.inset, 0)
+	box.X += left
+	box.Y += top
+	box.W = max(0, box.W-left-max(m.right.inset, 0))
+	box.H = max(0, box.H-top-max(m.bottom.inset, 0))
+	return box
+}
+
+func (f *flight) coverMask(src ui.Rect) coverMask {
+	if f.sourceMask != nil {
+		return f.sourceMask(src)
 	}
 	top, bottom := f.flightClip(src)
-	if top == 0 && bottom == 0 {
+	return coverMask{top: coverEdge{inset: top}, bottom: coverEdge{inset: bottom}}
+}
+
+func (f *flight) clipCover(src ui.Rect, t, scale float32) ui.ElementEffect {
+	return f.coverMask(src).effect(t, scale)
+}
+
+func (m coverMask) effect(t, scale float32) ui.ElementEffect {
+	if scale <= 0 || t >= .98 || m == (coverMask{}) {
 		return nil
 	}
-	// The effect runs before the picture's scale. A cut at y=0 would
-	// still hide the entire shadow above the artwork. Move the cut past
-	// the shadow while the picture is still moving, on both journeys.
-	cut := func(inset float32) float32 {
-		if inset <= 0 {
-			return -coverClipMargin
+	// The effect runs before scale. Release both the clip and the shadow
+	// while still moving, without a one-frame jump at the handoff.
+	release := textmorph.Smoothstep(.6, .98, t)
+	cut := func(edge coverEdge) (float32, float32) {
+		if edge.inset+edge.fade <= 0 {
+			return -coverClipMargin, 0
 		}
-		return textmorph.Lerp(inset*(1-t)/scale, -coverClipMargin, textmorph.Smoothstep(.6, .98, t))
+		return textmorph.Lerp(edge.inset*(1-t)/scale, -coverClipMargin, release), edge.fade * (1 - t) / scale
 	}
-	top, bottom = cut(top), cut(bottom)
-	v := coverClip.NewValues().Float(coverClipTop, top).Float(coverClipBottom, bottom)
+	left, lf := cut(m.left)
+	top, tf := cut(m.top)
+	right, rf := cut(m.right)
+	bottom, bf := cut(m.bottom)
+	v := coverClip.NewValues().Vec4(coverClipInset, left, top, right, bottom).Vec4(coverClipFade, lf, tf, rf, bf)
 	return coverClip.Effect(shader.Options{Values: v, MaxSampleOffset: ui.Point{X: coverClipMargin, Y: coverClipMargin}})
 }

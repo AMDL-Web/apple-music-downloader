@@ -326,7 +326,6 @@ var ConfigFields = []ConfigField{
 			{value: "srt", labelFn: locales.FieldMVSubtitleSRT},
 			{value: "vtt", labelFn: locales.FieldMVSubtitleVTT},
 		}},
-	{Key: "download.music_video_path_format", section: "music_video", Group: "File names", Kind: fieldTemplate, confirm: true, labelFn: locales.FieldMusicVideoPathLabel},
 
 	{Key: "download.downloads_dir", section: "files", Kind: fieldPath, confirm: true, labelFn: locales.FieldDownloadsDirLabel},
 	{Key: "download.temp_dir", section: "files", Kind: fieldPath, labelFn: locales.FieldTempDirLabel},
@@ -337,6 +336,7 @@ var ConfigFields = []ConfigField{
 		helpFn: locales.FieldPlaylistPathHelp},
 	{Key: "download.station_path_format", section: "files", Group: "File names", Kind: fieldTemplate, confirm: true, labelFn: locales.FieldStationPathLabel,
 		helpFn: locales.FieldStationPathHelp},
+	{Key: "download.music_video_path_format", section: "files", Group: "File names", Kind: fieldTemplate, confirm: true, labelFn: locales.FieldMusicVideoPathLabel},
 	{Key: "download.disc_folder_format", section: "files", Group: "File names", Kind: FieldSelect, labelFn: locales.FieldDiscFolderLabel,
 		options: []option{
 			{value: "", labelFn: locales.StatusOff}, {value: "CD{DiscNumber}", label: "CD1"}, {value: "Disc {DiscNumber}", label: "Disc 1"},

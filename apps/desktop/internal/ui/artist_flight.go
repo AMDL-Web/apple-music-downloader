@@ -2,6 +2,7 @@ package ui
 
 import (
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/style"
@@ -16,9 +17,9 @@ import (
 )
 
 type artistSourceReg struct {
-	el    ui.Element
-	from  string
-	srcPx int
+	el, button ui.Element
+	from       string
+	srcPx      int
 }
 
 // artistFlight moves an artist's circular avatar between its search tile and
@@ -109,8 +110,25 @@ func (f *artistFlight) snap() {
 	f.instant = true
 }
 
+func (f *artistFlight) fromReplay() bool {
+	return strings.HasPrefix(f.from, "replay:")
+}
+
+func (f *artistFlight) returningToReplay() bool {
+	return f.fromReplay() && f.leaving.ID != ""
+}
+
 func (f *artistFlight) active() bool {
 	return f.ready && f.moving && !f.still && f.srcOK && f.dstOK
+}
+
+func (f *artistFlight) portraitProgress() float32 {
+	t := textmorph.Unit(f.q)
+	if !f.fromReplay() {
+		return t
+	}
+	t *= textmorph.Smoothstep(0, .055, t)
+	return textmorph.Lerp(t, 1, textmorph.Smoothstep(.98, .997, t))
 }
 
 func (f *artistFlight) showResults(inArtist bool) bool {
@@ -240,6 +258,23 @@ func (a *App) closeArtist(keyed bool) {
 			a.restoreArtistEntry(entry)
 			return
 		case navEntryScreen:
+			if entry.screen == ScreenLibrary && a.artistFly.fromReplay() && a.PageMotion && a.artistFly.q > 0 {
+				a.searchSel, a.searchReveal, a.searchKeyed = "", false, false
+				ret := entry.returnTarget
+				ret.keyed, ret.seq = ret.keyed || keyed, a.inputSeq
+				a.pendingDetailReturn, a.pendingDetailReturnTo = &ret, ScreenLibrary
+				a.beginMotionCapture("Artist close", 800*time.Millisecond)
+				f := &a.artistFly
+				f.leaving = ar
+				f.instant, f.moving = false, true
+				if f.q >= 1 {
+					f.ready, f.matched, f.srcOK = false, false, false
+				}
+				s.OpenArtist("")
+				a.setScreen(ScreenLibrary)
+				a.Sync()
+				return
+			}
 			if entry.screen != ScreenHome {
 				a.searchSel, a.searchReveal, a.searchKeyed = "", false, false
 				a.artistFly.reset()
@@ -289,6 +324,26 @@ func (a *App) closeArtist(keyed bool) {
 func (a *App) reopenArtist() {
 	f := &a.artistFly
 	if f.hit.ID == "" {
+		return
+	}
+	if f.fromReplay() {
+		// Reverse the same flight, retaining both the original navigation
+		// entry and the in-flight spring instead of resetting the avatar.
+		if f.leaving.ID == "" || a.Screen != ScreenLibrary {
+			return
+		}
+		origin := a.leaveRoute(false)
+		if a.pendingDetailReturn != nil && a.pendingDetailReturnTo == ScreenLibrary {
+			origin.returnTarget = *a.pendingDetailReturn
+			a.pendingDetailReturn = nil
+		}
+		a.pushNavEntry(origin)
+		a.Store.OpenArtistIn(f.hit, f.leaving.Storefront)
+		f.leaving = store.ArtistPages{}
+		f.out = false
+		f.ready = f.dstOK || f.dstOKW
+		a.setScreen(ScreenHome)
+		a.Sync()
 		return
 	}
 	a.openArtist(f.hit, f.pick, f.srcPx)
@@ -520,7 +575,7 @@ func (a *App) stepArtistFlight(now time.Time) bool {
 				continue
 			}
 			box := reg.el.Bounds()
-			if !f.onStage(box) {
+			if !f.onStage(box) || f.fromReplay() && a.replayCoverMask(box).visible(box).Empty() {
 				continue
 			}
 			if f.srcOK && was.W > 0 && centerDist(box, was) >= centerDist(f.src, was) {
@@ -609,6 +664,14 @@ func (a *App) stepArtistFlight(now time.Time) bool {
 				needReorder = true
 			}
 			f.q = f.anim.Peek()
+			// Once the portrait is at rest, release the real view and its
+			// input guard together. A second handoff at spring rest repaints
+			// the same circular edges several frames after landing.
+			if inArtist && f.fromReplay() && f.portraitProgress() >= 1 {
+				f.anim.Jump(1)
+				f.animStarted = false
+				f.q = 1
+			}
 		}
 		f.fadeFrom, f.fadeTo = target, target
 		if f.out && f.q <= 0 {
@@ -726,7 +789,7 @@ func (a *App) styleArtistView(el ui.Element) {
 	}
 }
 
-func (a *App) artistFlySource(el ui.Element, from string, srcPx int) {
+func (a *App) artistFlySource(el ui.Element, from string, srcPx int) *artistSourceReg {
 	a.ensureSignals()
 	f := &a.artistFly
 	reg := &artistSourceReg{el: el, from: from, srcPx: srcPx}
@@ -743,6 +806,7 @@ func (a *App) artistFlySource(el ui.Element, from string, srcPx int) {
 		_ = a.sig.fly.Get()
 		return f.active() && from != "" && from == f.from
 	}))
+	return reg
 }
 
 func (a *App) artistFlyDest(el ui.Element) {
@@ -794,7 +858,16 @@ func (a *App) artistFlyOverlay(_ ui.Element) {
 					} else if f.leaving.ID != "" && f.leaving.Artist.ID != "" {
 						h = f.leaving.Artist
 					}
+					// A Replay portrait can be larger than the 96-DIP artist header.
+					// Dissolve between the actual two decoded sizes before handoff.
+					var source ui.ImageSource
+					var mix float32
+					if f.fromReplay() {
+						source = a.peekArtOrPreview(f.hit.ArtworkURL, f.srcPx)
+						mix = 1 - textmorph.Smoothstep(.18, .8, f.q)
+					}
 					return widgets.Cover{
+						HandoffImage: source, HandoffMix: mix,
 						ArtTemplate: h.ArtworkURL,
 						ArtPx:       192,
 						HoldArt:     a.holdArt,
@@ -806,7 +879,7 @@ func (a *App) artistFlyOverlay(_ ui.Element) {
 						Color:       1,
 						Place: func(ui.Element) widgets.Placement {
 							_ = a.sig.fly.Get()
-							t := textmorph.Unit(f.q)
+							t := f.portraitProgress()
 							cur := ui.Rect{
 								X: textmorph.Lerp(f.src.X, f.dst.X, t),
 								Y: textmorph.Lerp(f.src.Y, f.dst.Y, t),
@@ -817,7 +890,12 @@ func (a *App) artistFlyOverlay(_ ui.Element) {
 							if f.dst.W > 0 {
 								sc = cur.W / f.dst.W
 							}
+							var effect ui.ElementEffect
+							if f.fromReplay() {
+								effect = a.replayCoverMask(f.src).effect(t, sc)
+							}
 							return widgets.Placement{
+								Effect: effect,
 								X:      cur.X - f.dst.X,
 								Y:      cur.Y - f.dst.Y,
 								Scale:  sc,
