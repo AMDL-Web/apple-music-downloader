@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/SyngUp/amcore-hiro-go/player"
@@ -673,8 +674,11 @@ func replayRankColumn(rank int) {
 }
 
 func (a *App) replaySongRow(periodID string, year int, storefront string, e domain.ReplayEntry, idx int) {
-	canPlay := a.Player != nil && a.Player.Enabled() && e.Item.ID != "" && !e.Item.Unavailable
 	hit := a.replayMediaHit(e.Item, storefront)
+	rankText := ""
+	if e.Rank > 0 {
+		rankText = strconv.Itoa(e.Rank)
+	}
 
 	ui.Column().Key(fmt.Sprintf("song-%d-%s", idx, e.Item.ID)).Style(
 		style.Width(style.Fill),
@@ -690,20 +694,21 @@ func (a *App) replaySongRow(periodID string, year int, storefront string, e doma
 			style.Hover(style.Background(adaptiveInk.Fg.Alpha(0.055))),
 		)
 		row.Children(func() {
-			// Fixed numeric rank column (U-12: never replaced by a play icon).
-			replayRankColumn(e.Rank)
-			a.replayArtwork(e.Item, 40, radiusInner, periodID, year, "")
-			// Title & artist metadata (click plays full lossless track when playable).
-			body := ui.ButtonBase().Label(e.Item.Name).Style(
-				style.Grow(1), style.Shrink(1), style.MinWidth(0),
-				style.Direction(style.Vertical), style.Justify(style.Center), style.Gap(2),
-				style.Align(style.Start),
-				style.When(func() bool { return canPlay }, uikit.StPointerCursor),
+			// Rank column unified with album track rows: swaps to play/pause on
+			// row hover, focus-within, touch, or while currently playing.
+			a.playerRankSlot(
+				rankText,
+				e.Item.ID,
+				fmt.Sprintf("replay:%s:%d", periodID, idx),
+				func() bool { return !e.Item.Unavailable },
+				func() { a.playReplaySong(e.Item, storefront) },
 			)
-			if canPlay {
-				body.OnClick(func() { a.playReplaySong(e.Item, storefront) })
-			}
-			body.Children(func() {
+			a.replayArtwork(e.Item, 40, radiusInner, periodID, year, "")
+			// Keep Replay's two-line title + artist/peak-month layout.
+			ui.Column().Style(
+				style.Grow(1), style.Shrink(1), style.MinWidth(0),
+				style.Justify(style.Center), style.Gap(2), style.Align(style.Start),
+			).Children(func() {
 				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Gap(6), style.MinWidth(0)).Children(func() {
 					ui.Text(e.Item.Name).Style(
 						uikit.StRowTitle,
@@ -728,25 +733,13 @@ func (a *App) replaySongRow(periodID string, year int, storefront string, e doma
 				}
 			})
 
-			// Right-aligned tabular play count.
-			if e.PlayCount > 0 {
-				uikit.MetaText(locales.ReplayCountPlays(e.PlayCount), 12).Style(
-					style.TextColor(adaptiveInk.Muted),
-					style.NoShrink(true),
-				)
-			}
-
-			// Hover-revealed one-shot Play & Download controls (U-12).
-			ui.Row().Style(style.Gap(6), style.Align(style.Center), style.NoShrink(true)).Children(func() {
-				if canPlay {
-					playBtn := ui.ButtonBase().Key("play-" + e.Item.ID).
-						Label(locales.ReplayActionPlayFull()).
-						Tooltip(locales.ReplayActionPlayFull()).
-						Style(uikit.StTrackDownloadBtn)
-					playBtn.OnClick(func() { a.playReplaySong(e.Item, storefront) })
-					playBtn.Children(func() {
-						ui.Icon(icPlayerPlay).Style(style.FontSize(12), style.TextColor(adaptiveInk.Fg))
-					})
+			// Right-aligned tabular play count + single album-style download action.
+			ui.Row().Style(style.Gap(16), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+				if e.PlayCount > 0 {
+					uikit.MetaText(locales.ReplayCountPlays(e.PlayCount), 12).Style(
+						style.TextColor(adaptiveInk.Muted),
+						style.NoShrink(true),
+					)
 				}
 				if hit.URL != "" {
 					done := e.Item.Resource != nil && (e.Item.Resource.SongState == domain.AudioDone || e.Item.Resource.State == domain.RecordComplete)
@@ -768,11 +761,27 @@ func (a *App) replaySongRow(periodID string, year int, storefront string, e doma
 						Tooltip(dlLabel).
 						Style(
 							uikit.StTrackDownloadBtn,
-							style.When(func() bool { return done }, style.Opacity(0.9)),
+							style.Dynamic(func() style.Attr {
+								if a.isPhone() {
+									return style.Of(
+										style.Width(38), style.Height(38),
+										style.Background(adaptiveInk.Raise2),
+										style.Opacity(1),
+									)
+								}
+								if a.isTouch() {
+									return style.Opacity(0.85)
+								}
+								if done {
+									return style.Opacity(0.9)
+								}
+								return style.Attr{}
+							}),
+							ui.Animate(&ui.Transition{Opacity: true, Animation: ui.Animation{Duration: 120 * time.Millisecond, Ease: ui.EaseOut}}),
 						)
 					dlBtn.OnClick(func() { a.downloadReplayMedia(e.Item, storefront) })
 					dlBtn.Children(func() {
-						ui.Icon(dlIcon).Style(style.FontSize(13), style.TextColor(dlCol))
+						ui.Icon(dlIcon).Style(style.FontSize(14), style.TextColor(dlCol))
 					})
 				}
 			})

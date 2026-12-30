@@ -1194,6 +1194,76 @@ func (a View) PlayerNumber(number ui.Element, id string, index int, item string,
 	a.playerNumberWithKind(number, id, index, item, false, playable)
 }
 
+// PlayerRankSlot mounts a centered rank/track number overlaid with the album
+// track row's play/pause control in the exact same slot. Rows with taller
+// artwork (such as Replay Top Songs) inherit identical hover/focus/playing
+// behavior without hardcoding a vertical offset.
+func (a View) PlayerRankSlot(rankText, id, entry string, playable func() bool, play func()) {
+	p := a.Player()
+	canPlay := func() bool {
+		return p != nil && p.Enabled() && IsPlayableSongID(id) && (playable == nil || playable())
+	}
+	current := func() bool { return p != nil && p.MatchesTrack(id, entry, true) }
+	playing := func() bool { return current() && p.PlayingSignal.Get() }
+	ui.Box().Style(
+		s.Width(uikit.TrackNumber), s.Height(uikit.TrackControl),
+		s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+	).Children(func() {
+		if rankText != "" {
+			n := uikit.Mono(rankText, 12).Style(
+				s.TextColor(uitheme.AdaptiveInk.Faint),
+				s.Width(uikit.TrackNumber), s.TextAlign(s.Center),
+			)
+			n.Style(
+				s.When(canPlay, s.GroupHover(s.Opacity(0)), s.GroupFocusWithin(s.Opacity(0))),
+				s.When(func() bool { return canPlay() && a.IsTouch() }, s.Opacity(0)),
+				s.When(func() bool { return canPlay() && current() }, s.Opacity(0)),
+			)
+		}
+		ui.Show(canPlay, func() {
+			hovered := ui.NewSignal(false)
+			b := ui.ButtonBase().Key("play-"+id).Style(
+				s.Position(s.Absolute), s.Top(0), s.Left(0),
+				s.Width(uikit.TrackControl), s.Height(uikit.TrackControl),
+				s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
+				s.Opacity(0), s.GroupHover(s.Opacity(1)), s.GroupFocusWithin(s.Opacity(1)),
+				s.When(a.IsTouch, s.Opacity(.86)), s.When(current, s.Opacity(1)),
+			)
+			b.OnHover(hovered.Set)
+			b.Label(func() string {
+				if playing() {
+					return locales.PlayerPause()
+				}
+				return locales.PlayerPlay()
+			}).OnClick(func() {
+				if current() {
+					p.Toggle()
+				} else if play != nil {
+					play()
+				}
+			})
+			iconColor := func() s.Color {
+				if current() {
+					return uitheme.AdaptiveInk.Accent
+				}
+				if hovered.Get() {
+					return uitheme.AdaptiveInk.Fg
+				}
+				return uitheme.AdaptiveInk.Muted
+			}
+			b.Children(func() {
+				icon := func() *ui.SVG {
+					if playing() {
+						return uitheme.IcPlayerPause
+					}
+					return uitheme.IcPlayerPlay
+				}
+				ui.Icon(icon).Style(s.FontSize(14), s.TextColor(iconColor))
+			})
+		})
+	})
+}
+
 // MatchesTrack reports whether the currently playing track corresponds to
 // (id, entry). When playback was started without a container occurrence key
 // (e.g. single song from Search or Recognize), it matches by catalog track ID

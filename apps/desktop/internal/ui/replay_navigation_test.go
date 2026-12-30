@@ -76,6 +76,19 @@ func TestReplayReturnsToShelf(t *testing.T) {
 	}
 }
 
+func selectReplayPeriodDropdown(t *testing.T, tt *ui.Tester, optionLabel string) {
+	t.Helper()
+	trigger, ok := tt.AccessNamed(locales.ReplaySectionYearInReview())
+	if !ok || trigger.Bounds.Empty() {
+		t.Fatalf("missing Replay period dropdown %q", locales.ReplaySectionYearInReview())
+	}
+	tt.ClickAt(trigger.Bounds.Center())
+	tt.Frame()
+	if err := tt.Click(optionLabel); err != nil {
+		t.Fatalf("click Replay period option %q: %v", optionLabel, err)
+	}
+}
+
 func TestReplayCachedPeriodFollowsTabDirection(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -87,9 +100,7 @@ func TestReplayCachedPeriodFollowsTabDirection(t *testing.T) {
 		year, value string
 		dir         float32
 	}{{"2026", "10,093", -1}, {"2025", "12,345", 1}} {
-		if err := tt.Click(tc.year); err != nil {
-			t.Fatal(err)
-		}
+		selectReplayPeriodDropdown(t, tt, tc.year)
 		var positions []float32
 		for range 32 {
 			tt.Frame()

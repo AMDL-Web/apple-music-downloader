@@ -109,10 +109,10 @@ func (a *App) replayPeriodDirection(prevID, nextID string) int {
 	prevYear := parseReplayPeriodYear(prevID)
 	nextYear := parseReplayPeriodYear(nextID)
 	if prevID == "all-time" && nextID != "all-time" {
-		return 1
+		return -1
 	}
 	if nextID == "all-time" && prevID != "all-time" {
-		return -1
+		return 1
 	}
 	if prevYear > 0 && nextYear > 0 && prevYear != nextYear {
 		// Years are laid out descending left-to-right (e.g. 2026 then 2025).

@@ -10,8 +10,12 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/listening"
+	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
@@ -1038,18 +1042,18 @@ func TestReplayDashboardLoadingSkeletonGeometryParity(t *testing.T) {
 	}
 
 	// Phase 2: Index resolves while year-2026 period & months are still loading.
-	// Year segmented strip swaps in at the exact same Y & height, while month
-	// skeleton stays mounted so the hero never collapses upward by 38px.
+	// Year dropdown swaps in at the exact same Y & height on Library's toolbar,
+	// while month skeleton stays mounted so the hero never collapses upward.
 	release(&closeOnce.idx, indexGate)
 	until(func() bool {
-		_, hasSeg := elBounds("replay-period-scroll")
+		_, hasSeg := elBounds("replay-period-select")
 		return hasSeg
 	})
 	tt.Frame()
 
-	segLoaded, ok := elBounds("replay-period-scroll")
+	segLoaded, ok := elBounds("replay-period-select")
 	if !ok {
-		t.Fatal("replay-period-scroll not mounted after index load")
+		t.Fatal("replay-period-select not mounted after index load")
 	}
 	assertNear("period strip Y (skeleton vs loaded)", segLoad.Y, segLoaded.Y, 1)
 	assertNear("period strip H (skeleton vs loaded)", segLoad.H, segLoaded.H, 1)
@@ -1141,4 +1145,98 @@ func TestReplayDashboardLoadingSkeletonGeometryParity(t *testing.T) {
 	assertNear("all-time hero top Y (skeleton vs loaded)", allTimeHeroLoad.Y, allTimeHeroLoaded.Y, 2)
 	assertNear("all-time hero height (skeleton vs loaded)", allTimeHeroLoad.H, allTimeHeroLoaded.H, 0)
 	assertNear("shelf origin (all-time vs year)", allTimeHeroLoaded.Y+allTimeHeroLoaded.H, heroLoaded.Y+heroLoaded.H, 0)
+}
+
+func TestReplayDefaultsToLatestConcreteYearAndOrdersAllTimeLast(t *testing.T) {
+	t.Parallel()
+	a, _ := newTestApp(mode.Settings{})
+	a.Store.SetReplayAccount("cn")
+	idx := &domain.ReplayIndex{
+		AccountID:       "cn",
+		DefaultPeriodID: "all-time",
+		HasAllTime:      true,
+		Years:           []int{2019, 2026, 2024},
+		Items: []domain.ReplayIndexItem{
+			{ID: "all-time", Period: "all-time", Name: "All Time"},
+			{ID: "year-2026", Period: "year", Year: 2026, Name: "2026"},
+			{ID: "year-2024", Period: "year", Year: 2024, Name: "2024"},
+		},
+	}
+	a.Store.Replay.Index = store.ReplayIndexState{Loaded: true, Data: idx}
+	if got := a.activeReplayPeriodID(); got != "year-2026" {
+		t.Fatalf("activeReplayPeriodID() = %q, want latest concrete year %q", got, "year-2026")
+	}
+	tabs := buildReplayPeriodTabs(idx)
+	if len(tabs) != 4 {
+		t.Fatalf("buildReplayPeriodTabs len = %d, want 4 (%+v)", len(tabs), tabs)
+	}
+	wantIDs := []string{"year-2026", "year-2024", "year-2019", "all-time"}
+	for i, want := range wantIDs {
+		if tabs[i].id != want {
+			t.Fatalf("tabs[%d].id = %q, want %q (all=%+v)", i, tabs[i].id, want, tabs)
+		}
+	}
+}
+
+func TestReplaySongRowPlacesPlayInRankColumnAndSingleDownloadOnRight(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(mode.Settings{})
+	p := NewPlayback()
+	p.Available.Set(true)
+	playedID := ""
+	p.Play = func(tracks []listening.Track, start listening.Start) {
+		if len(tracks) > 0 {
+			playedID = tracks[0].ID
+		}
+		p.Begin(tracks, start)
+	}
+	a.Player = p
+	entry := domain.ReplayEntry{
+		Rank:      1,
+		PlayCount: 1126,
+		PeakMonth: 1,
+		Item: domain.ReplayMediaRef{
+			ID:         "1554851996",
+			Type:       "songs",
+			Name:       "crossing field",
+			ArtistName: "LiSA",
+			URL:        "https://music.apple.com/cn/song/crossing-field/1554851996",
+		},
+	}
+	tt := ui.NewTester(func() {
+		a.attachCtx(ui.Current())
+		ui.Column().Style(style.Width(style.Fill), style.Padding(16)).Children(func() {
+			a.replaySongRow("year-2026", 2026, "cn", entry, 0)
+		})
+	}, 960, 120)
+	defer tt.Close()
+	tt.Frame()
+
+	if _, dup := tt.AccessNamed(locales.ReplayActionPlayFull()); dup {
+		t.Fatal("replaySongRow should not mount a separate right-hand play button")
+	}
+	playNode, ok := tt.AccessNamed(locales.PlayerPlay())
+	if !ok || playNode.Bounds.Empty() {
+		t.Fatalf("missing rank-slot play button (%q)", locales.PlayerPlay())
+	}
+	dlNode, ok := tt.AccessNamed(locales.ActionDownload())
+	if !ok || dlNode.Bounds.Empty() {
+		t.Fatalf("missing right-hand download button (%q)", locales.ActionDownload())
+	}
+	titleRect, ok := tt.Find("crossing field")
+	if !ok {
+		t.Fatal("missing song title text")
+	}
+	if playNode.Bounds.X+playNode.Bounds.W > titleRect.X {
+		t.Fatalf("play button %+v must sit left of cover/title %+v (rank column)", playNode.Bounds, titleRect)
+	}
+	if dlNode.Bounds.X <= titleRect.X {
+		t.Fatalf("download button %+v must sit right of title %+v", dlNode.Bounds, titleRect)
+	}
+	tt.ClickAt(playNode.Bounds.Center())
+	tt.Frame()
+	if playedID != "1554851996" {
+		t.Fatalf("clicking rank-slot play button played %q, want %q", playedID, "1554851996")
+	}
 }

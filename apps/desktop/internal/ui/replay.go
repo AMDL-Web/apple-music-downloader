@@ -45,6 +45,27 @@ func (a *App) activeReplayAccount() string {
 	return ""
 }
 
+func latestReplayYearPeriodID(idx *domain.ReplayIndex) string {
+	if idx == nil {
+		return ""
+	}
+	bestYear := 0
+	for _, y := range idx.Years {
+		if y > bestYear {
+			bestYear = y
+		}
+	}
+	for _, it := range idx.Items {
+		if it.Year > bestYear {
+			bestYear = it.Year
+		}
+	}
+	if bestYear > 0 {
+		return fmt.Sprintf("year-%d", bestYear)
+	}
+	return ""
+}
+
 func (a *App) activeReplayPeriodID() string {
 	if id := strings.TrimSpace(a.replay.periodID); id != "" {
 		return id
@@ -56,14 +77,15 @@ func (a *App) activeReplayPeriodID() string {
 	if idx == nil {
 		return ""
 	}
+	// Default to the latest concrete year (e.g. year-2026) rather than All Time.
+	if latest := latestReplayYearPeriodID(idx); latest != "" {
+		return latest
+	}
 	if id := strings.TrimSpace(idx.DefaultPeriodID); id != "" {
 		return id
 	}
 	if len(idx.Items) > 0 {
 		return strings.TrimSpace(idx.Items[0].ID)
-	}
-	if len(idx.Years) > 0 {
-		return fmt.Sprintf("year-%d", idx.Years[0])
 	}
 	if idx.HasAllTime {
 		return "all-time"
@@ -408,7 +430,7 @@ func (a *App) replayView() {
 				return style.Padding(0, padX(), a.pageBottomInset()+36, padX())
 			}),
 		).Children(func() {
-			ui.Column().Style(style.Width(style.Fill), style.MaxWidth(1120), style.MinWidth(0)).Children(func() {
+			ui.Column().Style(style.Width(style.Fill), style.MinWidth(0)).Children(func() {
 				type replayModeKey struct {
 					offline     bool
 					unavailable bool
@@ -586,7 +608,6 @@ func (a *App) replayShareHeaderAction() {
 	}, func(p *domain.ReplayPeriod) {
 		if p != nil && (p.ListenTimeInMinutes > 0 || p.TopSongs != nil || p.TopArtists != nil) {
 			button(buttonPlain, locales.ReplayShare(), icUpload).Key("replay-share-btn").
-				Style(style.Radius(radiusFull), style.Padding(0, 14)).
 				OnClick(func() { a.openReplayShare(p.ID, p.Period) })
 		}
 	})
@@ -626,10 +647,6 @@ func buildReplayPeriodTabs(idx *domain.ReplayIndex) []replayPeriodTab {
 			hasAllTime = true
 		}
 	}
-	if hasAllTime {
-		tabs = append(tabs, replayPeriodTab{id: "all-time", label: locales.ReplayAllTime()})
-		seen["all-time"] = true
-	}
 	years := slices.Clone(idx.Years)
 	for _, it := range idx.Items {
 		if it.Year > 0 && !slices.Contains(years, it.Year) {
@@ -646,7 +663,7 @@ func buildReplayPeriodTabs(idx *domain.ReplayIndex) []replayPeriodTab {
 		tabs = append(tabs, replayPeriodTab{id: id, label: strconv.Itoa(y), year: y})
 	}
 	for _, it := range idx.Items {
-		if it.ID == "" || seen[it.ID] {
+		if it.ID == "" || it.ID == "all-time" || strings.EqualFold(it.Period, "all-time") || seen[it.ID] {
 			continue
 		}
 		seen[it.ID] = true
@@ -656,115 +673,141 @@ func buildReplayPeriodTabs(idx *domain.ReplayIndex) []replayPeriodTab {
 		}
 		tabs = append(tabs, replayPeriodTab{id: it.ID, label: lbl, year: it.Year})
 	}
+	if hasAllTime && !seen["all-time"] {
+		tabs = append(tabs, replayPeriodTab{id: "all-time", label: locales.ReplayAllTime()})
+		seen["all-time"] = true
+	}
 	return tabs
 }
 
-func (a *App) replayPeriodStrip() {
-	ui.Column().Style(style.Width(style.Fill), style.Gap(10), style.Padding(8, 0, 6, 0)).Children(func() {
-		// Top segmented period strip: All Time, 2026, 2025, 2024...
-		type periodSegKey struct {
-			account string
-			tabKey  string
-			loading bool
+// replayPeriodSelect renders the year/All-Time dropdown on Library's segmented
+// row so Replay shares the same compact toolbar height without stacking three
+// capsule bars vertically.
+func (a *App) replayPeriodSelect() {
+	c := ui.Current()
+	type selectKey struct {
+		account string
+		ids     string
+		locale  string
+		loading bool
+		hidden  bool
+	}
+	ui.DynamicOn(func() selectKey {
+		_ = a.sig.revConn.Get()
+		_ = a.sig.revServer.Get()
+		_ = a.sig.revReplay.Get()
+		_ = a.sig.revReplayUI.Get()
+		loc := c.Locale()
+		if a.Store == nil || a.Store.Client() == nil || a.Store.Conn.Phase == client.Offline || !a.Store.ReplayAvailable() {
+			return selectKey{hidden: true, locale: loc}
 		}
-		ui.DynamicOn(func() periodSegKey {
-			_ = a.sig.revReplay.Get()
-			acct := a.activeReplayAccount()
-			if a.Store == nil {
-				return periodSegKey{account: acct}
+		if replayContentSection(a.replay.section) != "" {
+			return selectKey{hidden: true, locale: loc}
+		}
+		acct := a.activeReplayAccount()
+		idxSt := a.Store.Replay.Index
+		if idxSt.Data == nil {
+			if (idxSt.Loading || !idxSt.Loaded) && idxSt.Err == "" {
+				return selectKey{account: acct, loading: true, locale: loc}
 			}
-			idxSt := a.Store.Replay.Index
-			if idxSt.Data == nil {
-				return periodSegKey{account: acct, loading: (idxSt.Loading || !idxSt.Loaded) && idxSt.Err == ""}
-			}
-			tabs := buildReplayPeriodTabs(idxSt.Data)
-			var sb strings.Builder
-			for _, t := range tabs {
-				sb.WriteString(t.id)
-				sb.WriteByte(',')
-			}
-			return periodSegKey{account: acct, tabKey: sb.String()}
-		}, func(pk periodSegKey) {
-			if pk.tabKey == "" {
-				if pk.loading {
-					sk := uikit.Skeleton(392, uikit.GroupRow).Key("replay-period-seg-skeleton").Style(
-						style.Height(func() style.Length {
-							if uikit.PhoneLayout() {
-								return style.Px(38)
-							}
-							return style.Px(uikit.GroupRow)
-						}),
-						style.MaxWidth(style.Percent(100)),
-						style.Radius(radiusFull),
-					)
-					a.noteReplayLayoutEl("replay-period-seg-skeleton", sk)
-				}
-				return
-			}
-			if a.Store == nil || a.Store.Replay.Index.Data == nil {
-				return
-			}
-			tabs := buildReplayPeriodTabs(a.Store.Replay.Index.Data)
-			if len(tabs) == 0 {
-				return
-			}
-			labels := make([]string, len(tabs))
-			for i, t := range tabs {
-				labels[i] = t.label
-			}
-			findIdx := func() int {
-				cur := a.activeReplayPeriodID()
-				if cur == "all-time" {
-					for i, t := range tabs {
-						if t.id == "all-time" {
-							return i
+			return selectKey{hidden: true, locale: loc}
+		}
+		tabs := buildReplayPeriodTabs(idxSt.Data)
+		var sb strings.Builder
+		for _, t := range tabs {
+			sb.WriteString(t.id)
+			sb.WriteByte(',')
+		}
+		return selectKey{account: acct, ids: sb.String(), locale: loc}
+	}, func(sk selectKey) {
+		if sk.hidden {
+			return
+		}
+		if sk.ids == "" {
+			if sk.loading {
+				el := uikit.Skeleton(116, 30).Key("replay-period-seg-skeleton").Style(
+					style.Height(func() style.Length {
+						if uikit.PhoneLayout() {
+							return style.Px(40)
 						}
-					}
-				}
-				curYear := parseReplayPeriodYear(cur)
-				for i, t := range tabs {
-					if t.id == cur || (curYear > 0 && t.year == curYear) {
-						return i
-					}
-				}
-				return 0
+						return style.Px(30)
+					}),
+					style.Radius(radiusControl),
+				)
+				a.noteReplayLayoutEl("replay-period-seg-skeleton", el)
 			}
-			selSig := ui.NewSignal(findIdx())
-			ui.Watch(func() string {
-				_ = a.sig.revReplayUI.Get()
-				_ = a.sig.revReplay.Get()
-				return a.activeReplayPeriodID()
-			}, func(_, _ string) {
-				if idx := findIdx(); selSig.Peek() != idx {
-					selSig.Set(idx)
+			return
+		}
+		if a.Store == nil || a.Store.Replay.Index.Data == nil {
+			return
+		}
+		tabs := buildReplayPeriodTabs(a.Store.Replay.Index.Data)
+		if len(tabs) == 0 {
+			return
+		}
+		choices := make([]uikit.SettingsChoice, len(tabs))
+		maxLabelW := float32(0)
+		for i, t := range tabs {
+			choices[i] = uikit.SettingsChoice{Value: t.id, Label: t.label}
+			if w := c.ShapeText(t.label, style.Of(style.FontSize(12.5), style.SingleLine(true)), 0).Width; w > maxLabelW {
+				maxLabelW = w
+			}
+		}
+		width := min(float32(168), max(float32(108), maxLabelW+44))
+		resolveValue := func() string {
+			cur := a.activeReplayPeriodID()
+			if cur == "all-time" {
+				for _, t := range tabs {
+					if t.id == "all-time" {
+						return t.id
+					}
 				}
-			})
-			ui.Watch(selSig.Get, func(sel, _ int) {
-				if sel < 0 || sel >= len(tabs) {
-					return
+			}
+			curYear := parseReplayPeriodYear(cur)
+			for _, t := range tabs {
+				if t.id == cur || (curYear > 0 && t.year == curYear) {
+					return t.id
 				}
-				want := tabs[sel]
-				cur := a.activeReplayPeriodID()
-				if want.id == cur {
-					return
-				}
-				if want.year > 0 && parseReplayPeriodYear(cur) == want.year && strings.HasPrefix(cur, "month-") {
-					// Never overwrite an active monthly period back to full-year when the
-					// year tab is already highlighted; users return via the Full Year pill.
-					return
-				}
-				a.selectReplayPeriod(want.id, true)
-			})
-			a.replayDateStrip("replay-period-scroll", locales.ReplaySectionYearInReview(), selSig, func() (ui.Element, []ui.Element) {
-				names := make([]func() string, len(labels))
-				for i, label := range labels {
-					names[i] = func() string { return label }
-				}
-				return uikit.BuildSegments("replay-period-seg", selSig, names, nil, nil, nil, uikit.SegmentSlide)
-			})
+			}
+			return tabs[0].id
+		}
+		valSig := ui.NewSignal(resolveValue())
+		ui.Watch(func() string {
+			_ = a.sig.revReplayUI.Get()
+			_ = a.sig.revReplay.Get()
+			return a.activeReplayPeriodID()
+		}, func(_, _ string) {
+			if want := resolveValue(); valSig.Peek() != want {
+				valSig.Set(want)
+			}
 		})
+		ui.Watch(valSig.Get, func(sel, _ string) {
+			if sel == "" {
+				return
+			}
+			cur := a.activeReplayPeriodID()
+			if sel == cur {
+				return
+			}
+			if y := parseReplayPeriodYear(sel); y > 0 && parseReplayPeriodYear(cur) == y && strings.HasPrefix(cur, "month-") {
+				return
+			}
+			a.selectReplayPeriod(sel, true)
+		})
+		trigger := uikit.SettingsSelect("replay-period-select", locales.ReplaySectionYearInReview(), width, valSig, choices)
+		trigger.Style(style.Height(func() style.Length {
+			if uikit.PhoneLayout() {
+				return style.Px(40)
+			}
+			return style.Px(30)
+		}))
+		a.noteReplayLayoutEl("replay-period-select", trigger)
+	})
+}
 
-		// Secondary 28px sub-range strip directly beneath the period bar:
+func (a *App) replayPeriodStrip() {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(8), style.Padding(4, 0, 6, 0)).Children(func() {
+		// Secondary 28px sub-range strip directly beneath the Library toolbar:
 		//   - Yearly / Monthly: Full Year + Jan..Dec month selector pills
 		//   - All Time: active year-span scope pill (e.g. "2019–2026") so
 		//     switching between All Time and Yearly produces 0px vertical shift

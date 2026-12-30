@@ -110,7 +110,7 @@ func (a *App) replaySummary(p *domain.ReplayPeriod, idx *domain.ReplayIndex, id 
 						ui.Text(moods).Style(s.FontSize(13), s.TextColor(adaptiveInk.Muted), s.SingleLine(true), s.Ellipsis("…"), s.Shrink(1))
 					}
 				})
-				ui.Row().Style(s.Height(76), s.Width(s.Fill), s.Gap(10), s.Padding(14, 0, 0, 0), s.Align(s.Start)).Children(func() {
+				ui.Row().Style(s.Height(76), s.Width(s.Fill), s.MaxWidth(760), s.Gap(10), s.Padding(14, 0, 0, 0), s.Align(s.Start)).Children(func() {
 					count := len(stats)
 					if p == nil {
 						count = 4

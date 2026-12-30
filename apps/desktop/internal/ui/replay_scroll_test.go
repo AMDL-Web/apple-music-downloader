@@ -172,8 +172,8 @@ func TestReplayShelfPreservesGestureDirectionAcrossMomentum(t *testing.T) {
 	}
 }
 
-// Both date rows need a mouse route to their off-screen choices. The
-// controls must release their own space once the original row fits.
+// The month date row needs a mouse route to its off-screen choices on narrow
+// viewports, and must release its pager room once the full row fits.
 func TestReplayDateStripsRevealCurrentPeriodAndReleasePagerRoom(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -188,12 +188,9 @@ func TestReplayDateStripsRevealCurrentPeriodAndReleasePagerRoom(t *testing.T) {
 	}
 	a.Store.Replay.Months[2026] = store.ReplayMonthsState{Loaded: true, Year: 2026, Data: months}
 	a.replay.periodID = "month-2026-12"
-	var years, monthStrip ui.Element
+	var monthStrip ui.Element
 	replayLayoutProbes.Store(a, func(key string, el ui.Element) {
-		switch key {
-		case "replay-period-scroll":
-			years = el
-		case "replay-month-scroll":
+		if key == "replay-month-scroll" {
 			monthStrip = el
 		}
 	})
@@ -207,27 +204,18 @@ func TestReplayDateStripsRevealCurrentPeriodAndReleasePagerRoom(t *testing.T) {
 		tt.Frame()
 	}
 	tt.Advance(time.Second)
-	period, month := years.ScrollLayout(), monthStrip.ScrollLayout()
+	month := monthStrip.ScrollLayout()
 	tt.Frame()
 	if v := month.Peek(); v.MaxX <= 0 || v.X < v.MaxX-1 {
 		t.Fatalf("selected December was clipped: %+v", v)
 	}
-	yearBtn := locales.ReplaySectionYearInReview() + " · " + locales.ReplayScrollRight()
 	monthBtn := locales.ReplaySectionMonthlyHighlights() + " · " + locales.ReplayScrollLeft()
-	click := func(name string) {
-		t.Helper()
-		btn, ok := tt.AccessNamed(name)
-		if !ok || btn.Disabled || btn.Bounds.Empty() {
-			t.Fatalf("missing enabled %q", name)
-		}
-		tt.ClickAt(btn.Bounds.Center())
-		tt.Advance(time.Second)
+	btn, ok := tt.AccessNamed(monthBtn)
+	if !ok || btn.Disabled || btn.Bounds.Empty() {
+		t.Fatalf("missing enabled %q", monthBtn)
 	}
-	click(yearBtn)
-	if period.Peek().X <= 1 || month.Peek().X <= 1 || a.activeReplayPeriodID() != "month-2026-12" {
-		t.Fatal("paging the year strip altered the selected period or the months")
-	}
-	click(monthBtn)
+	tt.ClickAt(btn.Bounds.Center())
+	tt.Advance(time.Second)
 	if month.Peek().X >= month.Peek().MaxX-1 {
 		t.Fatal("mouse could not reach earlier months")
 	}
@@ -241,9 +229,6 @@ func TestReplayDateStripsRevealCurrentPeriodAndReleasePagerRoom(t *testing.T) {
 	tt.Resize(1120, 200)
 	tt.Advance(time.Second)
 	tt.Frame()
-	if _, ok := tt.AccessNamed(yearBtn); ok {
-		t.Fatal("year pager remained after resize")
-	}
 	if _, ok := tt.AccessNamed(monthBtn); ok {
 		t.Fatal("month pager remained after resize")
 	}

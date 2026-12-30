@@ -226,22 +226,19 @@ func TestReplayDirectionCoversYearsMonthsAllTimeChartAndRoute(t *testing.T) {
 			monthStripMounts++
 		case "replay-header":
 			headerEl = el
-		case "replay-period-scroll":
+		case "replay-period-select":
 			segEl = el
 		}
 		mu.Unlock()
 	})
 	t.Cleanup(func() { replayLayoutProbes.Delete(a) })
 
-	// 1) Year 2026 -> All Time (leftward, -1) -> Year 2026 (rightward, +1).
-	if err := tt.Click(locales.ReplayAllTime()); err != nil {
-		t.Fatal(err)
-	}
-	assertDirectionalSlide(t, tt, "98,765", -1, "2026 -> all-time")
-	if err := tt.Click("2026"); err != nil {
-		t.Fatal(err)
-	}
-	assertDirectionalSlide(t, tt, "10,093", 1, "all-time -> 2026")
+	// 1) Year 2026 -> All Time (rightward, +1) -> Year 2026 (leftward, -1) in
+	// [2026, 2025, ..., All Time] dropdown order.
+	selectReplayPeriodDropdown(t, tt, locales.ReplayAllTime())
+	assertDirectionalSlide(t, tt, "98,765", 1, "2026 -> all-time")
+	selectReplayPeriodDropdown(t, tt, "2026")
+	assertDirectionalSlide(t, tt, "10,093", -1, "all-time -> 2026")
 
 	// Capture baseline month strip mount count & header bounds after returning to 2026.
 	mu.Lock()
@@ -297,9 +294,9 @@ func TestReplayDirectionCoversYearsMonthsAllTimeChartAndRoute(t *testing.T) {
 	a.ApplyRoute(Route{Kind: RouteReplay, ID: "year-2025"}, true)
 	assertDirectionalSlide(t, tt, "12,345", 1, "route 2026 -> 2025")
 	a.ApplyRoute(Route{Kind: RouteReplay, ID: "all-time"}, true)
-	assertDirectionalSlide(t, tt, "98,765", -1, "route 2025 -> all-time")
+	assertDirectionalSlide(t, tt, "98,765", 1, "route 2025 -> all-time")
 	a.ApplyRoute(Route{Kind: RouteReplay, ID: "month-2026-11"}, true)
-	assertDirectionalSlide(t, tt, "5,101", 1, "route all-time -> month-2026-11")
+	assertDirectionalSlide(t, tt, "5,101", -1, "route all-time -> month-2026-11")
 	a.ApplyRoute(Route{Kind: RouteReplay, ID: "year-2026"}, true)
 	assertDirectionalSlide(t, tt, "10,093", -1, "route month-2026-11 -> year-2026")
 }
@@ -315,9 +312,7 @@ func TestReplayReducedMotionAndPageMotionFalseSettleImmediately(t *testing.T) {
 
 	assertInstant := func(label, clickTarget, wantText string) {
 		t.Helper()
-		if err := tt.Click(clickTarget); err != nil {
-			t.Fatalf("%s: click %q: %v", label, clickTarget, err)
-		}
+		selectReplayPeriodDropdown(t, tt, clickTarget)
 		first, ok := tt.Find(wantText)
 		if !ok {
 			t.Fatalf("%s: %q missing on first frame", label, wantText)
@@ -429,9 +424,7 @@ func TestReplayColdLoadSingleDirectionalSwitchAndNoUnrelatedRemount(t *testing.T
 	// 2) Cold load 2026 -> 2025: directional slide runs ONCE (to skeleton), NOT a second time when data arrives.
 	st.ScrollTo(0, 0)
 	tt.Advance(200 * time.Millisecond)
-	if err := tt.Click("2025"); err != nil {
-		t.Fatal(err)
-	}
+	selectReplayPeriodDropdown(t, tt, "2025")
 	if active, _, offsetX := a.replay.dashSlide.Eval(a.PageMotion); !active || offsetX <= 0.5 {
 		t.Fatalf("cold switch 2026->2025 should start rightward slide onto skeleton, got active=%v offsetX=%.2f", active, offsetX)
 	}

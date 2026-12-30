@@ -482,15 +482,15 @@ func (a *App) appleList() {
 						uikit.Segmented("apple", f.appleSig, appleTabs, nil)
 					})
 				}).Style(style.Width(style.Fill))
-				ui.Show(func() bool {
-					return !a.isLibraryReplayTracked() || a.libraryMultiAccountCount() >= 2
-				}, func() {
-					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
-						ui.Show(func() bool { return !a.isLibraryReplayTracked() }, func() {
-							a.appleFilterFieldWith(curFilter, filterCache)
-						})
-						a.appleAccounts()
+				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
+					ui.DynamicOn(a.isLibraryReplayTracked, func(inReplay bool) {
+						if inReplay {
+							a.replayPeriodSelect()
+							return
+						}
+						a.appleFilterFieldWith(curFilter, filterCache)
 					})
+					a.appleAccounts()
 				})
 			})
 			return
@@ -498,7 +498,11 @@ func (a *App) appleList() {
 		ui.Row().Style(style.Padding(0, libraryPadX, 10, libraryPadX), style.ZIndex(1), style.Gap(8), style.Align(style.Center)).Children(func() {
 			uikit.Segmented("apple", f.appleSig, appleTabs, nil)
 			ui.Spacer()
-			ui.Show(func() bool { return !a.isLibraryReplayTracked() }, func() {
+			ui.DynamicOn(a.isLibraryReplayTracked, func(inReplay bool) {
+				if inReplay {
+					a.replayPeriodSelect()
+					return
+				}
 				a.appleFilterFieldWith(curFilter, filterCache)
 			})
 			a.appleAccounts()
