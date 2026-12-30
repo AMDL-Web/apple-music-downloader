@@ -324,6 +324,7 @@ func ThemeFromTokens(k *Tokens, scrollbarAlpha float32) *ui.Theme {
 	t.AccentHover, t.AccentPressed = k.Accent.Mix(k.Fg, 0.12), k.Accent.Mix(k.Ink, 0.15)
 	t.Danger, t.Warning, t.Success = k.Bad, k.Warn, k.OK
 	t.Selection, t.Focus = k.AccentSoft, k.Accent
+	t.MenuHighlight, t.MenuHighlightText = t.SurfaceHover, t.Text
 	t.Inverse, t.InverseText = k.Pill, k.PillInk
 	t.Radius, t.FontSize = RadiusControl, 13
 	t.Scrollbar, t.ScrollbarWidth = k.Fg.Alpha(scrollbarAlpha), ScrollThumb

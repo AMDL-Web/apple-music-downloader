@@ -1579,6 +1579,8 @@ func gpuDiffRoleName(r ui.AccessRole) string {
 		return "region"
 	case ui.RoleProgress:
 		return "progress"
+	case ui.RoleStatus:
+		return "status"
 	case ui.RoleText:
 		return "text"
 	default:
@@ -1623,6 +1625,7 @@ func evaluateGPUDiffInvariants(tt *ui.Tester, opts gpuDiffCaptureOpts, nodes []g
 		{"owned-write", tt.OwnedWrites()},
 		{"store-write", tt.StoreWrites()},
 		{"static-effect", tt.StaticEffects()},
+		{"disposed-memo", tt.DisposedMemos()},
 	} {
 		if len(diag.sites) > 0 {
 			issues = append(issues, gpuDiffInvariantIssue{Kind: diag.kind, Message: fmt.Sprintf("%d MyGo diagnostics, first at %s", len(diag.sites), filepath.Base(diag.sites[0]))})

@@ -119,3 +119,14 @@ for index in (0, -512 + 296):
 `], { cwd, encoding: 'utf8', env: { PATH: process.env.PATH, PYTHONPATH: action } });
   assert.equal(result.status, 0, result.stderr);
 });
+
+test('package.py merges mygo_nowebview into GOFLAGS without clobbering existing tags', options, () => {
+  const result = spawnSync('python3', ['-B', '-c', `
+from package import with_build_tag
+assert with_build_tag("", "mygo_nowebview") == "-tags=mygo_nowebview"
+assert with_build_tag("-tags=e2e", "mygo_nowebview") == "-tags=e2e,mygo_nowebview"
+assert with_build_tag("-trimpath -tags=e2e,foo -mod=readonly", "mygo_nowebview") == "-trimpath -mod=readonly -tags=e2e,foo,mygo_nowebview"
+assert with_build_tag("--tags=mygo_nowebview", "mygo_nowebview") == "-tags=mygo_nowebview"
+`], { encoding: 'utf8', env: { PATH: process.env.PATH, PYTHONPATH: action } });
+  assert.equal(result.status, 0, result.stderr);
+});

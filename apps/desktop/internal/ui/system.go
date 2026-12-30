@@ -63,7 +63,7 @@ func (a *App) statusBoard(widthFn func() float32) {
 		reduceMotion bool
 	}
 	ui.DynamicOn(func() boardLayoutKey {
-		_ = a.sig.revServer.Get()
+		_ = a.sig.revStatus.Get()
 		_ = a.sig.revConn.Get()
 		width := widthFn()
 		ready := !sv.Read.IsZero()
@@ -217,7 +217,7 @@ func (a *App) healthCard(sv *store.Server, span int) ui.Element {
 		hasFailed bool
 	}
 	healthMemo := ui.NewMemo(func() healthState {
-		_ = a.sig.revServer.Get()
+		_ = a.sig.revStatus.Get()
 		_ = a.sig.revConn.Get()
 		hs := healthState{
 			word:      locales.StatusAllGood(),
@@ -352,7 +352,7 @@ func (a *App) workersCard(sv *store.Server, span int) ui.Element {
 		samples    [12]int
 	}
 	wm := ui.NewMemo(func() workersSnap {
-		_ = a.sig.revServer.Get()
+		_ = a.sig.revStatus.Get()
 		if sv.System == nil {
 			return workersSnap{loadFailed: sv.SystemErr != "" || (sv.Health == nil && sv.HealthErr != "")}
 		}
@@ -451,7 +451,7 @@ func (a *App) downloadedCard(sv *store.Server, span int) ui.Element {
 		days       [store.StatsDays]int
 	}
 	dm := ui.NewMemo(func() dlStatsSnap {
-		_ = a.sig.revServer.Get()
+		_ = a.sig.revStatus.Get()
 		if sv.Stats == nil {
 			return dlStatsSnap{loadFailed: sv.StatsErr != "" || (sv.Health == nil && sv.HealthErr != "")}
 		}
@@ -567,7 +567,7 @@ func (a *App) filesCard(sv *store.Server, span int) ui.Element {
 		tempFree   int64
 	}
 	fm := ui.NewMemo(func() filesSnap {
-		_ = a.sig.revServer.Get()
+		_ = a.sig.revStatus.Get()
 		var fs filesSnap
 		if sv.System == nil {
 			fs.loadFailed = sv.SystemErr != "" || (sv.Health == nil && sv.HealthErr != "")
@@ -650,7 +650,7 @@ func (a *App) accountCard(sv *store.Server, span int) ui.Element {
 		accSummary string
 	}
 	am := ui.NewMemo(func() accountSnap {
-		_ = a.sig.revServer.Get()
+		_ = a.sig.revStatus.Get()
 		w := sv.Wrapper
 		st := uikit.AccountState(w, sv.WrapperErr)
 		if w != nil && w.Ready && settingsui.AllLocalAccountsDisabled(sv.Accounts, w) {
@@ -733,7 +733,7 @@ func (a *App) syncCard(sv *store.Server, span int) ui.Element {
 		foot       string
 	}
 	sm := ui.NewMemo(func() syncSnap {
-		_ = a.sig.revServer.Get()
+		_ = a.sig.revStatus.Get()
 		l := sv.Sync
 		if l == nil {
 			return syncSnap{loadFailed: sv.SyncErr != "" || (sv.Health == nil && sv.HealthErr != "")}
@@ -798,7 +798,7 @@ func (a *App) hooksCard(sv *store.Server, span int) ui.Element {
 	}
 	hm := ui.NewMemo(func() hooksSnap {
 		_ = a.sig.revHooks.Get()
-		_ = a.sig.revServer.Get()
+		_ = a.sig.revStatus.Get()
 		h := sv.Hooks
 		if h == nil {
 			return hooksSnap{loadFailed: sv.HooksErr != "" || (sv.Health == nil && sv.HealthErr != "")}
