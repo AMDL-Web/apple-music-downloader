@@ -81,7 +81,7 @@ func (a *App) replayShareDialog() {
 			a.noteReplayLayoutEl("replay-share-poster", poster)
 			poster.Children(func() {
 				widgets.ShowSoftShadowStatic(widgets.SoftShadow{OffsetY: 12, Blur: 38, Radius: radiusCover, Color: s.RGBA(0, 0, 0, .36)})
-				ui.Box().Style(replayFill(), s.Background(adaptiveInk.Dialog), s.Radius(radiusCover), s.Overflow(s.Clip)).Children(a.replaySharePoster)
+				ui.Box().Style(replayFill(), s.Background(adaptiveInk.Dialog), s.Radius(radiusCover), s.Overflow(s.Clip)).Children(func() { a.replaySharePoster(width) })
 			})
 			a.replayShareActions(width.Get)
 		})
@@ -98,7 +98,7 @@ func replayShareTint(el ui.Element, tint s.Color) {
 	})
 }
 
-func (a *App) replaySharePoster() {
+func (a *App) replaySharePoster(width ui.Reader[float32]) {
 	type state struct{ url, err string }
 	ui.DynamicOn(func() state {
 		_ = a.sig.revReplayUI.Get()
@@ -116,8 +116,10 @@ func (a *App) replaySharePoster() {
 		var img *ui.Signal[ui.ImageSource]
 		if st.url != "" && a.Art != nil {
 			var release func()
-			c := ui.Current()
-			img, release = a.Art.HoldPoster(st.url, int(a.replayPosterWidth(c)*c.Scale().Get()))
+			// Only precompute mip levels for the initial display. Resizing
+			// redraws this same full-resolution hold at the live scale.
+			fit := int(width.Peek() * ui.Current().Scale().Peek())
+			img, release = a.Art.HoldPoster(st.url, fit)
 			if release != nil {
 				ui.OnCleanup(release)
 			}
