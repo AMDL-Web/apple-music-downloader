@@ -2,6 +2,7 @@ package media
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
@@ -13,6 +14,7 @@ const (
 	// unusual multichannel/large batches instead of pinning them across tracks.
 	maxFLACWorkerBuffer  = 2 << 20
 	maxFLACEncoderFrames = 1 << 30
+	maxIdleFLACWorkers   = 8
 )
 
 type flacEncoderKey struct {
@@ -26,13 +28,71 @@ func (k flacEncoderKey) newEncoder() (*flacpcm.FrameEncoder, error) {
 	})
 }
 
-// Pool complete workers so the codec keys travel with their scratch space.
-// Check keys on checkout instead of keeping an unbounded map of pools indexed
-// by arbitrary sample rates and decoder cookies.
-var flacWorkerPool = sync.Pool{New: func() any { return new(flacWorkerResult) }}
+// Keep a single bounded stack across formats and CPUs. Codec keys travel with
+// the scratch buffers and are checked on checkout.
+var flacWorkerPool flacWorkerCache
+
+type flacWorkerCache struct {
+	mu   sync.Mutex
+	idle [maxIdleFLACWorkers]*flacWorkerResult
+	n    int
+
+	canaries sync.Pool
+	live     int
+}
+
+func (p *flacWorkerCache) get() *flacWorkerResult {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.n == 0 {
+		return nil
+	}
+	p.n--
+	r := p.idle[p.n]
+	p.idle[p.n] = nil
+	return r
+}
+
+func (p *flacWorkerCache) put(r *flacWorkerResult) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.n < len(p.idle) {
+		p.idle[p.n] = r
+		p.n++
+	}
+	// The last closing stream always returns at least its primary worker.
+	// Refresh expiry even when that worker doesn't fit in the cache.
+	if activeFLACStreams.Load() != 0 {
+		return
+	}
+	token := p.canaries.Get()
+	if token == nil {
+		// Avoid tiny allocations, which may share another object's lifetime.
+		marker := new([32]byte)
+		p.live++
+		runtime.AddCleanup(marker, (*flacWorkerCache).expire, p)
+		token = marker
+	}
+	p.canaries.Put(token)
+}
+
+func (p *flacWorkerCache) expire() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	// sync.Pool can keep a separate token per P. A delayed cleanup from a
+	// previous idle period must not evict a newer batch's hot encoders.
+	p.live--
+	if p.live == 0 && activeFLACStreams.Load() == 0 {
+		clear(p.idle[:])
+		p.n = 0
+	}
+}
 
 func acquireFLACWorker(params ammp4.ALACParams, key flacEncoderKey) (*flacWorkerResult, error) {
-	r := flacWorkerPool.Get().(*flacWorkerResult)
+	r := flacWorkerPool.get()
+	if r == nil {
+		r = new(flacWorkerResult)
+	}
 	if err := r.prepare(params, key); err != nil {
 		releaseFLACWorker(r)
 		return nil, err
@@ -130,5 +190,5 @@ func (r *flacWorkerResult) recycle() {
 
 func releaseFLACWorker(r *flacWorkerResult) {
 	r.recycle()
-	flacWorkerPool.Put(r)
+	flacWorkerPool.put(r)
 }

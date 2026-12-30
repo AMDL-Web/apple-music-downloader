@@ -7,7 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 	flacpcm "github.com/tphakala/go-flac/pcm"
@@ -38,8 +41,167 @@ func TestResolveFLACWorkerCount(t *testing.T) {
 	}
 }
 
-// Exercise the checkout/return operations directly. sync.Pool can discard
-// any Put (including under -race), so a test cannot depend on its hit rate.
+func TestResolveFLACMaxWorkers(t *testing.T) {
+	t.Parallel()
+	procs := runtime.GOMAXPROCS(0)
+	for _, tc := range []struct{ requested, want int }{
+		{-1, min(procs, 8)}, {0, min(procs, 8)}, {1, 1}, {12, min(procs, 12)}, {procs + 1, procs},
+	} {
+		if got := resolveFLACMaxWorkers(tc.requested); got != tc.want {
+			t.Errorf("requested %d on %d CPUs: got %d workers, want %d", tc.requested, procs, got, tc.want)
+		}
+	}
+}
+
+// Runs alone so another test cannot influence the process-wide stream count.
+func TestFLACStreamsWithStaggeredPackets(t *testing.T) {
+	cfg := flacStreamConfig{sampleRate: 48000, alacParams: ammp4.ALACParams{
+		MaxSamplesPerFrame: flacEncoderBlockSize, Channels: 2, SampleSize: 16,
+	}}
+	checkActive := func(want int32) {
+		t.Helper()
+		if got := activeFLACStreams.Load(); got != want {
+			t.Fatalf("active streams = %d, want %d", got, want)
+		}
+	}
+	if w, err := newFLACStreamWriter(cfg); err == nil {
+		w.Abort()
+		t.Fatal("opened an empty output path")
+	}
+	checkActive(0)
+	open := func() *flacStreamWriter {
+		t.Helper()
+		cfg.dstPath = filepath.Join(t.TempDir(), "track.flac")
+		w, err := newFLACStreamWriter(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(w.Abort)
+		w.constrained = false
+		return w
+	}
+	packets := make([][]byte, 48)
+	pkt := buildTestALACEscapePacket(flacEncoderBlockSize, 16, 10, false)
+	for i := range packets {
+		packets[i] = pkt
+	}
+	write := func(w *flacStreamWriter, want int) {
+		t.Helper()
+		if err := w.WriteALACPackets(t.Context(), packets, int(w.frameNum), 0); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(w.workers); got != want {
+			t.Fatalf("workers = %d, want %d", got, want)
+		}
+	}
+	first := open()
+	// Make the first scheduling decision race deterministically with a
+	// second stream opening, before any parallel buffers are allocated.
+	var last *flacStreamWriter
+	streamCount := func() int32 {
+		n := activeFLACStreams.Load()
+		if last == nil {
+			last = open()
+		}
+		return n
+	}
+	if err := first.writeWave(t.Context(), packets, 0, streamCount, 8); err != nil {
+		t.Fatal(err)
+	}
+	if len(first.workers) != 1 {
+		t.Fatal("kept expanding after a second stream opened")
+	}
+	checkActive(2)
+	for range 2 {
+		write(first, 1)
+		write(last, 1)
+		checkActive(2)
+	}
+	if _, err := first.Finalize(); err != nil {
+		t.Fatal(err)
+	}
+	first.Abort()
+	if _, err := first.Finalize(); err == nil {
+		t.Fatal("finalized twice")
+	}
+	checkActive(1)
+	limit := min(runtime.GOMAXPROCS(0), 8)
+	write(last, limit)
+	// The progressive path receives the host-wide decryption budget.
+	handler := progressiveFLACSampleHandler{writer: last, opts: decryptToFlatOptions{workers: 24}}
+	if err := handler.OnSamples(t.Context(), packets, int(last.frameNum)); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(last.workers); got != limit {
+		t.Fatalf("progressive workers = %d, want %d", got, limit)
+	}
+	last.Abort()
+	last.Abort()
+	checkActive(0)
+	empty := open()
+	if _, err := empty.Finalize(); err == nil {
+		t.Fatal("finalized empty stream")
+	}
+	empty.Abort()
+	checkActive(0)
+}
+
+// Run alone to exercise the global cache through actual stream lifetimes.
+// Runtime cleanups execute outside synctest, so observe them after the bubble.
+func TestFLACWorkerCacheBoundAndIdleCleanup(t *testing.T) {
+	pool := &flacWorkerPool
+	idle := func() int {
+		pool.mu.Lock()
+		defer pool.mu.Unlock()
+		return pool.n
+	}
+	synctest.Test(t, func(t *testing.T) {
+		cfg := flacStreamConfig{sampleRate: 48000, alacParams: ammp4.ALACParams{
+			MaxSamplesPerFrame: flacEncoderBlockSize, Channels: 2, SampleSize: 16,
+		}}
+		// Drain any previous idle workers, then return more than the cap
+		// while one stream is still waiting for its next fragment.
+		var writers [maxIdleFLACWorkers + 2]*flacStreamWriter
+		for i := range writers {
+			cfg.dstPath = filepath.Join(t.TempDir(), "track.flac")
+			w, err := newFLACStreamWriter(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(w.Abort)
+			writers[i] = w
+		}
+		want := writers[maxIdleFLACWorkers-1].workers[0]
+		for _, w := range writers[:len(writers)-1] {
+			w.Abort()
+		}
+		runtime.GC()
+		runtime.GC()
+		if got := idle(); got != 8 {
+			t.Fatalf("retained %d idle workers with one active stream, want 8", got)
+		}
+		if got := pool.get(); got != want {
+			t.Fatal("did not reuse most recently cached worker")
+		}
+		releaseFLACWorker(want)
+		writers[len(writers)-1].Abort()
+	})
+	runtime.GC()
+	runtime.GC()
+	// GC queues cleanups asynchronously. Give the runtime a chance to run
+	// them without causing any further collections.
+	deadline := time.Now().Add(5 * time.Second)
+	for idle() != 0 && time.Now().Before(deadline) {
+		runtime.Gosched()
+	}
+	pool.mu.Lock()
+	defer pool.mu.Unlock()
+	if pool.n != 0 || pool.idle != [maxIdleFLACWorkers]*flacWorkerResult{} {
+		t.Fatalf("cache retained workers after idle GC: %d idle, %d canaries", pool.n, pool.live)
+	}
+}
+
+// Exercise the checkout/return operations directly, independent of cache hits.
 func TestFLACWorkerReuseAndRetirement(t *testing.T) {
 	t.Parallel()
 	params := ammp4.ALACParams{MaxSamplesPerFrame: 4096, Channels: 2, SampleSize: 16, SampleRate: 44100}
@@ -201,8 +363,8 @@ func TestFLACWorkerWavesPreserveReplayGain(t *testing.T) {
 				start := 0
 				for wave, end := range []int{16, 24, 42} {
 					if run.compete {
-						active := [...]int{1, 2, 1}[wave]
-						err = w.writeWave(t.Context(), packets[start:end], start, active, run.workers)
+						active := [...]int32{1, 2, 1}[wave]
+						err = w.writeWave(t.Context(), packets[start:end], start, func() int32 { return active }, run.workers)
 					} else {
 						err = w.WriteALACPackets(t.Context(), packets[start:end], start, run.workers)
 					}

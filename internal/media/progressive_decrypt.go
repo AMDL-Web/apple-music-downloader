@@ -172,7 +172,9 @@ func (h *progressiveFLACSampleHandler) OnSamples(ctx context.Context, samples []
 	if h.writer == nil {
 		return errors.New("progressive flac: samples arrived before init")
 	}
-	if err := h.writer.WriteALACPackets(ctx, samples, baseSampleIndex, h.opts.workers); err != nil {
+	// Decryption can use all CPUs. Only inherit a smaller limit for FLAC.
+	workers := min(h.opts.workers, maxFLACIntraTrackWorkers)
+	if err := h.writer.WriteALACPackets(ctx, samples, baseSampleIndex, workers); err != nil {
 		return fmt.Errorf("progressive flac: %w", err)
 	}
 	return nil
