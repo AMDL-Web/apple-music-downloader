@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -80,8 +81,9 @@ func resolveFLACMaxWorkers(requested int) int {
 }
 
 var (
-	flacCRC8Table  [256]uint8
-	flacCRC16Table [256]uint16
+	flacCRC8Table   [256]uint8
+	flacCRC16Table  [256]uint16
+	flacCRC16Powers [bits.UintSize]flacCRC16Matrix
 )
 
 func init() {
@@ -106,6 +108,38 @@ func init() {
 		}
 		flacCRC16Table[i] = c16
 	}
+
+	// Column j is the CRC of basis vector j after appending one zero
+	// byte. Repeated squaring gives the operators for 2^k zero bytes.
+	for j := range 16 {
+		c := uint16(1) << j
+		flacCRC16Powers[0][j] = c<<8 ^ flacCRC16Table[c>>8]
+	}
+	for k := 1; k < len(flacCRC16Powers); k++ {
+		prev := &flacCRC16Powers[k-1]
+		for j, col := range prev {
+			flacCRC16Powers[k][j] = prev.apply(col)
+		}
+	}
+}
+
+type flacCRC16Matrix [16]uint16
+
+func (m *flacCRC16Matrix) apply(c uint16) uint16 {
+	var result uint16
+	for c != 0 {
+		result ^= m[bits.TrailingZeros16(c)]
+		c &= c - 1
+	}
+	return result
+}
+
+func advanceFLACCRC16(c uint16, n int) uint16 {
+	for n != 0 {
+		c = flacCRC16Powers[bits.TrailingZeros(uint(n))].apply(c)
+		n &= n - 1
+	}
+	return c
 }
 
 func flacCRC8(p []byte) uint8 {
@@ -213,7 +247,12 @@ func rewriteFLACFrameNumber(frame []byte, oldNum, newNum uint64, dst []byte) ([]
 	dst[newExtEnd] = flacCRC8(dst[:newExtEnd])
 	bodyLen := len(frame) - 2 - (extEnd + 1)
 	copy(dst[newExtEnd+1:newExtEnd+1+bodyLen], frame[extEnd+1:len(frame)-2])
-	crc16 := flacCRC16(dst[:outLen-2])
+	// The encoder already checksummed the frame (RFC 9639 §9.3). With
+	// zero initial CRC the unchanged body cancels by linearity, even
+	// when the two headers (including their CRC-8s) differ in length.
+	oldCRC := binary.BigEndian.Uint16(frame[len(frame)-2:])
+	delta := flacCRC16(frame[:extEnd+1]) ^ flacCRC16(dst[:newExtEnd+1])
+	crc16 := oldCRC ^ advanceFLACCRC16(delta, bodyLen)
 	binary.BigEndian.PutUint16(dst[outLen-2:outLen], crc16)
 	return dst, nil
 }
