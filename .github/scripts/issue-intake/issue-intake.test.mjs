@@ -38,11 +38,13 @@ import {
   REPO_FULL_NAME,
   buildDeterministicOpId,
   buildHideSpamTarget,
+  buildPiCustomModelsConfig,
   countBotReplies,
   detectHarm,
   detectMaliciousAttackComment,
   detectSecrets,
   extractIssueImageUrls,
+  extractVideoFramesAtTimestamps,
   fetchTrustedIssueImages,
   hasExistingOpComment,
   hasIntakeOptOutCheckbox,
@@ -1082,24 +1084,28 @@ test('review-gate: blocks do-not-merge label and enforces human maintainer appro
   );
 });
 
-test('multimodal issue images: extracts trusted GitHub attachments, blocks SSRF/untrusted redirects, and validates PNG magic bytes', async () => {
+test('multimodal issue images and videos: extracts bare GitHub asset URLs, blocks SSRF, and decodes video contact sheets via ffmpeg', async () => {
   const sampleMd = [
     '<img width="1305" height="823" alt="image" src="https://github.com/user-attachments/assets/f02d4a3c-14e1-43ed-86a9-1d74200e013a" />',
     '![evil](https://evil.example.com/ssrf.png)',
     '![local](http://127.0.0.1:8080/secret.png)',
     '![md](https://user-images.githubusercontent.com/12345/shot.png)',
+    'Please see:\n\nhttps://github.com/user-attachments/assets/a8020e73-037d-45f0-a6ec-f0e2d0cdbfa1',
   ].join('\n');
 
-  const urls = extractIssueImageUrls(sampleMd, 4);
+  const urls = extractIssueImageUrls(sampleMd, 6);
   assert.deepEqual(urls, [
     'https://user-images.githubusercontent.com/12345/shot.png',
     'https://github.com/user-attachments/assets/f02d4a3c-14e1-43ed-86a9-1d74200e013a',
+    'https://github.com/user-attachments/assets/a8020e73-037d-45f0-a6ec-f0e2d0cdbfa1',
   ]);
 
   const tinyPng = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
     'base64',
   );
+  const fakeMp4 = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00, 0x00, 0x02, 0x00]);
+  const tmpVideoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'amdl-intake-vid-test-'));
 
   const fetchImpl = async (url) => {
     const parsed = new URL(String(url));
@@ -1111,8 +1117,19 @@ test('multimodal issue images: extracts trusted GitHub attachments, blocks SSRF/
         },
       });
     }
-    if (parsed.hostname === 'github-production-user-asset-6210df.s3.amazonaws.com') {
+    if (parsed.hostname === 'github.com' && parsed.pathname.startsWith('/user-attachments/assets/a8020e73')) {
+      return new Response('', {
+        status: 302,
+        headers: {
+          location: 'https://github-production-user-asset-6210df.s3.amazonaws.com/300701323/a8020e73.mp4',
+        },
+      });
+    }
+    if (parsed.hostname === 'github-production-user-asset-6210df.s3.amazonaws.com' && parsed.pathname.endsWith('.png')) {
       return new Response(tinyPng, { status: 200, headers: { 'content-type': 'image/png' } });
+    }
+    if (parsed.hostname === 'github-production-user-asset-6210df.s3.amazonaws.com' && parsed.pathname.endsWith('.mp4')) {
+      return new Response(fakeMp4, { status: 200, headers: { 'content-type': 'video/mp4' } });
     }
     if (parsed.hostname === 'user-images.githubusercontent.com' && parsed.pathname === '/12345/evil-redirect.png') {
       return new Response('', {
@@ -1126,27 +1143,71 @@ test('multimodal issue images: extracts trusted GitHub attachments, blocks SSRF/
     return new Response('not found', { status: 404 });
   };
 
-  const fetched = await fetchTrustedIssueImages(
-    [
-      'https://github.com/user-attachments/assets/f02d4a3c-14e1-43ed-86a9-1d74200e013a',
-      'https://user-images.githubusercontent.com/12345/evil-redirect.png',
-      'https://user-images.githubusercontent.com/12345/not-image.png',
-      'https://evil.example.com/blocked.png',
-    ],
-    { fetchImpl },
-  );
+  try {
+    const fetched = await fetchTrustedIssueImages(
+      [
+        'https://github.com/user-attachments/assets/f02d4a3c-14e1-43ed-86a9-1d74200e013a',
+        'https://github.com/user-attachments/assets/a8020e73-037d-45f0-a6ec-f0e2d0cdbfa1',
+        'https://user-images.githubusercontent.com/12345/evil-redirect.png',
+        'https://user-images.githubusercontent.com/12345/not-image.png',
+        'https://evil.example.com/blocked.png',
+      ],
+      {
+        fetchImpl,
+        videoDir: tmpVideoDir,
+        extractVideoImpl: () => ({
+          mode: 'sheet',
+          videoMeta: { durationSec: 12.0, width: 1920, height: 1080, codec: 'h264', fps: 30, bytes: fakeMp4.length },
+          timestamps: [0.96, 3.0, 5.04, 7.08, 9.12, 11.04],
+          images: [{ type: 'image', data: Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString('base64'), mimeType: 'image/jpeg' }],
+        }),
+      },
+    );
 
-  assert.equal(fetched.images.length, 1);
-  assert.equal(fetched.images[0].type, 'image');
-  assert.equal(fetched.images[0].mimeType, 'image/png');
-  assert.equal(fetched.images[0].data, tinyPng.toString('base64'));
-  assert.deepEqual(fetched.loadedUrls, [
-    'https://github.com/user-attachments/assets/f02d4a3c-14e1-43ed-86a9-1d74200e013a',
-  ]);
-  assert.deepEqual(
-    fetched.skipped.map((s) => s.reason),
-    ['redirect_untrusted_host', 'invalid_image_magic', 'untrusted_source_url'],
-  );
+    assert.equal(fetched.images.length, 2);
+    assert.equal(fetched.images[0].type, 'image');
+    assert.equal(fetched.images[0].mimeType, 'image/png');
+    assert.equal(fetched.images[0].data, tinyPng.toString('base64'));
+    assert.equal(fetched.images[1].mimeType, 'image/jpeg');
+    assert.equal(fetched.videos.length, 1);
+    assert.equal(fetched.videos[0].index, 1);
+    assert.equal(fetched.videos[0].videoMeta.durationSec, 12.0);
+    assert.ok(fs.existsSync(fetched.videos[0].localPath));
+    assert.deepEqual(fetched.loadedUrls, [
+      'https://github.com/user-attachments/assets/f02d4a3c-14e1-43ed-86a9-1d74200e013a',
+      'https://github.com/user-attachments/assets/a8020e73-037d-45f0-a6ec-f0e2d0cdbfa1',
+    ]);
+    assert.deepEqual(
+      fetched.skipped.map((s) => s.reason),
+      ['redirect_untrusted_host', 'invalid_image_magic', 'untrusted_source_url'],
+    );
+
+    // Real ffmpeg smoke check on a synthetic 2-second clip (when ffmpeg is installed)
+    let hasFfmpeg = false;
+    try {
+      execFileSync('ffmpeg', ['-version'], { stdio: 'ignore', timeout: 5_000 });
+      hasFfmpeg = true;
+    } catch {
+      hasFfmpeg = false;
+    }
+    if (hasFfmpeg) {
+      const realClip = path.join(tmpVideoDir, 'synth.mp4');
+      execFileSync(
+        'ffmpeg',
+        ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=320x180:d=2:r=10', '-pix_fmt', 'yuv420p', '-y', realClip],
+        { timeout: 15_000 },
+      );
+      const sheetRes = extractVideoFramesAtTimestamps(realClip, { mode: 'sheet', count: 4, maxWidth: 320 });
+      assert.equal(sheetRes.mode, 'sheet');
+      assert.equal(sheetRes.images.length, 1);
+      assert.equal(sheetRes.images[0].mimeType, 'image/jpeg');
+      const framesRes = extractVideoFramesAtTimestamps(realClip, { timestamps: [0.2, 1.1], maxWidth: 480 });
+      assert.equal(framesRes.mode, 'frames');
+      assert.equal(framesRes.images.length, 2);
+    }
+  } finally {
+    fs.rmSync(tmpVideoDir, { recursive: true, force: true });
+  }
 });
 
 test('pr-merged visual evidence: allows only path-scoped AMDL R2 preview URLs', () => {
@@ -4156,17 +4217,24 @@ test('release baseline: separates formal Latest release from prerelease RCs, sup
   assert.equal(errFallback, null);
 });
 
-test('Vertex REST defaults to gemini-helium without temperature while Pi Layer 1 simple target stays on gemini-4-hydrogen', async () => {
+test('Vertex REST and Pi Layer 1 simple target both use gemini-helium with compat flags', async () => {
   assert.equal(DEFAULT_GEMINI_MODEL, 'gemini-helium');
-  assert.equal(DEFAULT_PI_SIMPLE_MODEL, 'gemini-4-hydrogen');
+  assert.equal(DEFAULT_PI_SIMPLE_MODEL, 'gemini-helium');
   assert.deepEqual(resolveAnalyzeTarget('simple'), {
-    analyzeModel: 'gemini-4-hydrogen',
+    analyzeModel: 'gemini-helium',
     analyzeThinking: 'medium',
   });
   assert.deepEqual(resolveAnalyzeTarget('complex'), {
     analyzeModel: COMPLEX_GEMINI_MODEL,
     analyzeThinking: 'medium',
   });
+
+  const piModels = buildPiCustomModelsConfig();
+  const helium = piModels.providers['google-vertex'].models.find((m) => m.id === 'gemini-helium');
+  assert.ok(helium);
+  assert.equal(helium.compat.thinkingConfig, 'level');
+  assert.equal(helium.compat.requiresToolCallId, true);
+  assert.equal(helium.compat.supportsStrictMode, true);
 
   let capturedUrl = '';
   let capturedBody = null;
