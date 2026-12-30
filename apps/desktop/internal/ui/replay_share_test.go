@@ -94,6 +94,7 @@ func TestReplaySharePosterAndActionsStayAligned(t *testing.T) {
 			setTestLocale(t, lang)
 			a, tt, until := replayNavRichFixture(t, nil)
 			tt.SetLocale(lang)
+			tt.SetScale(2)
 			tt.SetReduceMotion(true)
 			var poster, bar ui.Element
 			replayLayoutProbes.Store(a, func(key string, el ui.Element) {
@@ -126,7 +127,8 @@ func TestReplaySharePosterAndActionsStayAligned(t *testing.T) {
 				if p.W*16 != p.H*9 || p.X != b.X || p.W != b.W || b.Y <= p.Y+p.H || p.Y < 0 || b.Y+b.H > size.Height {
 					t.Fatalf("misaligned or cropped at %v: poster %v, bar %v", size, p, b)
 				}
-				var start, end float32
+				var first, last ui.Rect
+				var end float32
 				for _, name := range []string{locales.ReplayShare(), locales.ActionCopyLink(), locales.ActionClose()} {
 					v, ok := tt.AccessByRole(ui.RoleButton, name)
 					box := v.Bounds
@@ -134,12 +136,32 @@ func TestReplaySharePosterAndActionsStayAligned(t *testing.T) {
 						t.Fatalf("clipped or overlapping %q at %v: %v, bar %v", name, size, box, b)
 					}
 					if end == 0 {
-						start = box.X
+						first = box
 					}
-					end = box.X + box.W
+					last, end = box, box.X+box.W
 				}
-				if start-b.X != b.X+b.W-end || start-b.X != 8 {
-					t.Fatalf("asymmetric control padding at %v: left %v, right %v", size, start-b.X, b.X+b.W-end)
+				assertConcentricCapsuleInsets(t, "share actions", b, first, last)
+				if first.X-b.X != 8 || last.W != last.H {
+					t.Fatalf("incorrect inset or non-circular close at %v: %v %v %v", size, b, first, last)
+				}
+				// Inspect the painted contours, as for the home search field.
+				// A fixed card radius can pass every layout check above.
+				scene := tt.Scene()
+				for name, box := range map[string]ui.Rect{"actions": b, "share": first, "close": last} {
+					scale := scene.Scale
+					pixels := ui.Rect{X: box.X * scale, Y: box.Y * scale, W: box.W * scale, H: box.H * scale}
+					found := false
+					for _, op := range scene.Ops {
+						if op.Radii[0] == 0 || ui.Rect(op.Rect) != pixels {
+							continue
+						}
+						assertCapsuleCorners(t, name, pixels, op.Radii)
+						found = true
+						break
+					}
+					if !found {
+						t.Errorf("no rounded fill for %s at %v", name, box)
+					}
 				}
 			}
 			share, _ := tt.AccessByRole(ui.RoleButton, locales.ReplayShare())

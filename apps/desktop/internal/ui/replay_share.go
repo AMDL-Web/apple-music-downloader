@@ -153,11 +153,17 @@ func (a *App) replaySharePoster(width ui.Reader[float32]) {
 }
 
 func (a *App) replayShareActions(width func() float32) {
+	// Match the single-line home field. The end caps, button wells and
+	// shadow share the same centers, including on the compact icon row.
+	const (
+		barRadius = replayShareActionsHeight / 2
+		wellSize  = replayShareActionsHeight - 2*padField
+	)
 	c := ui.Current()
 	bar := ui.Box().Key("replay-share-actions").Style(s.Width(s.Fill), s.Height(replayShareActionsHeight))
 	a.noteReplayLayoutEl("replay-share-actions", bar)
 	bar.Children(func() {
-		widgets.ShowSoftShadowStatic(widgets.SoftShadow{OffsetY: 8, Blur: 24, Radius: radiusCard, Color: s.RGBA(0, 0, 0, .22)})
+		widgets.ShowSoftShadowStatic(widgets.SoftShadow{OffsetY: 8, Blur: 24, Radius: barRadius, Color: s.RGBA(0, 0, 0, .22)})
 		// Only the bar samples the backdrop. Keep all input elements alive
 		// when appearance, transparency preferences or the theme change.
 		ui.DynamicOn(func() bool {
@@ -165,7 +171,7 @@ func (a *App) replayShareActions(width func() float32) {
 			_ = a.sig.revThemeDraft.Get()
 			return a.wallpaperCards() && !c.Preferences().ReduceTransparency
 		}, func(translucent bool) {
-			bg := ui.Box().PassThrough(true).Style(replayFill(), s.Radius(radiusCard))
+			bg := ui.Box().PassThrough(true).Style(replayFill(), s.Radius(barRadius))
 			if translucent && runtime.GOOS != "js" {
 				bg.Style(s.Overflow(s.Clip)).Material(glass.Glass{}).Children(func() {
 					// The reel is dark even when the toolbar uses light ink tokens.
@@ -183,7 +189,7 @@ func (a *App) replayShareActions(width func() float32) {
 				bg.Style(s.Background(adaptiveInk.Dialog))
 			}
 		})
-		ui.Row().Style(replayFill(), s.Padding(8), s.Gap(6), s.Align(s.Center)).Children(func() {
+		ui.Row().Style(replayFill(), s.Padding(padField), s.Gap(6), s.Align(s.Center)).Children(func() {
 			off := func() bool {
 				_ = a.sig.revReplayUI.Get()
 				return a.Act == nil || a.replay.shareURL == ""
@@ -201,7 +207,7 @@ func (a *App) replayShareActions(width func() float32) {
 					label = ""
 				}
 				uikit.Button(uikit.ButtonPill, label, icUpload).Key("replay-share-open").Label(locales.ReplayShare()).Tooltip(locales.ReplayShare()).
-					Style(s.Grow(1), s.Height(s.Fill), s.Padding(0, 10), s.Radius(radiusCard-8)).Disabled(off).OnClick(func() {
+					Style(s.Grow(1), s.Height(s.Fill), s.Padding(0, 10), s.Radius(wellSize/2)).Disabled(off).OnClick(func() {
 					if !off() {
 						a.Act.OpenURL(a.replay.shareURL)
 					}
@@ -216,7 +222,7 @@ func (a *App) replayShareActions(width func() float32) {
 						visible = ""
 					}
 					uikit.ButtonRooms(buttonPlain, visible, ic, false, locales.ActionCopyLink(), locales.ActionCopied()).Key("replay-share-copy").Label(text).Tooltip(text).
-						Style(s.Grow(1), s.Height(s.Fill), s.Padding(0, 6), s.Radius(radiusCard-8), s.BorderWidth(0), s.Background(s.Transparent), s.Hover(s.Background(adaptiveInk.Wash))).Disabled(off).OnClick(func() {
+						Style(s.Grow(1), s.Height(s.Fill), s.Padding(0, 6), s.Radius(wellSize/2), s.BorderWidth(0), s.Background(s.Transparent), s.Hover(s.Background(adaptiveInk.Wash))).Disabled(off).OnClick(func() {
 						if off() {
 							return
 						}
@@ -230,7 +236,7 @@ func (a *App) replayShareActions(width func() float32) {
 				})
 			})
 			button(buttonPlain, "", icCross).Key("replay-share-close-x").Label(locales.ActionClose()).Tooltip(locales.ActionClose()).
-				Style(s.Width(40), s.Height(s.Fill), s.Radius(radiusCard-8), s.BorderWidth(0), s.Padding(0), s.Background(adaptiveInk.Wash), s.Hover(s.Background(adaptiveInk.Track))).
+				Style(s.Width(wellSize), s.Height(s.Fill), s.Radius(wellSize/2), s.BorderWidth(0), s.Padding(0), s.Background(adaptiveInk.Wash), s.Hover(s.Background(adaptiveInk.Track))).
 				OnClick(a.closeReplayShare)
 		})
 	})
