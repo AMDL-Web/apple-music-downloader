@@ -181,6 +181,7 @@ func TestPlayerRetryAfterSessionExit(t *testing.T) {
 // This test publishes to the process-wide Now Playing module.
 func TestNowPlayingLastTrackGainsNextWithoutMoving(t *testing.T) {
 	defer mygo.NowPlaying.Clear()
+	ui.TakeTurn(t)
 	p := appui.NewPlayback()
 	a := &App{view: &appui.App{Player: p}, log: slog.New(slog.DiscardHandler)}
 	p.Begin([]listening.Track{{ID: "1", Title: "One"}, {ID: "2", Title: "Two"}}, listening.Start{Index: 1})
@@ -348,6 +349,7 @@ func TestPlayerVolumeDragCannotStarveTransport(t *testing.T) {
 // This test publishes to the process-wide Now Playing module.
 func TestRemoteToggleDuringLoad(t *testing.T) {
 	defer mygo.NowPlaying.Clear()
+	ui.TakeTurn(t)
 	logs := newClientLogging(filepath.Join(t.TempDir(), "desktop.jsonl"))
 	defer logs.Close()
 	p := appui.NewPlayback()

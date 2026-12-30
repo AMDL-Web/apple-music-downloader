@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/transfer"
+	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
 	appui "amdl/apps/desktop/internal/ui"
@@ -70,6 +71,7 @@ func TestClipboardDataText(t *testing.T) {
 
 func TestApplySettingsPersistsChannelSwitchAfterDownload(t *testing.T) {
 	t.Parallel()
+	ui.TakeTurn(t)
 	dir := t.TempDir()
 	s := mode.DefaultSettings()
 	s.Mode = mode.Remote
