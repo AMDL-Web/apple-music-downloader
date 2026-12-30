@@ -178,3 +178,17 @@ func TestLogRoutesWithoutRetention(t *testing.T) {
 		}
 	}
 }
+
+func TestSystemInfoReportsEffectiveDownloadCapacity(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Download.MaxParallelDownloads = 16
+	cfg.Download.DownloadsDir, cfg.Download.TempDir = t.TempDir(), t.TempDir()
+	server := newServer(t, Deps{Config: config.NewStore(cfg), DownloadCapacity: 4})
+	if got := server.buildSystemInfo().Pools.Downloads; got != 4 {
+		t.Fatalf("runtime downloads = %d, want 4", got)
+	}
+	if got := server.currentConfig().Download.MaxParallelDownloads; got != 16 {
+		t.Fatalf("configured downloads changed to %d", got)
+	}
+}

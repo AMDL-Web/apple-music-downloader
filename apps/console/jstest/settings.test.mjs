@@ -926,11 +926,14 @@ test('localAccountMissing and fieldDisabled gate local-account-only fields in re
     'download.music_video_audio',
     'download.music_video_embed_subtitles',
     'download.music_video_subtitle_files',
-    'download.music_video_path_format',
   ]) {
     assert.equal(fieldDisabled(key, v, { noLocalAccount: true }), true, key);
     assert.equal(fieldDisabled(key, v, { noLocalAccount: false }), false, key);
   }
+  assert.equal(fieldDisabled('download.music_video_path_format', v, { noLocalAccount: true }), false);
+  const mvPathField = FIELDS.find((f) => f.key === 'download.music_video_path_format');
+  assert.equal(mvPathField.section, 'files');
+  assert.equal(mvPathField.group, 'names');
   assert.equal(fieldDisabled('download.quality_priority', v, { noLocalAccount: true }), false);
 });
 

@@ -305,12 +305,33 @@ func TestMusicVideoSettingsLockedWithoutLocalAccount(t *testing.T) {
 		"download.music_video_audio",
 		"download.music_video_embed_subtitles",
 		"download.music_video_subtitle_files",
-		"download.music_video_path_format",
 	}
 	for _, key := range mvKeys {
 		if !a.fieldOff(fieldDef(key)) {
 			t.Fatalf("%s: expected disabled without local account", key)
 		}
+	}
+	if a.fieldOff(fieldDef("download.music_video_path_format")) {
+		t.Fatal("download.music_video_path_format lives in Storage & files and should remain enabled without local account")
+	}
+	if _, ok := settingsui.FieldsByKey(settingsui.FieldsOf("music_video"))["download.music_video_path_format"]; ok {
+		t.Fatal("music_video section should not own download.music_video_path_format")
+	}
+	var fileNameKeys []string
+	for _, f := range settingsui.FieldsOf("files") {
+		if f.Group == "File names" {
+			fileNameKeys = append(fileNameKeys, f.Key)
+		}
+	}
+	wantFileNameKeys := []string{
+		"download.library_path_format",
+		"download.playlist_path_format",
+		"download.station_path_format",
+		"download.music_video_path_format",
+		"download.disc_folder_format",
+	}
+	if !slices.Equal(fileNameKeys, wantFileNameKeys) {
+		t.Fatalf("files File names fields = %v, want %v", fileNameKeys, wantFileNameKeys)
 	}
 	if !tt.HasText(locales.SettingsRequiresLocalAccount()) {
 		t.Fatalf("missing MV local-account notice %q", locales.SettingsRequiresLocalAccount())
@@ -342,7 +363,6 @@ func TestMusicVideoSettingsLockedWithoutLocalAccount(t *testing.T) {
 		"download.music_video_audio",
 		"download.music_video_embed_subtitles",
 		"download.music_video_subtitle_files",
-		"download.music_video_path_format",
 	} {
 		if a.fieldOff(fieldDef(key)) {
 			t.Fatalf("%s: expected enabled after local login", key)
@@ -350,6 +370,20 @@ func TestMusicVideoSettingsLockedWithoutLocalAccount(t *testing.T) {
 	}
 	if btn, ok := tt.AccessByRole(ui.RoleButton, locales.DrmPoolImport()); !ok || btn.Disabled {
 		t.Fatalf("DRM import button after local login = %+v (ok=%v), want enabled", btn, ok)
+	}
+
+	// Music video path template now lives in Storage & files -> File names.
+	a.GoSettings("files")
+	for range 6 {
+		tt.Frame()
+	}
+	if !tt.HasText("music-videos/Frank Ocean/Nikes.m4v") {
+		t.Fatal("files section missing music video path template example")
+	}
+	if filesHead, ok := tt.Find(locales.SettingsNavFiles()); !ok {
+		t.Fatal("missing Storage & files section heading")
+	} else if mvEx, ok := tt.Find("music-videos/Frank Ocean/Nikes.m4v"); !ok || mvEx.Y <= filesHead.Y {
+		t.Fatalf("music video path template (y=%.1f) should render inside Storage & files (head y=%.1f)", mvEx.Y, filesHead.Y)
 	}
 }
 

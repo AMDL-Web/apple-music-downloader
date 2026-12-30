@@ -495,7 +495,7 @@ func TestPressurePreservesPriorityAcrossShrink(t *testing.T) {
 					return encryptedMedia{size: 1}, nil
 				}}
 				run := func(ctx context.Context, id string) {
-					m, err := d.downloadSelectedEnhancedMediaWithBackend(ctx, backend, selectedDownloadMedia{songID: id}, "alac", "job", id, &keyPrefetch{}, noStage)
+					m, err := d.downloadSelectedEnhancedMediaWithBackend(ctx, backend, selectedDownloadMedia{songID: id}, "alac", "job", id, &keyPrefetch{}, noStage, nil)
 					if err != nil {
 						t.Error(err)
 					}

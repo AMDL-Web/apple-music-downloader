@@ -43,6 +43,9 @@ type Deps struct {
 	// in-memory retention), the two log routes answer 503
 	// feature_unavailable.
 	Logging *logging.System
+	// DownloadCapacity is the startup pool size before temporary disk pressure
+	// adjustments. Zero falls back to the configured size for other hosts.
+	DownloadCapacity int
 	// RuntimePressure samples numeric diagnostics on ZIP export only.
 	RuntimePressure func() RuntimePressure
 	Wrapper         WrapperService
@@ -102,14 +105,15 @@ type Deps struct {
 
 // Server holds the HTTP handlers; build it with New and serve Routes.
 type Server struct {
-	cfg             *config.Store
-	store           *db.Store
-	hub             *events.Hub
-	manager         *jobs.Manager
-	logger          *slog.Logger
-	logSystem       *logging.System
-	logStore        *logging.Store
-	runtimePressure func() RuntimePressure
+	cfg              *config.Store
+	store            *db.Store
+	hub              *events.Hub
+	manager          *jobs.Manager
+	logger           *slog.Logger
+	logSystem        *logging.System
+	logStore         *logging.Store
+	downloadCapacity int
+	runtimePressure  func() RuntimePressure
 	// logsOff is set when logging.buffer_size is 0: the log routes answer 503
 	// feature_unavailable with that reason.
 	logsOff      bool
@@ -239,8 +243,9 @@ func New(deps Deps) (*Server, error) {
 		cloud: deps.CloudLibrary,
 		cfg:   deps.Config, store: deps.Store, ruleSampleStore: deps.Store, hub: deps.Hub, manager: deps.Manager,
 		logger: deps.Logger, logSystem: deps.Logging,
-		runtimePressure: deps.RuntimePressure,
-		wrapper:         deps.Wrapper, quality: deps.Quality, librarySync: deps.LibrarySync, accounts: deps.Accounts, appleLibrary: deps.AppleLibrary,
+		downloadCapacity: deps.DownloadCapacity,
+		runtimePressure:  deps.RuntimePressure,
+		wrapper:          deps.Wrapper, quality: deps.Quality, librarySync: deps.LibrarySync, accounts: deps.Accounts, appleLibrary: deps.AppleLibrary,
 		catalog: deps.Catalog, accountStorefront: deps.AccountStorefront, tokens: deps.Tokens, console: deps.Console, wasmConsole: deps.WASMConsole, fontPack: deps.FontPack, hooks: deps.Hooks, rules: deps.Rules,
 		restart:           deps.Restart,
 		upgrades:          deps.Upgrades,

@@ -210,11 +210,14 @@ func FuzzRewriteFLACFrameNumber(f *testing.F) {
 			}
 			return
 		}
-		// Verify footer CRC-16 of rewritten frame.
+		// Production input comes directly from go-flac. For arbitrary fuzz
+		// input, an invalid footer must keep the same checksum error instead
+		// of silently blessing damaged payload bytes.
 		if len(rewritten) < 8 {
 			t.Fatalf("rewritten frame too short: %d", len(rewritten))
 		}
-		wantCRC16 := flacCRC16(rewritten[:len(rewritten)-2])
+		footerError := binary.BigEndian.Uint16(frame[len(frame)-2:]) ^ flacCRC16(frame[:len(frame)-2])
+		wantCRC16 := flacCRC16(rewritten[:len(rewritten)-2]) ^ footerError
 		gotCRC16 := binary.BigEndian.Uint16(rewritten[len(rewritten)-2:])
 		if gotCRC16 != wantCRC16 {
 			t.Fatalf("rewritten CRC-16 = %04x, want %04x", gotCRC16, wantCRC16)
@@ -249,7 +252,7 @@ func FuzzRewriteFLACFrameNumber(f *testing.F) {
 		origExtEnd := 4 + flacUTF8Len(oldNum) + extLen
 		if origExtEnd+3 <= len(frame) &&
 			frame[origExtEnd] == flacCRC8(frame[:origExtEnd]) &&
-			binary.BigEndian.Uint16(frame[len(frame)-2:]) == flacCRC16(frame[:len(frame)-2]) {
+			footerError == 0 {
 			var encodedOld [7]byte
 			oldLen := encodeFLACUTF8(encodedOld[:], oldNum)
 			if bytes.Equal(frame[4:4+oldLen], encodedOld[:oldLen]) {

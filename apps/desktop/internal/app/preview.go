@@ -697,6 +697,19 @@ var previewSceneRegistry = []previewScene{
 			return nil
 		},
 	},
+	{
+		ID:            "banding-prism",
+		Label:         "16. 色带门禁 · 引导页五色流光背景（默认暗态）",
+		Description:   "Static default-dark Setup render auditing five-color domain-warped prismGlow mesh for spatial and chromatic Mach rings",
+		WarmupFrames:  3,
+		ThemeOverride: "dark",
+		PresetDefault: "default",
+		Init: func(a *App) error {
+			a.store.CloseDetail()
+			a.view.Go(appui.ScreenSetup)
+			return nil
+		},
+	},
 }
 
 func parsePreviewScenes(raw string) ([]previewScene, bool, error) {

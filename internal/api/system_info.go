@@ -67,6 +67,10 @@ func (s *Server) systemInfo(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) buildSystemInfo() systemInfo {
 	cfg := s.currentConfig()
+	downloads := s.downloadCapacity
+	if downloads <= 0 {
+		downloads = max(1, cfg.Download.MaxParallelDownloads)
+	}
 	build := buildinfo.Get()
 	queue := s.manager.QueueStats()
 	dl := s.inspectDirFn()("downloads_dir", cfg.Download.DownloadsDir)
@@ -92,7 +96,7 @@ func (s *Server) buildSystemInfo() systemInfo {
 		// The pools treat a value <= 0 as 1 (limits.NewSemaphore), as the
 		// config example documents; report the size in effect.
 		Pools: systemPools{
-			Downloads:       max(1, cfg.Download.MaxParallelDownloads),
+			Downloads:       downloads,
 			Decrypts:        config.MaxParallelDecrypts,
 			WrapperRequests: config.MaxParallelWrapperRequests,
 		},
