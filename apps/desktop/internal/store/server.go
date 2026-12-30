@@ -146,27 +146,37 @@ func (sv *Server) Stale() bool {
 }
 
 // AppleLibraryOn reports whether an account has amdl copy its Apple Music
-// library, the one thing the Library screen shows.
+// library, the one thing the Library screen shows. Before authoritative
+// accounts arrive on a cold launch, it falls back to the hydrated startup
+// display projection so the sidebar entry does not pop in from hidden.
 func (s *Store) AppleLibraryOn() bool {
-	for _, a := range s.Server.Accounts {
-		if a.Enabled && a.AppleLibrary {
-			return true
+	if s.accountsConfirmed || s.Server.Accounts != nil {
+		for _, a := range s.Server.Accounts {
+			if a.Enabled && a.AppleLibrary {
+				return true
+			}
 		}
+		return false
 	}
-	return false
+	return s.shellHydrated.HasAccounts && s.shellHydrated.LibraryVisible
 }
 
 // WatchAccounts reads the accounts on first load, on SSE state_invalidated
-// beacons, or after ServerEvery while SSE is not live.
+// beacons, on bounded backoff after an initial failure, or after ServerEvery
+// while SSE is not live.
 func (s *Store) WatchAccounts() {
 	if s.client == nil || s.accountsReading || s.Server.readingDomains&DomainAccounts != 0 || s.accountOps > 0 {
 		return
 	}
+	now := s.now()
+	if !s.accountsRetryAt.IsZero() && now.Before(s.accountsRetryAt) && !s.accountsDirty {
+		return
+	}
 	if s.Conn.Phase == client.Live {
-		if !s.accountsRead.IsZero() && !s.accountsDirty {
+		if !s.accountsRead.IsZero() && !s.accountsDirty && s.accountsRetryAt.IsZero() {
 			return
 		}
-	} else if !s.accountsDirty && s.now().Sub(s.accountsRead) < ServerEvery {
+	} else if !s.accountsDirty && !s.accountsRead.IsZero() && now.Sub(s.accountsRead) < ServerEvery {
 		return
 	}
 	s.accountsReading, s.accountsDirty = true, false
@@ -178,18 +188,32 @@ func (s *Store) WatchAccounts() {
 			followUp := s.accountsDirty
 			changed := false
 			// A change on its way keeps the list it made; a failed read
-			// keeps the last one.
+			// keeps the last one and backs off without locking out Live retries.
 			if s.accountsCurrent(version) {
-				s.accountsRead = s.now()
 				if err == nil {
+					s.accountsRead = s.now()
 					next := v.Accounts
 					if next == nil {
 						next = []client.Account{}
 					}
-					if s.Server.Accounts == nil || !slices.Equal(s.Server.Accounts, next) {
+					wasConfirmed := s.AccountsConfirmed()
+					listChanged := s.Server.Accounts == nil || !slices.Equal(s.Server.Accounts, next)
+					if listChanged {
 						s.Server.Accounts = next
 						s.accountListChanged()
 						changed = true
+					}
+					s.confirmAccounts(next)
+					if !wasConfirmed {
+						s.markDirty(DirtyServer)
+						changed = true
+					}
+				} else {
+					if s.accountsRead.IsZero() || s.accountsPendingReconfirm {
+						s.noteAccountsReadFailed()
+						changed = true
+					} else {
+						s.accountsRead = s.now()
 					}
 				}
 			}

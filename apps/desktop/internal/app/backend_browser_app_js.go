@@ -67,7 +67,11 @@ func (a *App) startLocal(gen int, old *ownBackend) {
 				a.startErr = cerr.Error()
 				return
 			}
-			a.store.Connect(c)
+			if a.store.Client() == nil && a.gen == 1 {
+				a.store.AttachInitial(c)
+			} else {
+				a.store.Connect(c)
+			}
 			a.store.AutoRestart = true
 			a.attachRemotePlayer(c, true)
 		})

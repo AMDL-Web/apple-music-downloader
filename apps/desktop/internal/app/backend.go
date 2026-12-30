@@ -188,7 +188,11 @@ func (a *App) useLocal(gen int, b local.Backend, own *ownBackend, shared local.R
 		}
 		return
 	}
-	a.store.Connect(c)
+	if a.store.Client() == nil && a.gen == 1 {
+		a.store.AttachInitial(c)
+	} else {
+		a.store.Connect(c)
+	}
 	// A key saved for a restart applies at once on the backend this app runs.
 	a.store.AutoRestart = own != nil
 	if a.view != nil && a.view.Player != nil {

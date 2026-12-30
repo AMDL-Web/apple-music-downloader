@@ -526,6 +526,7 @@ func (s *Store) fetchServerDomainsForced(domains ServerDomain, markFull, force b
 					sv.FailedDomains |= DomainSystem
 				} else {
 					sv.FailedDomains &^= DomainSystem
+					s.confirmSystem(gotSystem)
 				}
 				// A remount can also retire a probe that hasn't answered yet.
 				if sv.System != nil {
@@ -562,6 +563,7 @@ func (s *Store) fetchServerDomainsForced(domains ServerDomain, markFull, force b
 					sv.FailedDomains |= DomainWrapper
 				} else {
 					sv.FailedDomains &^= DomainWrapper
+					s.confirmWrapper(gotWrapper)
 				}
 			}
 			accountsUpdated := false
@@ -570,6 +572,7 @@ func (s *Store) fetchServerDomainsForced(domains ServerDomain, markFull, force b
 					sv.Accounts = gotAccounts
 					s.accountsRead = finished
 					sv.FailedDomains &^= DomainAccounts
+					s.confirmAccounts(gotAccounts)
 					accountsUpdated = true
 				} else if gotAccountsErr {
 					sv.FailedDomains |= DomainAccounts

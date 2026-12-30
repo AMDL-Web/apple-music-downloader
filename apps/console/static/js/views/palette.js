@@ -9,6 +9,7 @@ import { focusField } from '../ui/field-focus.js';
 import { useDebounced, useMedia } from '../ui/hooks.js';
 import { useStatus } from '../ui/system-status.js';
 import { appleLibraryOn } from '../lib/accounts.js';
+import { readLibraryVisiblePref } from '../lib/prefs.js';
 
 /** Whether this is an Apple platform, where the command key is ⌘. */
 export const isMac = () => /mac|iphone|ipad/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '');
@@ -17,7 +18,7 @@ export const isMac = () => /mac|iphone|ipad/i.test((navigator.userAgentData && n
 // the Navigate group shows there only once something is typed.
 const TOUCH = '(hover: none)';
 
-export function CommandPalette({ onClose, navigate, setTheme }) {
+export function CommandPalette({ onClose, navigate, setTheme, libraryOn }) {
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
   // q: the query these jobs answer.
@@ -50,7 +51,12 @@ export function CommandPalette({ onClose, navigate, setTheme }) {
   }, [debounced]);
 
   const { accounts } = useStatus(['accounts']);
-  const library = Boolean(accounts && accounts.data) && appleLibraryOn(accounts.data);
+  const accountsKnown = Boolean(accounts && accounts.data);
+  let fallbackStorage = null;
+  try { fallbackStorage = window.localStorage; } catch { fallbackStorage = null; }
+  const library = accountsKnown
+    ? appleLibraryOn(accounts.data)
+    : (typeof libraryOn === 'boolean' ? libraryOn : readLibraryVisiblePref(fallbackStorage));
   const items = paletteItems(query, jobs.items).filter((it) => !(touch && !query.trim() && it.group === 'Navigate') && (it.id !== 'nav-library' || library));
   // Announced once the job search for what was typed has answered.
   const settled = query.trim() !== '' && query.trim() === jobs.q && !jobs.loading;

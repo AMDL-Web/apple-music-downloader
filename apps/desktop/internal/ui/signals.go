@@ -22,6 +22,7 @@ type appRuntimeSnap struct {
 	StartErr     string
 	Shared       string
 	ChosenLocale string
+	ConnGrace    bool
 }
 
 func configValEqual(a, b any) bool {
@@ -515,7 +516,8 @@ func (a *App) configVal(key string) any {
 
 func (a *App) snapshotAppRuntime() appRuntimeSnap {
 	snap := appRuntimeSnap{
-		Settings: a.Settings,
+		Settings:  a.Settings,
+		ConnGrace: a.inConnGrace(),
 	}
 	if a.Act != nil {
 		snap.Starting = a.Act.Starting()

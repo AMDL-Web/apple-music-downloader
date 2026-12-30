@@ -2,11 +2,13 @@ package ui
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/mode"
+	"amdl/apps/desktop/internal/shellcache"
 	"amdl/apps/desktop/internal/store"
 	settingsui "amdl/apps/desktop/internal/ui/settings"
 	"amdl/apps/desktop/internal/ui/uikit"
@@ -201,7 +203,7 @@ func (a *App) sidebarToggle() {
 			_ = a.sig.revServer.Get()
 			_ = a.sig.appRuntime.Get()
 			if !isOpen() {
-				if st := a.serverState(); st.Tone != toneOK {
+				if st := a.serverState(); st.Tone == toneWait || st.Tone == toneBad {
 					return st.Host + ": " + st.Word
 				}
 			}
@@ -233,7 +235,8 @@ func (a *App) sidebarToggle() {
 				_ = a.sig.revConn.Get()
 				_ = a.sig.revServer.Get()
 				_ = a.sig.appRuntime.Get()
-				return !isOpen() && a.serverState().Tone != toneOK
+				st := a.serverState()
+				return !isOpen() && (st.Tone == toneWait || st.Tone == toneBad)
 			}, func() {
 				ui.Box().Style(
 					style.Width(7), style.Height(7), style.Radius(radiusFull),
@@ -344,7 +347,104 @@ const (
 	toneOK connTone = iota
 	toneWait
 	toneBad
+	toneNeutral
 )
+
+// BeginConnGrace starts a short presentation-only grace window during which
+// transient Starting / Connecting states render neutrally (or keep the last
+// confirmed account warning) instead of flashing yellow warnings on launch or
+// same-target reconnect. Real errors and Offline states always surface at once.
+func (a *App) BeginConnGrace(d time.Duration) {
+	if d <= 0 {
+		a.connGraceUntil = time.Time{}
+		a.connGraceDur = 0
+		return
+	}
+	a.connGraceSeq++
+	if a.sig.ctx != nil {
+		a.connGraceUntil = a.sig.ctx.Now().Add(d)
+		a.connGraceDur = 0
+	} else {
+		a.connGraceUntil = time.Time{}
+		a.connGraceDur = d
+	}
+	if a.sig.ready && a.sig.appRuntime != nil {
+		a.sig.appRuntime.Set(a.snapshotAppRuntime())
+	}
+}
+
+func (a *App) inConnGrace() bool {
+	if a.connGraceDur > 0 {
+		return true
+	}
+	if a.connGraceUntil.IsZero() {
+		return false
+	}
+	now := time.Now()
+	if a.sig.ctx != nil {
+		now = a.sig.ctx.Now()
+	}
+	return now.Before(a.connGraceUntil)
+}
+
+func (a *App) activeAccountAlert() (word string, hasAlert bool) {
+	sv := &a.Store.Server
+	if a.Store.AccountsConfirmed() || a.Store.WrapperConfirmed() {
+		issue := settingsui.ActiveAccountIssue(sv.Accounts)
+		allDisabled := settingsui.AllLocalAccountsDisabled(sv.Accounts, sv.Wrapper)
+		signedOut := sv.Wrapper != nil && sv.Wrapper.Ready && !sv.Wrapper.LoggedIn
+		switch {
+		case issue == accountIssueLocked:
+			return locales.SidebarAccountLocked(), true
+		case issue == accountIssueDeviceLimit:
+			return locales.SidebarAccountDeviceLimit(), true
+		case issue == accountIssueNeedsLogin:
+			return locales.SidebarAccountNeedsLogin(), true
+		case allDisabled:
+			return locales.SidebarAccountDisabled(), true
+		case signedOut:
+			return locales.StatusSignedOut(), true
+		}
+		if a.Store.AccountsConfirmed() {
+			return "", false
+		}
+	}
+	if h, ok := a.Store.HydratedAccountHealth(); ok {
+		switch {
+		case h.Issue == "locked":
+			return locales.SidebarAccountLocked(), true
+		case h.Issue == "device_limit":
+			return locales.SidebarAccountDeviceLimit(), true
+		case h.Issue == "needs_login":
+			return locales.SidebarAccountNeedsLogin(), true
+		case h.AllLocalDisabled:
+			return locales.SidebarAccountDisabled(), true
+		case h.WrapperSignedOut:
+			return locales.StatusSignedOut(), true
+		}
+	}
+	return "", false
+}
+
+func (a *App) activeUpdaterHint() *shellcache.UpdaterHint {
+	h := a.UpdaterHint
+	if h == nil || a.BrowserConsole || a.BrowserDemo != nil || a.Demo {
+		return nil
+	}
+	if u := a.Updater; u != nil {
+		if u.HasPrompt() || u.State == updater.PhaseUpToDate || u.State == updater.PhaseReadyToRestart {
+			return nil
+		}
+		if !h.ValidFor(u.Current, string(u.Prefs.Channel), u.Prefs.SkippedVersion) {
+			return nil
+		}
+		return h
+	}
+	if !h.ValidFor(a.AppVersion, a.Settings.UpdateChannel, a.Settings.SkippedVersion) {
+		return nil
+	}
+	return h
+}
 
 func (a *App) serverState() serverStatus {
 	st := serverStatus{Icon: icServer, Word: locales.SidebarLive(), Tone: toneOK}
@@ -360,31 +460,37 @@ func (a *App) serverState() serverStatus {
 		st.Host, st.Word, st.Tone = locales.SidebarNotConnected(), locales.SidebarSetUp(), toneBad
 	}
 	sv := &a.Store.Server
-	issue := settingsui.ActiveAccountIssue(sv.Accounts)
-	allDisabled := settingsui.AllLocalAccountsDisabled(sv.Accounts, sv.Wrapper)
-	signedOut := sv.Wrapper != nil && sv.Wrapper.Ready && !sv.Wrapper.LoggedIn
+	alertWord, hasAlert := a.activeAccountAlert()
 	switch {
 	case st.Tone == toneBad:
 	case a.Act.StartErr() != "":
 		st.Word, st.Tone = locales.SidebarDidNotStart(), toneBad
 	case a.Act.Starting():
-		st.Word, st.Tone = locales.SidebarStarting(), toneWait
+		if a.inConnGrace() {
+			if hasAlert {
+				st.Word, st.Tone = alertWord, toneWait
+			} else {
+				st.Word, st.Tone = locales.SidebarStarting(), toneNeutral
+			}
+		} else {
+			st.Word, st.Tone = locales.SidebarStarting(), toneWait
+		}
 	case a.Store.Conn.Phase == client.Offline:
 		st.Word, st.Tone = locales.SidebarOffline(), toneBad
 	case a.Store.Conn.Phase == client.Connecting:
-		st.Word, st.Tone = locales.SidebarConnecting(), toneWait
+		if a.inConnGrace() {
+			if hasAlert {
+				st.Word, st.Tone = alertWord, toneWait
+			} else {
+				st.Word, st.Tone = locales.SidebarConnecting(), toneNeutral
+			}
+		} else {
+			st.Word, st.Tone = locales.SidebarConnecting(), toneWait
+		}
 	case sv.Health == nil && sv.HealthErr != "":
 		st.Word, st.Tone = locales.StatusUnreachable(), toneBad
-	case issue == accountIssueLocked:
-		st.Word, st.Tone = locales.SidebarAccountLocked(), toneWait
-	case issue == accountIssueDeviceLimit:
-		st.Word, st.Tone = locales.SidebarAccountDeviceLimit(), toneWait
-	case issue == accountIssueNeedsLogin:
-		st.Word, st.Tone = locales.SidebarAccountNeedsLogin(), toneWait
-	case allDisabled:
-		st.Word, st.Tone = locales.SidebarAccountDisabled(), toneWait
-	case signedOut:
-		st.Word, st.Tone = locales.StatusSignedOut(), toneWait
+	case hasAlert:
+		st.Word, st.Tone = alertWord, toneWait
 	case sv.Health != nil && sv.Health.Status != "ok":
 		st.Word, st.Tone = locales.SidebarCheck(), toneWait
 	}
@@ -394,6 +500,8 @@ func (a *App) serverState() serverStatus {
 		st.Fg, st.Soft = adaptiveInk.Warn, adaptiveInk.WarnSoft
 	case toneBad:
 		st.Fg, st.Soft = adaptiveInk.Bad, adaptiveInk.BadSoft
+	case toneNeutral:
+		st.Fg, st.Soft = adaptiveInk.Muted, adaptiveInk.Wash
 	}
 	return st
 }
@@ -407,6 +515,7 @@ func (a *App) updateSlot() {
 		sub      string
 		breaking bool
 		demo     bool
+		cached   bool
 	}
 	readKey := func() (updateKey, bool) {
 		_ = a.sig.revUpdater.Get()
@@ -423,6 +532,13 @@ func (a *App) updateSlot() {
 				sub = updater.DisplayLabel(u.Available.Version)
 			}
 			return updateKey{title: title, sub: sub, breaking: breaking}, true
+		}
+		if h := a.activeUpdaterHint(); h != nil {
+			title := locales.SidebarUpdateAvailable()
+			if h.Breaking {
+				title = locales.SidebarBreakingUpdate()
+			}
+			return updateKey{title: title, sub: updater.DisplayLabel(h.Version), breaking: h.Breaking, cached: true}, true
 		}
 		if d := a.BrowserDemo; d != nil && d.AvailableUpdate != nil {
 			if upd := d.AvailableUpdate(); upd != nil && upd.Version != "" {
@@ -464,13 +580,19 @@ func (a *App) updateSlot() {
 				card := ui.ButtonBase().Key("update-prompt").Style(a.sidebarCardPadding(), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).Label(uk.title)
 				uikit.PaintSideFill(card, softBg, adaptiveInk.Track)
 				card.OnClick(func() {
-					if uk.demo {
+					switch {
+					case uk.demo:
 						a.GoSettings("connection")
-					} else {
+					case uk.cached:
+						a.GoSettings("updates")
+						if a.Updater != nil && a.Updater.CanCheck() {
+							a.Updater.CheckNow()
+						}
+					default:
 						a.OpenUpdateNotes()
 					}
 				})
-				if uk.demo {
+				if uk.demo || uk.cached {
 					card.OnHover(func(in bool) {
 						if in {
 							a.warmSettings()
@@ -574,10 +696,7 @@ func (a *App) serverCard() {
 	a.registerSidebarFooterFocus(card)
 	uikit.PaintSideFill(card, adaptiveInk.Wash, adaptiveInk.Track)
 	card.OnClick(func() {
-		sv := &a.Store.Server
-		if settingsui.ActiveAccountIssue(sv.Accounts) != accountIssueNone ||
-			settingsui.AllLocalAccountsDisabled(sv.Accounts, sv.Wrapper) ||
-			(sv.Wrapper != nil && sv.Wrapper.Ready && !sv.Wrapper.LoggedIn) {
+		if _, hasAlert := a.activeAccountAlert(); hasAlert {
 			a.GoSettings("account")
 			return
 		}
@@ -604,7 +723,7 @@ func (a *App) serverCard() {
 			metaTextFn(func() string { return stateFn().Word }, 10.5).Style(
 				style.TextColor(func() style.Color {
 					st := stateFn()
-					if st.Tone != toneOK {
+					if st.Tone == toneWait || st.Tone == toneBad {
 						return st.Fg
 					}
 					return adaptiveInk.Muted

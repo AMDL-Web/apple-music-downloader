@@ -27,6 +27,7 @@ import (
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/shareext"
 	"amdl/apps/desktop/internal/shell"
+	"amdl/apps/desktop/internal/shellcache"
 	"amdl/apps/desktop/internal/store"
 	appui "amdl/apps/desktop/internal/ui"
 	"amdl/apps/desktop/internal/updater"
@@ -116,6 +117,8 @@ type App struct {
 	log        *slog.Logger
 	dirs       mode.Dirs
 	settings   mode.Settings
+	shellCache shellcache.State
+	shellScope string
 
 	win *mygo.Window
 	// panel is the tray icon's open panel, or nil.
@@ -314,6 +317,7 @@ func (a *App) initView() error {
 
 	a.store = store.New(a.postStore, nil)
 	a.store.SetQuietPost(a.postStoreMaybe)
+	a.initShellCache()
 	var art *artwork.Cache
 	switch {
 	case a.demo != nil:
@@ -412,6 +416,7 @@ func (a *App) initView() error {
 	a.updater.ApplyPreferences(updaterPrefs(a.settings))
 	a.view.Updater = a.updater
 	a.view.AppVersion = a.currentReleaseVersion()
+	a.hydrateInitialUpdaterHint()
 	if !a.opts.BrowserConsole && a.demo == nil && runtime.GOOS != "js" {
 		a.cliStatus = cliinstall.Check()
 	}
@@ -986,8 +991,16 @@ func (a *App) postSetup(fn func()) {
 
 // postUpdater runs an updater callback on the UI thread and wakes only updater views.
 func (a *App) postUpdater(fn func()) {
+	wrap := func() {
+		fn()
+		a.syncUpdaterHint()
+		if a.view != nil {
+			a.view.SyncUpdater()
+		}
+	}
 	if a.preview != nil {
 		_ = a.preview.tryPostWith(fn, func() {
+			a.syncUpdaterHint()
 			if a.view != nil {
 				a.view.SyncUpdater()
 			}
@@ -996,6 +1009,7 @@ func (a *App) postUpdater(fn func()) {
 	}
 	if a.headless != nil {
 		_ = a.headless.tryPostWith(fn, func() {
+			a.syncUpdaterHint()
 			if a.view != nil {
 				a.view.SyncUpdater()
 			}
@@ -1003,20 +1017,10 @@ func (a *App) postUpdater(fn func()) {
 		return
 	}
 	if a.win == nil {
-		mygo.RunOnMain(func() {
-			fn()
-			if a.view != nil {
-				a.view.SyncUpdater()
-			}
-		})
+		mygo.RunOnMain(wrap)
 		return
 	}
-	a.win.Update(func() {
-		fn()
-		if a.view != nil {
-			a.view.SyncUpdater()
-		}
-	})
+	a.win.Update(wrap)
 }
 
 func (a *App) afterStoreDomainChange() {
@@ -1138,14 +1142,33 @@ func (a *App) showWindow() {
 // connect follows the backend the settings name, starting the embedded one
 // in standalone mode.
 func (a *App) connect() {
-	a.disconnectPlayer()
+	initial := a.store.Client() == nil && a.gen == 0
+	if !initial {
+		a.disconnectPlayer()
+	}
 	a.gen++
 	gen := a.gen
 	a.startErr = ""
 	old := a.backend
 	a.standaloneBackend = standaloneBackend{}
-	a.store.Connect(nil)
+	nextScope := a.currentShellScope()
+	scopeChanged := !initial && nextScope != a.shellScope
+	a.shellScope = nextScope
+	if !initial {
+		if scopeChanged {
+			var nextSnap *shellcache.ScopeSnapshot
+			if snap, ok := a.shellCache.GetScope(nextScope); ok {
+				nextSnap = &snap
+			}
+			a.store.ConnectWithShell(nil, nextSnap)
+		} else {
+			a.store.Connect(nil)
+		}
+	}
 	a.store.AutoRestart = false
+	if a.view != nil && a.canPersistShell() && a.settings.Mode != "" {
+		a.view.BeginConnGrace(startupConnGrace)
+	}
 	switch a.settings.Mode {
 	case mode.Remote:
 		if old != nil {
@@ -1156,7 +1179,17 @@ func (a *App) connect() {
 			a.startErr = err.Error()
 			return
 		}
-		a.store.Connect(c)
+		if initial {
+			a.store.AttachInitial(c)
+		} else if scopeChanged {
+			var nextSnap *shellcache.ScopeSnapshot
+			if snap, ok := a.shellCache.GetScope(nextScope); ok {
+				nextSnap = &snap
+			}
+			a.store.ConnectWithShell(c, nextSnap)
+		} else {
+			a.store.Connect(c)
+		}
 		a.attachRemotePlayer(c, true)
 		a.onFontPackConnected()
 	case mode.Standalone:
