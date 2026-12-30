@@ -2,10 +2,13 @@ package media
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
 func BenchmarkTranscodeALACToFLAC24Bit48k(b *testing.B) {
@@ -45,5 +48,63 @@ func BenchmarkTranscodeALACToFLAC24Bit48k(b *testing.B) {
 		if _, err := transcodeALACToFLAC(context.Background(), alacPath, dstPath, 5, tags, nil); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+// Include construction and close on every iteration to measure reuse across
+// tracks. A full wave and a short tail exercise both incremental and one-shot
+// encoding, with a fixed input independent of FFmpeg and disk read buffering.
+func BenchmarkFLACStreamReplayGain(b *testing.B) {
+	const full = 32
+	packets := make([][]byte, full+1)
+	for i := range full {
+		packets[i] = buildTestALACEscapePacket(flacEncoderBlockSize, 24, i*flacEncoderBlockSize, false)
+	}
+	packets[full] = buildTestALACEscapePacket(1234, 24, 123, false)
+	cfg := flacStreamConfig{
+		dstPath:    filepath.Join(b.TempDir(), "track.flac"),
+		alacParams: ammp4.ALACParams{MaxSamplesPerFrame: flacEncoderBlockSize, Channels: 2, SampleSize: 24, SampleRate: 48000},
+		sampleRate: 48000, compressionLevel: 5, measureReplayGain: true, estSeconds: 3,
+	}
+	for _, workers := range []int{1, 4} {
+		b.Run(fmt.Sprintf("workers=%d", workers), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				w, err := newFLACStreamWriter(cfg)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if err := w.WriteALACPackets(b.Context(), packets, 0, workers); err != nil {
+					w.Abort()
+					b.Fatal(err)
+				}
+				if res, err := w.Finalize(); err != nil || res.Loudness == nil {
+					w.Abort()
+					b.Fatalf("missing loudness or failed encode: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkFLACLoudnessInput(b *testing.B) {
+	samples := synthFLACTestPCM(flacEncoderBlockSize, 2, 24)
+	pcm := make([]byte, flacEncoderBlockSize*6)
+	packInterleavedLE(pcm, samples, []int{0, 1}, flacEncoderBlockSize, 3)
+	for _, mode := range []string{"interleaved", "planar"} {
+		b.Run(mode, func(b *testing.B) {
+			m, err := newLoudnessMeter(48000, 2, 24)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if mode == "planar" {
+					m.WritePlanar(samples, flacEncoderBlockSize)
+				} else {
+					m.WriteInterleavedLE(pcm)
+				}
+			}
+		})
 	}
 }
