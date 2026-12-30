@@ -16,6 +16,7 @@ import (
 
 func init() {
 	gpuDiffRegisterExtraSuite(runGPUDiffReplay)
+	gpuDiffExtraLibraryTab = func() [2]string { return [2]string{"replay", locales.NavReplay()} }
 }
 
 // Open a real dashboard and walk the reel under the same GPU, font and

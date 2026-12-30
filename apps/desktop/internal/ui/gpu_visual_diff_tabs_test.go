@@ -88,6 +88,8 @@ func gpuDiffMatchTabLabel(got, want string) bool {
 	return false
 }
 
+var gpuDiffExtraLibraryTab func() [2]string
+
 func gpuDiffSemanticTabGroups() []gpuDiffTabGroupSpec {
 	mk := func(id string, exact bool, min int, kv ...string) gpuDiffTabGroupSpec {
 		opts := make([][2]string, 0, len(kv)/2)
@@ -106,7 +108,9 @@ func gpuDiffSemanticTabGroups() []gpuDiffTabGroupSpec {
 	for _, k := range store.AppleKinds {
 		libOpts = append(libOpts, [2]string{k, groupTitle(k)})
 	}
-	libOpts = append(libOpts, [2]string{"replay", locales.NavReplay()})
+	if gpuDiffExtraLibraryTab != nil {
+		libOpts = append(libOpts, gpuDiffExtraLibraryTab())
+	}
 	return []gpuDiffTabGroupSpec{
 		{id: "search-group", exact: true, min: len(searchOpts), opts: searchOpts},
 		mk("queue-tab", true, 0, "all", locales.QueueTabAll(), "active", locales.QueueTabActive("\x00"), "done", locales.QueueTabDone("\x00"), "failed", locales.QueueTabFailed("\x00")),
