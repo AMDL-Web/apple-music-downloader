@@ -375,7 +375,6 @@ export function MusicVideoPanel({
 
   const qualityFields = fields.filter((f) => f.group === 'video_quality');
   const subtitleFields = fields.filter((f) => f.group === 'mv_subtitles');
-  const pathFields = fields.filter((f) => f.group !== 'video_quality' && f.group !== 'mv_subtitles');
 
   return html`
     <section class="settings-group" aria-labelledby="group-video_quality">
@@ -481,33 +480,5 @@ export function MusicVideoPanel({
               <span class="sr-only" role="status" aria-live="polite">${said}</span>
             </div>`}
     </section>
-
-    ${pathFields.length > 0
-      ? html`<section class="settings-group" aria-labelledby="group-mv-names">
-          <h3 class="section-title settings-group-title" id="group-mv-names">${FIELD_GROUP_LABELS.names}</h3>
-          ${failed
-            ? failed
-            : !cfg.loaded
-              ? html`<${SkeletonRows} n=${1} kind="line" />`
-              : html`<div class="field-list">
-                  ${pathFields.map((f) => {
-                    const lockedBy = (form.lockedKeys && form.lockedKeys[f.key]) || '';
-                    return html`<${SettingsField}
-                      key=${f.key}
-                      field=${f}
-                      value=${form.valueOf(f.key)}
-                      changed=${form.dirtyKeys.includes(f.key)}
-                      error=${form.errors[f.key]}
-                      warning=${form.warnings[f.key]}
-                      showKeys=${form.showKeys}
-                      lockedBy=${lockedBy}
-                      disabled=${fieldDisabled(f.key, form.valueOf, { noLocalAccount, mvSupported }) || Boolean(lockedBy)}
-                      onChange=${(v) => form.setValue(f.key, v)}
-                      onRevert=${() => form.revert(f.key)}
-                    />`;
-                  })}
-                </div>`}
-        </section>`
-      : null}
   `;
 }
