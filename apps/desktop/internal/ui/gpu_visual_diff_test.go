@@ -847,6 +847,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 	}
 
 	// 11. Settings CDN Optimizer: 1048, 1440 fresh, 1048->1440 self-parity
+	// Let overlay scrollbars fade after both mount and resize before comparing.
 	if sess.wantSuite("desktop", []string{"settings", "network"}, "settings-cdn-fresh-1440") {
 		a, _ := newTestApp(remoteSettings())
 		a.Theme = theme
@@ -856,7 +857,7 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 		a.GoSettings("network")
 		tt := ui.NewTester(a.View, 1440, 900)
 		gpuDiffConfigureTester(tt, theme, scale, true)
-		gpuDiffSettle(tt, 6)
+		settleTester(tt)
 		sess.capture(tt, gpuDiffCaptureOpts{
 			ID: "settings-cdn-fresh-1440", Group: "desktop", Kind: "screen", Tags: []string{"settings", "network"},
 			Description: "Desktop 1440x900 Settings Network CDN Optimizer fresh mount (self-parity peer)",
@@ -873,14 +874,14 @@ func runGPUDiffAllSuites(sess *gpuDiffSession, theme string) {
 		a.GoSettings("network")
 		tt := ui.NewTester(a.View, 1048, 800)
 		gpuDiffConfigureTester(tt, theme, scale, true)
-		gpuDiffSettle(tt, 6)
+		settleTester(tt)
 		sess.capture(tt, gpuDiffCaptureOpts{
 			ID: "settings-cdn-1048", Group: "desktop", Kind: "screen", Tags: []string{"settings", "network"},
 			Description: "Desktop 1048x800 Settings Network CDN Optimizer preset grid",
 			Width:       1048, Height: 800, Theme: theme,
 		})
 		tt.Resize(1440, 900)
-		gpuDiffSettle(tt, 6)
+		settleTester(tt)
 		sess.capture(tt, gpuDiffCaptureOpts{
 			ID: "settings-cdn-1048-to-1440", Group: "desktop", Kind: "roundtrip", Tags: []string{"settings", "network", "roundtrip"},
 			Description: "Desktop Settings CDN Optimizer mounted at 1048 then resized to 1440 (self-parity)",

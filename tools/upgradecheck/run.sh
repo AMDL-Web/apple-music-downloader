@@ -42,32 +42,27 @@ fi
 port=${UPGRADECHECK_PORT:-$((20000 + RANDOM % 20000))}
 url=http://127.0.0.1:$port
 fail=0
-pids=()
-# Invoked indirectly via EXIT trap below.
-# shellcheck disable=SC2317,SC2329
-cleanup() {
-	local p
-	for p in "${pids[@]:-}"; do
-		kill "$p" 2>/dev/null || true
-	done
+# Only one server runs at a time. Bash 3.2 cannot index an array from the end.
+server_pid=
+stop() {
+	if [ -n "$server_pid" ]; then
+		kill "$server_pid" 2>/dev/null || true
+		wait "$server_pid" 2>/dev/null || true
+		server_pid=
+	fi
 }
-trap cleanup EXIT
+trap stop EXIT
 
 # serve <binary> <log>: starts a server in $d/srv and waits up to 30 s for it.
 serve() {
 	(cd "$d/srv" && exec "$1" serve --no-console --init "server.listen=127.0.0.1:$port" --init simulate.enabled=true) >"$2" 2>&1 &
-	pids+=($!)
+	server_pid=$!
 	for _ in $(seq 60); do
 		curl -fsS -m 2 "$url/api/v1/health" >/dev/null 2>&1 && return 0
-		kill -0 "$!" 2>/dev/null || break
+		kill -0 "$server_pid" 2>/dev/null || break
 		sleep 0.5
 	done
 	return 1
-}
-stop() {
-	if kill "${pids[-1]}" 2>/dev/null; then
-		wait "${pids[-1]}" 2>/dev/null || true
-	fi
 }
 
 mkdir -p "$d/srv"

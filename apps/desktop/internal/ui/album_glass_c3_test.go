@@ -72,6 +72,9 @@ func TestAlbumGlassPlaybackPriorityAndClearFadeOut(t *testing.T) {
 			}, nil
 		}))
 		a.wallpapers = wallpaperui.NewCache()
+		// The tester advances virtual time without waiting for blur workers.
+		// Start these playback and fade checks with all three covers ready.
+		blur := ThemeBackgroundBlurFor(BuiltinThemeByID("album-glass"), true)
 		for _, pair := range []struct {
 			u string
 			b []byte
@@ -80,8 +83,13 @@ func TestAlbumGlassPlaybackPriorityAndClearFadeOut(t *testing.T) {
 			{blueURL, bluePNG},
 			{greenURL, greenPNG},
 		} {
-			if _, err := a.wallpapers.PutBytes("album:"+pair.u, pair.b); err != nil {
+			key := "album:" + pair.u
+			if _, err := a.wallpapers.PutBytes(key, pair.b); err != nil {
 				t.Fatal(err)
+			}
+			ent, _ := a.wallpapers.GetCached(key)
+			if a.wallpapers.BlurPair(ent, blur) == nil {
+				t.Fatalf("could not prepare blur for %s", key)
 			}
 		}
 		p := NewPlayback()
