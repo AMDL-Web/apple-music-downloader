@@ -1817,19 +1817,6 @@ func (a *App) appleControl(kind string, curItem func() domain.AppleLibraryItem, 
 
 // appleAccounts switches between the accounts whose Apple library amdl
 // copies, by region, once there are two of them.
-func (a *App) libraryMultiAccountCount() int {
-	if a.Store == nil {
-		return 0
-	}
-	if a.isLibraryReplayTracked() {
-		_ = a.sig.revServer.Get()
-		return len(a.Store.ReplayAccounts())
-	}
-	_ = a.sig.revLibrary.Get()
-	_ = a.sig.revLibraryUI.Get()
-	return len(a.Store.Library.AppleAccounts())
-}
-
 func (a *App) appleAccounts() {
 	l := &a.Store.Library
 	ui.DynamicOn(func() string {

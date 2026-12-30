@@ -254,7 +254,7 @@ func (a *App) libraryScreen(_ bool) {
 			return style.Of(style.Padding(12, 16, 8, 16), style.GapX(8), style.GapY(8), style.MinHeight(58))
 		}
 		return style.Of(style.Padding(14, 18, 10, 18), style.GapX(12), style.GapY(8), style.MinHeight(54))
-	}), style.Align(style.Center), style.Justify(style.SpaceBetween), style.Wrap(true))
+	}), style.Align(style.Center), style.AlignContent(style.Center), style.Justify(style.SpaceBetween), style.Wrap(true))
 	a.noteReplayLayoutEl("replay-header", hdr)
 	hdr.Children(func() {
 		uikit.Display(locales.NavLibrary(), 22).Style(style.SingleLine(true), style.NoShrink(true))
