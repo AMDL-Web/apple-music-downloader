@@ -4,6 +4,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -15,8 +16,17 @@ import (
 )
 
 var convertTestAlbums = []convert.Album{
-	{Key: "a", Title: "Clube da Esquina", Group: "Milton Nascimento", Size: 410 << 20, Tracks: make([]convert.Track, 21)},
-	{Key: "b", Title: "Construção", Group: "Chico Buarque", Size: 180 << 20, Tracks: make([]convert.Track, 10)},
+	convertTestAlbum("Milton Nascimento", "Clube da Esquina", 21),
+	convertTestAlbum("Chico Buarque", "Construção", 10),
+}
+
+func convertTestAlbum(group, title string, songs int) convert.Album {
+	al := convert.Album{Key: group + "/" + title, Title: title, Group: group}
+	for i := range songs {
+		al.Tracks = append(al.Tracks, convert.Track{Rel: fmt.Sprintf("%s/%02d. %s %d.m4a", al.Key, i+1, title, i+1), Size: 20 << 20})
+		al.Size += 20 << 20
+	}
+	return al
 }
 
 func convertTestApp(t *testing.T, run func(context.Context, convert.Request, func(convert.Progress)) (convert.Progress, error)) (*App, *ui.Tester) {
@@ -78,6 +88,70 @@ func TestConvertSendsTheChosenAlbumsAndProfile(t *testing.T) {
 	}
 	if c := a.Settings.Convert; c.Channels != 1 || c.Bitrate != 128 {
 		t.Fatalf("choices not kept: %+v", c)
+	}
+}
+
+// With edge fades on, the list reaches up behind the filter row, which has to
+// stay the one that takes the clicks.
+func TestConvertSelectsAllAndNoneOverTheListsEdge(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt := convertTestApp(t, nil)
+	waitText(t, tt, "Construção")
+	a.sig.edgeFades.Set(true)
+	tt.Frame()
+	convertClick(t, tt, locales.ConvertSelectNone())
+	if tracks, _ := a.convertSelection(); len(tracks) != 0 {
+		t.Fatalf("Select none left %d songs", len(tracks))
+	}
+	convertClick(t, tt, locales.ConvertSelectAll())
+	if tracks, _ := a.convertSelection(); len(tracks) != 31 {
+		t.Fatalf("Select all chose %d songs of 31", len(tracks))
+	}
+}
+
+func TestConvertTakesSingleSongsOfAnAlbum(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt := convertTestApp(t, nil)
+	waitText(t, tt, "Construção")
+	const album = "Construção · Chico Buarque"
+	state := func(name string) string {
+		t.Helper()
+		box, ok := tt.AccessByRole(ui.RoleCheckBox, name)
+		switch {
+		case !ok:
+			t.Fatalf("no box %q", name)
+		case box.Mixed:
+			return "mixed"
+		case box.Checked:
+			return "on"
+		}
+		return "off"
+	}
+	chosen := func() int { tracks, _ := a.convertSelection(); return len(tracks) }
+
+	convertClick(t, tt, locales.ConvertSelectNone())
+	convertClick(t, tt, locales.ConvertSongs(10)+" · "+album)
+	convertClick(t, tt, "02. Construção 2")
+	if tracks, size := a.convertSelection(); len(tracks) != 1 || tracks[0].Rel != "Chico Buarque/Construção/02. Construção 2.m4a" || size != 20<<20 {
+		t.Fatalf("chose %+v, %d bytes", tracks, size)
+	}
+	if got := state(album); got != "mixed" {
+		t.Fatalf("album with one song chosen is %s", got)
+	}
+	convertClick(t, tt, album) // completes it
+	if chosen() != 10 || state(album) != "on" || state("01. Construção 1") != "on" {
+		t.Fatalf("%d songs, album %s, song %s", chosen(), state(album), state("01. Construção 1"))
+	}
+	convertClick(t, tt, album)
+	if chosen() != 0 || state(album) != "off" || state("01. Construção 1") != "off" {
+		t.Fatalf("%d songs, album %s, song %s", chosen(), state(album), state("01. Construção 1"))
+	}
+	convertClick(t, tt, "02. Construção 2")
+	convertClick(t, tt, locales.ConvertSongs(10)+" · "+album) // closing keeps the choice
+	if _, ok := tt.AccessByRole(ui.RoleCheckBox, "02. Construção 2"); ok || chosen() != 1 || state(album) != "mixed" {
+		t.Fatalf("closed: song shown %v, %d songs, album %s", ok, chosen(), state(album))
 	}
 }
 

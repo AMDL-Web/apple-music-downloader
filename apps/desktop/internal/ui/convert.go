@@ -35,8 +35,10 @@ type convertState struct {
 	scanStop context.CancelFunc
 	scanErr  error
 	albums   []convert.Album
-	// off holds the albums left out, so that everything starts selected.
+	rows     map[string]convertRowRef // by the key of the list's row
+	// off holds the songs left out, by Rel, so that everything starts selected.
 	off     map[string]bool
+	open    map[string]bool // the albums showing their songs, by Key
 	filter  string
 	replace bool
 
@@ -45,6 +47,59 @@ type convertState struct {
 	ended    bool
 	runErr   error
 	runDest  string
+}
+
+// convertRowRef is where a row of the list is in albums: an album's own row,
+// keyed by its Key, has track -1; its songs' are keyed by their Rel.
+type convertRowRef struct{ album, track int }
+
+func (s *convertState) setAlbums(albums []convert.Album) {
+	s.albums, s.rows = albums, map[string]convertRowRef{}
+	for i, al := range albums {
+		s.rows[al.Key] = convertRowRef{i, -1}
+		for j, tr := range al.Tracks {
+			s.rows[tr.Rel] = convertRowRef{i, j}
+		}
+	}
+}
+
+// tracks are the songs the box of the row key stands for.
+func (s *convertState) tracks(key string) []convert.Track {
+	ref, ok := s.rows[key]
+	switch {
+	case !ok:
+		return nil
+	case ref.track < 0:
+		return s.albums[ref.album].Tracks
+	}
+	return s.albums[ref.album].Tracks[ref.track : ref.track+1]
+}
+
+func (s *convertState) checked(key string) ui.CheckState {
+	tracks, off := s.tracks(key), 0
+	for _, tr := range tracks {
+		if s.off[tr.Rel] {
+			off++
+		}
+	}
+	switch off {
+	case 0:
+		return ui.CheckOn
+	case len(tracks):
+		return ui.CheckOff
+	}
+	return ui.CheckMixed
+}
+
+func (s *convertState) check(key string, on bool) {
+	for _, tr := range s.tracks(key) {
+		if on {
+			delete(s.off, tr.Rel)
+		} else {
+			s.off[tr.Rel] = true
+		}
+	}
+	s.ended = false
 }
 
 // CanConvert reports whether this computer offers the Convert screen.
@@ -104,7 +159,8 @@ func (a *App) scanConvert(root string) {
 		s.scanStop = nil
 	}
 	if s.root != root {
-		s.off, s.albums = map[string]bool{}, nil
+		s.off, s.open = map[string]bool{}, map[string]bool{}
+		s.setAlbums(nil)
 	}
 	s.root, s.scanErr = root, nil
 	if root != "" && c != nil {
@@ -118,7 +174,8 @@ func (a *App) scanConvert(root string) {
 					return
 				}
 				stop()
-				s.scanStop, s.albums, s.scanErr = nil, albums, err
+				s.scanStop, s.scanErr = nil, err
+				s.setAlbums(albums)
 				bumpSignal(a.sig.revConvert)
 			})
 		}()
@@ -128,9 +185,11 @@ func (a *App) scanConvert(root string) {
 
 func (a *App) convertSelection() (tracks []convert.Track, size int64) {
 	for _, al := range a.convert.albums {
-		if !a.convert.off[al.Key] {
-			tracks = append(tracks, al.Tracks...)
-			size += al.Size
+		for _, tr := range al.Tracks {
+			if !a.convert.off[tr.Rel] {
+				tracks = append(tracks, tr)
+				size += tr.Size
+			}
 		}
 	}
 	return tracks, size
@@ -294,24 +353,26 @@ func (a *App) convertAlbums(running func() bool) {
 		q := strings.ToLower(strings.TrimSpace(filter.Get()))
 		keys := []string{}
 		for _, al := range s.albums {
-			if q == "" || strings.Contains(strings.ToLower(al.Group+" "+al.Title), q) {
-				keys = append(keys, al.Key)
+			if q != "" && !strings.Contains(strings.ToLower(al.Group+" "+al.Title), q) {
+				continue
+			}
+			keys = append(keys, al.Key)
+			if s.open[al.Key] {
+				for _, tr := range al.Tracks {
+					keys = append(keys, tr.Rel)
+				}
 			}
 		}
 		return keys
 	}, slices.Equal)
 	selectShown := func(on bool) {
 		for _, key := range shown.Peek() {
-			if on {
-				delete(s.off, key)
-			} else {
-				s.off[key] = true
-			}
+			s.check(key, on)
 		}
-		s.ended = false
 		bumpSignal(rev)
 	}
-	ui.Row().Style(style.Padding(12, uikit.HeroPad, 8, uikit.HeroPad), style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
+	// Above the list, whose top edge reaches up behind this row.
+	ui.Row().Style(style.ZIndex(1), style.Padding(12, uikit.HeroPad, 8, uikit.HeroPad), style.Gap(8), style.Align(style.Center), style.NoShrink(true)).Children(func() {
 		box, _ := fieldBox("convert-filter", filter, locales.ConvertFilter(), false)
 		box.Style(style.Grow(1), style.Shrink(1), style.MinWidth(0))
 		button(buttonPlain, locales.ConvertSelectAll(), nil).Key("convert-all").Disabled(running).OnClick(func() { selectShown(true) })
@@ -350,56 +411,110 @@ func (a *App) convertAlbums(running func() bool) {
 	})
 }
 
-const convertRowHeight = 46
+const (
+	convertRowHeight  = 46
+	convertSongHeight = 34
+	convertOpenWidth  = 30
+)
 
+// convertRow is an album, or a song of one that is open.
 func (a *App) convertRow(key string, running func() bool) {
 	s, rev := &a.convert, a.sig.revConvert
-	i := slices.IndexFunc(s.albums, func(al convert.Album) bool { return al.Key == key })
-	if i < 0 {
+	ref, ok := s.rows[key]
+	if !ok {
 		return
 	}
-	al := s.albums[i]
-	on := ui.NewSignal(!s.off[key])
-	ui.Watch(func() bool {
+	al, song := s.albums[ref.album], ref.track >= 0
+	label, height, indent := uikit.JoinParts([]string{al.Title, al.Group}), float32(convertRowHeight), float32(10)
+	if song {
+		name := filepath.Base(key)
+		label, height, indent = strings.TrimSuffix(name, filepath.Ext(name)), convertSongHeight, 38
+	}
+	on := ui.NewSignal(s.checked(key))
+	ui.Watch(func() ui.CheckState {
 		_ = rev.Get()
-		return !s.off[key]
-	}, func(next, _ bool) { on.Set(next) })
-	ui.Watch(on.Get, func(next, _ bool) {
-		if next == !s.off[key] {
-			return
+		return s.checked(key)
+	}, func(next, _ ui.CheckState) { on.Set(next) })
+	ui.Watch(on.Get, func(next, _ ui.CheckState) {
+		if next != s.checked(key) {
+			s.check(key, next == ui.CheckOn)
+			bumpSignal(rev)
 		}
-		if next {
-			delete(s.off, key)
-		} else {
-			s.off[key] = true
-		}
-		s.ended = false
-		bumpSignal(rev)
 	})
-	ui.Box().Style(style.Padding(0, uikit.HeroPad-10)).Children(func() {
-		row := ui.CheckboxBase(on).Label(uikit.JoinParts([]string{al.Title, al.Group})).Disabled(running).Style(
-			style.Width(style.Fill), style.Height(convertRowHeight), style.Padding(0, 10), style.Gap(12), style.Align(style.Center),
+	ui.Row().Style(style.Padding(0, uikit.HeroPad-10), style.Align(style.Center)).Children(func() {
+		row := ui.CheckboxStateBase(on).Label(label).Disabled(running).Style(
+			style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Height(height), style.Padding(0, 10, 0, indent), style.Gap(12), style.Align(style.Center),
 			style.Radius(radiusControl), style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Wash)),
 		)
 		row.Children(func() {
-			ui.Box().Style(style.Width(16), style.Height(16), style.Radius(radiusInner), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center),
-				style.BorderWidth(1), style.Dynamic(func() style.Attr {
-					if on.Get() {
-						return style.Of(style.Background(adaptiveInk.Accent), style.BorderColor(adaptiveInk.Accent))
-					}
-					return style.BorderColor(adaptiveInk.Line2)
-				})).Children(func() {
-				ui.Show(on.Get, func() { ui.Icon(icCheck).Style(style.FontSize(12), style.TextColor(adaptiveInk.AccentInk)) })
-			})
+			convertBox(on)
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(1)).Children(func() {
+				if song {
+					ui.Text(label).TooltipTruncated().Style(style.FontSize(13), style.SingleLine(true), style.Ellipsis("…"))
+					return
+				}
 				ui.Text(al.Title).TooltipTruncated().Style(style.FontSize(13), style.FontWeight(550), style.SingleLine(true), style.Ellipsis("…"))
 				if al.Group != "" {
 					ui.Text(al.Group).TooltipTruncated().Style(style.FontSize(12), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
 				}
 			})
 			ui.Text(func() string {
-				return uikit.JoinParts([]string{locales.ConvertSongs(len(al.Tracks)), format.Bytes(al.Size)})
+				_ = rev.Get()
+				var size int64
+				tracks := s.tracks(key)
+				for _, tr := range tracks {
+					size += tr.Size
+				}
+				if song {
+					return format.Bytes(size)
+				}
+				return uikit.JoinParts([]string{locales.ConvertSongs(len(tracks)), format.Bytes(size)})
 			}).Style(style.FontSize(12), style.FontFeatures("tnum"), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.NoShrink(true))
+		})
+		if song {
+			ui.Box().Style(style.Width(convertOpenWidth), style.NoShrink(true)) // keeps sizes in one column
+			return
+		}
+		open := func() bool {
+			_ = rev.Get()
+			return s.open[key]
+		}
+		ui.ButtonBase().Label(uikit.JoinParts([]string{locales.ConvertSongs(len(al.Tracks)), label})).Expanded(open).Style(
+			style.Width(convertOpenWidth), style.Height(convertOpenWidth), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center),
+			style.Radius(radiusControl), style.Cursor(style.CursorPointer), style.Hover(style.Background(adaptiveInk.Wash)),
+		).OnClick(func() {
+			s.open[key] = !s.open[key]
+			bumpSignal(rev)
+		}).Children(func() {
+			ui.Icon(icChevron).Style(style.FontSize(14), style.TextColor(adaptiveInk.Muted), style.Dynamic(func() style.Attr {
+				if open() {
+					return style.Rotate(180)
+				}
+				return style.Rotate(0)
+			}))
+		})
+	})
+}
+
+// convertBox draws a check box: a check, or a dash where only some of an
+// album's songs are chosen.
+func convertBox(on *ui.Signal[ui.CheckState]) {
+	ui.Box().Style(style.Width(16), style.Height(16), style.Radius(radiusInner), style.NoShrink(true), style.Align(style.Center), style.Justify(style.Center),
+		style.BorderWidth(1), style.Dynamic(func() style.Attr {
+			if on.Get() != ui.CheckOff {
+				return style.Of(style.Background(adaptiveInk.Accent), style.BorderColor(adaptiveInk.Accent))
+			}
+			return style.BorderColor(adaptiveInk.Line2)
+		})).Children(func() {
+		ui.DynamicOn(on.Get, func(state ui.CheckState) {
+			icon := icCheck
+			switch state {
+			case ui.CheckOff:
+				return
+			case ui.CheckMixed:
+				icon = icMinus
+			}
+			ui.Icon(icon).Style(style.FontSize(12), style.TextColor(adaptiveInk.AccentInk))
 		})
 	})
 }
