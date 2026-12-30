@@ -99,46 +99,55 @@ func replayShareTint(el ui.Element, tint s.Color) {
 }
 
 func (a *App) replaySharePoster(width ui.Reader[float32]) {
-	type state struct{ url, err string }
-	ui.DynamicOn(func() state {
+	// Keep the same image and loading layers while the request resolves.
+	// A retry only replaces the hold and its subscription.
+	src := ui.NewSignal[ui.ImageSource](nil)
+	ui.Watch(func() string {
 		_ = a.sig.revReplayUI.Get()
-		return state{a.replay.shareURL, a.replay.shareErr}
-	}, func(st state) {
-		if st.err != "" {
-			ui.Column().Style(replayFill(), s.Align(s.Center), s.Justify(s.Center), s.Padding(padCard), s.Gap(16), a.fadePresence()).Children(func() {
-				ui.Text(st.err).Tooltip(st.err).Style(s.FontSize(13), s.TextColor(adaptiveInk.Fg), s.TextAlign(s.Center), s.MaxLines(5), s.Ellipsis("…"))
-				button(buttonPlain, locales.ActionRetry(), nil).OnClick(func() {
-					a.requestReplayShare(a.replay.sharePeriodID, a.replay.shareAssetKind)
-				})
-			})
+		return a.replay.shareURL
+	}, func(url, _ string) {
+		if url == "" || a.Art == nil {
+			src.Set(nil)
 			return
 		}
-		var img *ui.Signal[ui.ImageSource]
-		if st.url != "" && a.Art != nil {
-			var release func()
-			// Only precompute mip levels for the initial display. Resizing
-			// redraws this same full-resolution hold at the live scale.
-			fit := int(width.Peek() * ui.Current().Scale().Peek())
-			img, release = a.Art.HoldPoster(st.url, fit)
-			if release != nil {
-				ui.OnCleanup(release)
-			}
+		// Only precompute mip levels for the initial display. Resizing
+		// redraws this same full-resolution hold at the live scale.
+		fit := int(width.Peek() * ui.Current().Scale().Peek())
+		img, release := a.Art.HoldPoster(url, fit)
+		if release != nil {
+			ui.OnCleanup(release)
 		}
-		ui.Show(func() bool { return img != nil && img.Get() != nil }, func() {
-			el := ui.Box().Style(replayFill(), a.fadeMotion(uikit.FadeEnter))
-			ui.Watch(img.Get, func(_, _ ui.ImageSource) { el.Repaint() })
-			el.Draw(func(p *ui.Painter, r ui.Rect) {
-				src := img.Peek()
-				if b, ok := src.(*ui.Bitmap); ok && runtime.GOOS != "js" && p.Scale() > 1 {
-					if w, h := b.Size(); w*16 == h*9 {
-						replayPosterPreview.Draw(p, r, shader.Options{Images: [4]*ui.Bitmap{b}})
-						return
-					}
+		if img != nil {
+			ui.Watch(img.Get, func(v, _ ui.ImageSource) { src.Set(v) })
+		}
+	})
+	message := func() string {
+		_ = a.sig.revReplayUI.Get()
+		return a.replay.shareErr
+	}
+	ui.Show(func() bool { return src.Get() == nil && message() == "" }, func() {
+		ui.Box().Style(replayFill(), s.Background(adaptiveInk.Track), uikit.SkeletonPulse()).Label(locales.ReplayExporting())
+	})
+	ui.Show(func() bool { return src.Get() != nil }, func() {
+		el := ui.Box().Style(replayFill(), a.fadeMotion(uikit.FadeEnter))
+		ui.Watch(src.Get, func(_, _ ui.ImageSource) { el.Repaint() })
+		el.Draw(func(p *ui.Painter, r ui.Rect) {
+			image := src.Peek()
+			if b, ok := image.(*ui.Bitmap); ok && runtime.GOOS != "js" && p.Scale() > 1 {
+				if w, h := b.Size(); w*16 == h*9 {
+					replayPosterPreview.Draw(p, r, shader.Options{Images: [4]*ui.Bitmap{b}})
+					return
 				}
-				p.Image(src, r, ui.Contain)
+			}
+			p.Image(image, r, ui.Contain)
+		})
+	})
+	ui.Show(func() bool { return message() != "" }, func() {
+		ui.Column().Style(replayFill(), s.Align(s.Center), s.Justify(s.Center), s.Padding(padCard), s.Gap(16), a.fadePresence()).Children(func() {
+			ui.Text(message).Tooltip(message).Style(s.FontSize(13), s.TextColor(adaptiveInk.Fg), s.TextAlign(s.Center), s.MaxLines(5), s.Ellipsis("…"))
+			button(buttonPlain, locales.ActionRetry(), nil).OnClick(func() {
+				a.requestReplayShare(a.replay.sharePeriodID, a.replay.shareAssetKind)
 			})
-		}, func() {
-			ui.Box().Style(replayFill(), s.Background(adaptiveInk.Track), uikit.SkeletonPulse()).Label(locales.ReplayExporting())
 		})
 	})
 }
