@@ -300,9 +300,8 @@ func (p *Playback) Restore(snap listening.Snapshot) bool {
 	}
 	p.Order.Set(display)
 	p.Lines.Set(nil)
-	p.ClearSwitchingStream()
+	p.clearSessionResources()
 	p.PlayingSignal.Set(false)
-	p.clearSlowConnection()
 	p.ApplyStatus(st)
 	return true
 }
@@ -628,16 +627,7 @@ func shuffledTracks(original []listening.Track, order []int) []listening.Track {
 	return q
 }
 
-func (p *Playback) Clear() {
-	p.cancelPage()
-	p.Original = nil
-	p.slots = nil
-	p.preferredStream = playerstate.StreamSwitch{}
-	p.Order.Set(nil)
-	p.Expanded.Set(false)
-	p.Pane.Set(LyricsPane)
-	p.paneChosen.Set(false)
-	p.lastDeckPane = LyricsPane
+func (p *Playback) clearSessionResources() {
 	p.ClearSwitchingStream()
 	if p.streamsCancel != nil {
 		p.streamsCancel()
@@ -665,6 +655,19 @@ func (p *Playback) Clear() {
 	p.VideoSubtitleID.Set("")
 	p.VideoSubtitleCues.Set(nil)
 	p.VideoChoicesLoading.Set(false)
+}
+
+func (p *Playback) Clear() {
+	p.cancelPage()
+	p.Original = nil
+	p.slots = nil
+	p.preferredStream = playerstate.StreamSwitch{}
+	p.Order.Set(nil)
+	p.Expanded.Set(false)
+	p.Pane.Set(LyricsPane)
+	p.paneChosen.Set(false)
+	p.lastDeckPane = LyricsPane
+	p.clearSessionResources()
 	p.ApplyStatus(listening.Status{})
 }
 

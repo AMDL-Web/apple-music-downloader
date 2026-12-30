@@ -1161,6 +1161,9 @@ func (a *App) connect() {
 	scopeChanged := !initial && nextScope != a.shellScope
 	a.shellScope = nextScope
 	a.pendingInitialAttach = initial || scopeChanged
+	if initial && nextScope != "" {
+		a.ensurePlayerScope(nextScope)
+	}
 	var nextSnap *shellcache.ScopeSnapshot
 	if scopeChanged {
 		if snap, ok := a.shellCache.GetScope(nextScope); ok {

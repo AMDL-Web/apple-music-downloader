@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/shellcache"
 	"amdl/apps/desktop/internal/updater"
 )
@@ -28,7 +29,15 @@ func (a *App) isTemporaryRemoteOverride() bool {
 }
 
 func (a *App) currentShellScope() string {
-	return shellcache.ScopeKey(a.settings.Mode, a.settings.RemoteURL, a.opts.BrowserConsole)
+	m := a.settings.Mode
+	// Fresh native desktop installs default into Standalone inside
+	// applyInitialScreen() right after initView(); resolve that effective
+	// target early so shellcache and player persistence never write with an
+	// empty scope while preserving Mode == "" for first-run OpenSetup("").
+	if m == "" && !a.opts.BrowserConsole && a.canPersistShell() {
+		m = mode.Standalone
+	}
+	return shellcache.ScopeKey(m, a.settings.RemoteURL, a.opts.BrowserConsole)
 }
 
 func (a *App) initShellCache() {

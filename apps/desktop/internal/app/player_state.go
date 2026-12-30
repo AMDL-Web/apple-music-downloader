@@ -95,6 +95,9 @@ func (a *App) loadInitialPlayerState() {
 		a.shellCache = shellcache.Load(a.dirs.Data)
 	}
 	scope := a.currentShellScope()
+	if scope == "" {
+		return
+	}
 	s := &a.player.state
 	s.mu.Lock()
 	s.dataDir = a.dirs.Data
@@ -117,10 +120,14 @@ func (a *App) loadInitialPlayerState() {
 				// for the real configured target; temporary -remote/?remote=
 				// overrides or subsequent targets never claim the legacy queue
 				// and only inherit non-queue audio preferences.
-				if scope != "" && !a.isTemporaryRemoteOverride() && !a.shellCache.LegacyPlayerMigrated {
+				if !a.isTemporaryRemoteOverride() && !a.shellCache.LegacyPlayerMigrated {
 					legacySnap.Scope = scope
 					if migratedRaw, err := legacySnap.MarshalBounded(playerStateMaxBytes()); err == nil {
 						if err := saveScopedPlayerStateRaw(a.dirs.Data, scope, migratedRaw); err == nil {
+							// Also stamp ownership onto the legacy file itself so
+							// even if shell_state.json is deleted or corrupted,
+							// another target still cannot re-claim the queue.
+							_ = savePlayerStateRaw(a.dirs.Data, migratedRaw)
 							a.shellCache.LegacyPlayerMigrated = true
 							a.saveShellCache()
 							raw = migratedRaw
@@ -159,6 +166,21 @@ func (a *App) loadInitialPlayerState() {
 		s.mu.Unlock()
 	}
 	s.install(a.flushOnLifecycle)
+}
+
+// ensurePlayerScope stamps scope onto the player persistence store if initial
+// launch computed the concrete scope after initPlayer ran.
+func (a *App) ensurePlayerScope(scope string) {
+	if !a.canPersistPlayer() || scope == "" {
+		return
+	}
+	s := &a.player.state
+	s.mu.Lock()
+	if s.scope == "" {
+		s.dataDir = a.dirs.Data
+		s.scope = scope
+	}
+	s.mu.Unlock()
 }
 
 // switchPlayerScope isolates persisted and in-memory playback queues when
@@ -514,9 +536,10 @@ func (a *App) flushPlayerStateNow() {
 	at := s.latestAt
 	s.mu.Unlock()
 
-	if scope != "" {
-		snap.Scope = scope
+	if scope == "" {
+		return
 	}
+	snap.Scope = scope
 	if playing && len(snap.Tracks) > 0 {
 		if dt := time.Since(at); dt > 0 {
 			snap = snap.AdvancePosition(min(dt, 500*time.Millisecond))

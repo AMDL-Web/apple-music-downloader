@@ -170,6 +170,10 @@ func (a *App) bindPlayer(lib *listening.Library, detach func(), showSourceChoice
 			}
 		}
 		p.PlayingSignal.Set(false)
+		return
+	}
+	if p.Expanded.Peek() && p.Lines.Peek() == nil && p.Current().ID != "" {
+		a.loadDormantLyrics()
 	}
 }
 

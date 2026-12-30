@@ -11,7 +11,6 @@ package shellcache
 import (
 	"encoding/json"
 	"net/url"
-	"path"
 	"slices"
 	"strings"
 
@@ -182,12 +181,7 @@ func NormalizeRemoteKey(raw string) string {
 	if scheme == "" || host == "" {
 		return ""
 	}
-	p := path.Clean("/" + u.EscapedPath())
-	if p == "/" {
-		p = ""
-	} else {
-		p = strings.TrimRight(p, "/")
-	}
+	p := strings.TrimRight(u.EscapedPath(), "/")
 	return scheme + "://" + host + p
 }
 

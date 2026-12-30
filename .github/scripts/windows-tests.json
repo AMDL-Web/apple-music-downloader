@@ -13,6 +13,7 @@
   "apps/desktop/internal/cliinstall": {},
   "apps/desktop/internal/mode": {},
   "apps/desktop/internal/motion": {},
+  "apps/desktop/internal/shellcache": {},
   "apps/desktop/internal/store": {
     "run": "^Test(BatchNotifyHandlesMixed|StoreSharedSSEBatcher)",
     "required": [
@@ -20,6 +21,7 @@
       "TestStoreSharedSSEBatcherPreservesEpochAndCancelFences"
     ]
   },
+  "apps/desktop/internal/ui/wallpaper": {},
   "apps/desktop/internal/updater": { "required": ["TestManualCheckInstallCancelAndRestart"] },
   "apps/desktop/web/build": {
     "run": "^TestPublishBundleDir",

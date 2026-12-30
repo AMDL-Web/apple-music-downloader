@@ -105,7 +105,7 @@ func (s *Store) applyStateInvalidation(inv domain.StateInvalidation) {
 		if !s.Server.Read.IsZero() || s.Server.Wrapper != nil || s.Server.readingDomains&DomainWrapper != 0 || s.shellHydrated.HasWrapper {
 			s.markServerDomainsDirty(DomainWrapper)
 			s.markDirty(DirtyServer)
-			if s.Server.Read.IsZero() && s.shellHydrated.HasWrapper && s.client != nil && !s.Config.Restarting {
+			if (s.shellHydrated.HasWrapper || s.Server.Wrapper != nil) && s.client != nil && !s.Config.Restarting {
 				s.fetchServerDomains(DomainWrapper, false)
 			}
 		}
@@ -138,7 +138,7 @@ func (s *Store) applyStateInvalidation(inv domain.StateInvalidation) {
 		if !s.Server.Read.IsZero() || s.Server.System != nil || s.Server.readingDomains&DomainSystem != 0 || s.shellHydrated.HasSystem {
 			s.markServerDomainsDirty(DomainSystem)
 			s.markDirty(DirtyServer)
-			if s.Server.Read.IsZero() && s.shellHydrated.HasSystem && s.client != nil && !s.Config.Restarting {
+			if (s.shellHydrated.HasSystem || s.Server.System != nil) && s.client != nil && !s.Config.Restarting {
 				s.fetchServerDomains(DomainSystem, false)
 			}
 		}

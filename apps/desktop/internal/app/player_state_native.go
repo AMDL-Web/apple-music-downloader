@@ -43,7 +43,7 @@ func loadScopedPlayerStateRaw(dataDir, scope string) []byte {
 	}
 	scope = strings.TrimSpace(scope)
 	if scope == "" {
-		return loadPlayerStateRaw(dataDir)
+		return nil
 	}
 	raw, err := os.ReadFile(scopedPlayerStatePath(dataDir, scope))
 	if err != nil || len(raw) == 0 {
@@ -93,7 +93,7 @@ func saveScopedPlayerStateRaw(dataDir, scope string, data []byte) error {
 	}
 	scope = strings.TrimSpace(scope)
 	if scope == "" {
-		return savePlayerStateRaw(dataDir, data)
+		return nil
 	}
 	if err := writePlayerStateFile(scopedPlayerStatePath(dataDir, scope), data); err != nil {
 		return err

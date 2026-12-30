@@ -65,7 +65,7 @@ func loadPlayerStateRaw(_ string) []byte {
 func loadScopedPlayerStateRaw(_ string, scope string) []byte {
 	scope = strings.TrimSpace(scope)
 	if scope == "" {
-		return loadPlayerStateRaw("")
+		return nil
 	}
 	raw := readBrowserStorageKey(browserPlayerStateKeyFor(scope))
 	if len(raw) == 0 {
@@ -85,7 +85,7 @@ func savePlayerStateRaw(_ string, data []byte) error {
 func saveScopedPlayerStateRaw(_ string, scope string, data []byte) error {
 	scope = strings.TrimSpace(scope)
 	if scope == "" {
-		return savePlayerStateRaw("", data)
+		return nil
 	}
 	return writeBrowserStorageKey(browserPlayerStateKeyFor(scope), data)
 }

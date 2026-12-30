@@ -98,10 +98,10 @@ func (s *Store) ReconcileShellDomains() {
 		return
 	}
 	var domains ServerDomain
-	if s.shellHydrated.HasWrapper && !s.WrapperConfirmed() {
+	if (s.shellHydrated.HasWrapper || s.Server.Wrapper != nil) && (!s.WrapperConfirmed() || s.Server.dirtyDomains&DomainWrapper != 0) {
 		domains |= DomainWrapper
 	}
-	if s.shellHydrated.HasSystem && !s.SystemConfirmed() {
+	if (s.shellHydrated.HasSystem || s.Server.System != nil) && (!s.SystemConfirmed() || s.Server.dirtyDomains&DomainSystem != 0) {
 		domains |= DomainSystem
 	}
 	if domains != 0 {
@@ -273,6 +273,9 @@ func (s *Store) confirmAccounts(accounts []client.Account) {
 	snap.CloudTransferAccounts = cloudHints
 	snap.AccountHealth = deriveAccountHealth(accounts, s.Server.Wrapper, snap.AccountHealth, s.WrapperConfirmed())
 	s.shellHydrated = snap
+	if s.Cloud != nil {
+		s.markDirty(DirtyCloudLibrary)
+	}
 	s.emitShellSnapshot()
 }
 

@@ -224,3 +224,257 @@ func TestDetachForRebindKeepsDisplayUntilNewBackendAttaches(t *testing.T) {
 		t.Fatal("DetachForRebind must mark accounts pending reconfirm")
 	}
 }
+
+func TestRebindDuringBlockedRestartServerRecoversControlPlane(t *testing.T) {
+	t.Parallel()
+	restartStarted := make(chan struct{}, 1)
+	mux1 := http.NewServeMux()
+	mux1.HandleFunc("GET /api/v1/downloads", func(w http.ResponseWriter, _ *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.DownloadList{})
+	})
+	mux1.HandleFunc("GET /api/v1/downloads/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		<-r.Context().Done()
+	})
+	mux1.HandleFunc("GET /api/v1/themes", func(w http.ResponseWriter, _ *http.Request) {
+		testkit.Reply(w, http.StatusOK, themes.Snapshot{Active: themes.Selection{ThemeID: "default"}})
+	})
+	mux1.HandleFunc("POST /api/v1/system/restart", func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case restartStarted <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done()
+	})
+
+	var configReads atomic.Int32
+	mux2 := http.NewServeMux()
+	mux2.HandleFunc("GET /api/v1/downloads", func(w http.ResponseWriter, _ *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.DownloadList{})
+	})
+	mux2.HandleFunc("GET /api/v1/downloads/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		<-r.Context().Done()
+	})
+	mux2.HandleFunc("GET /api/v1/themes", func(w http.ResponseWriter, _ *http.Request) {
+		testkit.Reply(w, http.StatusOK, themes.Snapshot{Active: themes.Selection{ThemeID: "default"}})
+	})
+	mux2.HandleFunc("GET /api/v1/config", func(w http.ResponseWriter, _ *http.Request) {
+		configReads.Add(1)
+		testkit.Reply(w, http.StatusOK, map[string]any{
+			"config": map[string]any{"download": map[string]any{"threads": 8}},
+		})
+	})
+
+	th := testkit.NewThread(t)
+	s := New(th.Post, nil)
+	s.SetAfter(testkit.Soon)
+	c1 := testkit.Serve(t, mux1)
+	c2 := testkit.Serve(t, mux2)
+	t.Cleanup(s.Close)
+
+	s.Connect(c1)
+	th.Until(func() bool { return s.snapshotIn })
+
+	// Issue RestartServer while POST /system/restart blocks (so stale stays false).
+	s.RestartServer()
+	select {
+	case <-restartStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for POST /system/restart")
+	}
+	if !s.Config.Restarting || s.Config.stale {
+		t.Fatalf("unexpected pre-rebind restart state: restarting=%v stale=%v", s.Config.Restarting, s.Config.stale)
+	}
+
+	// Rebind cancels old restart POST, transitions into polling recovery, and
+	// fetches GET /config from the new backend until Restarting clears.
+	s.Rebind(c2)
+	th.Until(func() bool {
+		return configReads.Load() > 0 && !s.Config.Restarting && !s.Config.stale && s.Config.Values != nil
+	})
+}
+
+func TestRebindPreservesRegionStaleArtistSwitchAndClearsStuckFlags(t *testing.T) {
+	t.Parallel()
+	var (
+		jpSearchStarted = make(chan struct{}, 1)
+		shelfStarted    = make(chan struct{}, 1)
+		singlesCalls    atomic.Int32
+		singlesBadOff   atomic.Int32
+		cloudPostCalls  atomic.Int32
+	)
+	mux1 := http.NewServeMux()
+	mux1.HandleFunc("GET /api/v1/downloads", func(w http.ResponseWriter, _ *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.DownloadList{})
+	})
+	mux1.HandleFunc("GET /api/v1/downloads/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		<-r.Context().Done()
+	})
+	mux1.HandleFunc("GET /api/v1/themes", func(w http.ResponseWriter, _ *http.Request) {
+		testkit.Reply(w, http.StatusOK, themes.Snapshot{Active: themes.Selection{ThemeID: "default"}})
+	})
+	mux1.HandleFunc("GET /api/v1/search", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("storefront") == "jp" {
+			select {
+			case jpSearchStarted <- struct{}{}:
+			default:
+			}
+			<-r.Context().Done()
+			return
+		}
+		testkit.Reply(w, http.StatusOK, client.SearchResult{
+			Term:       "yorushika",
+			Storefront: "us",
+			Albums:     &client.HitGroup{Items: []client.SearchHit{{Type: "album", ID: "alb-same", Name: "US Title"}}, NextOffset: 25},
+		})
+	})
+	mux1.HandleFunc("GET /api/v1/artists/art-1/albums", func(w http.ResponseWriter, r *http.Request) {
+		inc := r.URL.Query().Get("include")
+		if inc == domain.ArtistIncludeSingles {
+			select {
+			case shelfStarted <- struct{}{}:
+			default:
+			}
+			<-r.Context().Done()
+			return
+		}
+		testkit.Reply(w, http.StatusOK, client.ArtistAlbums{
+			Artist: client.SearchHit{Type: "artist", ID: "art-1", Name: "Yorushika"},
+			Albums: client.HitGroup{Items: []client.SearchHit{{Type: "album", ID: "a-1", Name: "Full Album"}}, NextOffset: 25},
+		})
+	})
+
+	mux2 := http.NewServeMux()
+	mux2.HandleFunc("GET /api/v1/downloads", func(w http.ResponseWriter, _ *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.DownloadList{})
+	})
+	mux2.HandleFunc("GET /api/v1/downloads/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		<-r.Context().Done()
+	})
+	mux2.HandleFunc("GET /api/v1/themes", func(w http.ResponseWriter, _ *http.Request) {
+		testkit.Reply(w, http.StatusOK, themes.Snapshot{Active: themes.Selection{ThemeID: "default"}})
+	})
+	mux2.HandleFunc("GET /api/v1/search", func(w http.ResponseWriter, r *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.SearchResult{
+			Term:       "yorushika",
+			Storefront: r.URL.Query().Get("storefront"),
+			Albums:     &client.HitGroup{Items: []client.SearchHit{{Type: "album", ID: "alb-same", Name: "JP タイトル"}}},
+		})
+	})
+	mux2.HandleFunc("GET /api/v1/artists/art-1/albums", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("include") == domain.ArtistIncludeSingles {
+			singlesCalls.Add(1)
+			if r.URL.Query().Get("offset") != "0" && r.URL.Query().Get("offset") != "" {
+				singlesBadOff.Add(1)
+			}
+			testkit.Reply(w, http.StatusOK, client.ArtistAlbums{
+				Artist: client.SearchHit{Type: "artist", ID: "art-1", Name: "Yorushika"},
+				Albums: client.HitGroup{Items: []client.SearchHit{{Type: "album", ID: "s-1", Name: "Single One"}}},
+			})
+			return
+		}
+		testkit.Reply(w, http.StatusOK, client.ArtistAlbums{})
+	})
+	mux2.HandleFunc("POST /api/v1/cloud-library/uploads", func(w http.ResponseWriter, _ *http.Request) {
+		cloudPostCalls.Add(1)
+		http.Error(w, "unconfirmed cloud action must not fire", http.StatusBadRequest)
+	})
+
+	th := testkit.NewThread(t)
+	s := New(th.Post, nil)
+	s.SetAfter(testkit.Soon)
+	c1 := testkit.Serve(t, mux1)
+	c2 := testkit.Serve(t, mux2)
+	t.Cleanup(s.Close)
+
+	s.Connect(c1)
+	th.Until(func() bool { return s.snapshotIn })
+	s.Server.Accounts = []client.Account{
+		{ID: "a-us", Region: "us", Default: true, Enabled: true, State: client.AccountActive},
+		{ID: "a-jp", Region: "jp", Enabled: true, State: client.AccountActive},
+	}
+	s.confirmAccounts(s.Server.Accounts)
+
+	// Load US search, then start slow switch to JP.
+	s.SearchNow("yorushika")
+	th.Until(func() bool { return s.Search.Status == SearchReady && s.Search.Result != nil })
+	s.SetSearchRegion("jp")
+	select {
+	case <-jpSearchStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for JP search")
+	}
+
+	// Open artist shelf "albums", then start slow shelf switch to "singles".
+	s.openShelf("art-1", "us", domain.ArtistIncludeAlbums, client.SearchHit{Type: "artist", ID: "art-1", Name: "Yorushika"}, false)
+	th.Until(func() bool {
+		return s.Search.Artist.Status == SearchReady && s.Search.Artist.LoadedInclude == domain.ArtistIncludeAlbums
+	})
+	s.openShelf("art-1", "us", domain.ArtistIncludeSingles, s.Search.Artist.Artist, true)
+	select {
+	case <-shelfStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for singles shelf")
+	}
+
+	// Seed running HookTest, unfinished tracksRead / album.read, and open Cloud dialog.
+	s.HookTests = map[string]HookTest{"h1": {seq: 7, Running: true}}
+	s.tracksRead["job-unfinished"] = true
+	s.Search.Album.read["alb-job-unfinished"] = true
+	s.OpenCloudDialog(CloudModeUpload, "a-us", "")
+
+	// DetachForRebind mid-flight:
+	// - US search stays Stale & PendingConnect (NOT promoted to fresh JP!)
+	// - Artist shelf stays Switching & DisplayInclude()==albums & MoreArtist blocked
+	// - Running HookTest & unfinished tracksRead/album.read are cleared
+	// - Cloud dialog stays open, but UploadCloudRecord is blocked while !AccountsConfirmed()
+	s.DetachForRebind()
+	if !s.Search.Stale || !s.Search.PendingConnect() || s.Search.Status != SearchLoading {
+		t.Fatalf("mid-switch DetachForRebind broke stale guard: stale=%v pending=%v status=%v", s.Search.Stale, s.Search.PendingConnect(), s.Search.Status)
+	}
+	if !s.Search.Artist.Switching || s.Search.Artist.DisplayInclude() != domain.ArtistIncludeAlbums || !s.Search.Artist.pendingConnect {
+		t.Fatalf("mid-shelf-switch DetachForRebind broke artist switching: switching=%v display=%q pending=%v", s.Search.Artist.Switching, s.Search.Artist.DisplayInclude(), s.Search.Artist.pendingConnect)
+	}
+	if s.HookTests["h1"].Running {
+		t.Fatal("DetachForRebind left HookTests[h1].Running stuck true")
+	}
+	if s.tracksRead["job-unfinished"] || s.Search.Album.read["alb-job-unfinished"] {
+		t.Fatal("DetachForRebind left unfinished tracksRead/album.read markers stuck")
+	}
+
+	// Rebind onto c2: both JP search and "singles" page 0 resume automatically;
+	// cloud action while !AccountsConfirmed() is blocked and draft stays open.
+	s.Rebind(c2)
+	s.MoreArtist() // must NOT paginate old shelf's NextOffset=25 into singles!
+	s.UploadCloudRecord(domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-1"}, false, nil)
+	if cloudPostCalls.Load() != 0 {
+		t.Fatalf("cloud upload fired before accounts reconfirmed: %d", cloudPostCalls.Load())
+	}
+	if s.Cloud == nil {
+		t.Fatal("blocked cloud action dropped user's open Cloud dialog draft")
+	}
+
+	th.Until(func() bool {
+		return !s.Search.Stale &&
+			s.Search.Status == SearchReady &&
+			s.Search.Result != nil &&
+			s.Search.Result.Albums != nil &&
+			len(s.Search.Result.Albums.Items) == 1 &&
+			s.Search.Result.Albums.Items[0].Name == "JP タイトル" &&
+			singlesCalls.Load() > 0 &&
+			!s.Search.Artist.Switching &&
+			s.Search.Artist.LoadedInclude == domain.ArtistIncludeSingles &&
+			len(s.Search.Artist.Albums.Items) == 1 &&
+			s.Search.Artist.Albums.Items[0].ID == "s-1"
+	})
+	if singlesBadOff.Load() != 0 {
+		t.Fatalf("MoreArtist leaked old shelf NextOffset into singles shelf (%d bad requests)", singlesBadOff.Load())
+	}
+}

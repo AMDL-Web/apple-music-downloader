@@ -116,6 +116,10 @@ type Search struct {
 	emptyProbed *lru[struct{}]
 }
 
+// PendingConnect reports whether a query was entered while disconnected and is
+// waiting to start on the next backend bind.
+func (q *Search) PendingConnect() bool { return q.pendingConnect }
+
 // ArtistPages is one artist, its non-empty native Apple Music shelves, and the
 // pages of releases read so far for the selected Include shelf.
 type ArtistPages struct {
@@ -142,6 +146,7 @@ type ArtistPages struct {
 	gen            int
 	key            string
 	pendingConnect bool
+	pendingSwitch  bool
 	cancel         context.CancelFunc
 	readAt         time.Time
 	cache          *lru[artistEntry]
@@ -353,7 +358,7 @@ func (s *Store) applySearch(gen int, term string, r client.SearchResult, err err
 // MoreSearch reads group's next page and adds it after the hits shown.
 func (s *Store) MoreSearch(group string) {
 	q := &s.Search
-	if q.Status != SearchReady || q.Stale || q.Result == nil || q.More[group] == PageLoading {
+	if q.Status != SearchReady || q.Stale || q.pendingConnect || q.Result == nil || q.More[group] == PageLoading {
 		return
 	}
 	g := hitGroup(q.Result, group)
@@ -740,17 +745,19 @@ func (s *Store) firstArtistPage(id, storefront, include string, h client.SearchH
 	s.markDirty(DirtyArtist)
 	if s.client == nil {
 		a.pendingConnect = true
+		a.pendingSwitch = switching
 		a.Status, a.Switching, a.Err, a.ErrKind = SearchFailed, false, locales.StoreNotConnected(), ErrKindUnreachable
 		return
 	}
 	a.pendingConnect = false
+	a.pendingSwitch = false
 	s.readArtistPage(0)
 }
 
 // MoreArtist reads the artist's next page of releases for the selected shelf.
 func (s *Store) MoreArtist() {
 	a := &s.Search.Artist
-	if a.Status != SearchReady || a.Switching || a.Albums.NextOffset == 0 || a.More == PageLoading || s.client == nil {
+	if a.Status != SearchReady || a.Switching || a.pendingConnect || a.Albums.NextOffset == 0 || a.More == PageLoading || s.client == nil {
 		return
 	}
 	if a.key != s.artistCacheKey(a.ID, a.Include, a.Storefront) {

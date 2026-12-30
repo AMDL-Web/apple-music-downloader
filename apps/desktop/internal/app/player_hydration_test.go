@@ -4,6 +4,8 @@ package app
 
 import (
 	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -201,4 +203,69 @@ func TestPlayerRebindDisconnectKeepsDormantMiniPlayerMounted(t *testing.T) {
 		t.Fatalf("rebindDisconnectPlayer did not normalize to paused dormant: active=%v id=%q st=%+v", p.Active(), p.Current().ID, p.State.Peek())
 	}
 	a.quit()
+}
+
+func TestFreshInstallEmptyModeScopesStandaloneAndSealsLegacyMigration(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	dataDir := t.TempDir()
+
+	// Empty-scope direct helpers must never read or write legacy unscoped files.
+	if raw := loadScopedPlayerStateRaw(dataDir, ""); raw != nil {
+		t.Fatalf("empty scope read returned %d bytes, want nil", len(raw))
+	}
+	if err := saveScopedPlayerStateRaw(dataDir, "", []byte(`{"version":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, playerStateFile)); !os.IsNotExist(err) {
+		t.Fatalf("empty scope save wrote legacy player_state.json: err=%v", err)
+	}
+
+	// Simulate fresh install (missing settings file -> settings.Mode == "") before applyInitialScreen().
+	a1 := newScopedPlayerTestApp(dataDir, "", "", "")
+	if got := a1.currentShellScope(); got != "standalone" {
+		t.Fatalf("fresh install currentShellScope() = %q, want standalone", got)
+	}
+	a1.bindPlayer(&listening.Library{}, nil, false)
+	a1.view.Player.Begin([]listening.Track{
+		{Entry: "f0", ID: "301", Title: "Fresh Standalone Track", Duration: 3 * time.Minute},
+	}, listening.Start{Index: 0, Volume: 0.7})
+	a1.view.Player.Update(listening.Status{
+		ID: "301", Index: 0, Playing: true, Position: 12 * time.Second, Duration: 3 * time.Minute, Volume: 0.7,
+	})
+	a1.quit()
+
+	// Even if shell_state.json is deleted/corrupted before switching to Remote B,
+	// player_state.json is stamped with Scope="standalone" so Remote B never claims it.
+	_ = os.Remove(filepath.Join(dataDir, "shell_state.json"))
+	aRemote := newScopedPlayerTestApp(dataDir, mode.Remote, "http://server-b.local:8080", "")
+	if aRemote.view.Player.Current().ID != "" {
+		t.Fatalf("Remote B claimed fresh-install standalone queue %q after shell_state removal", aRemote.view.Player.Current().ID)
+	}
+	aRemote.quit()
+
+	// Also verify one-time legacy migration stamps ownership onto legacy file itself so
+	// deleting shell_state.json afterwards still prevents Remote C from re-claiming it.
+	migDir := t.TempDir()
+	legacySnap := listening.BuildSnapshot([]listening.Track{
+		{ID: "991", Title: "Pre-SWR Legacy", Duration: 2 * time.Minute},
+	}, []int{0}, 0, listening.Status{ID: "991", Volume: 0.5}, 0, "lyrics")
+	rawLegacy, err := legacySnap.MarshalBounded(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := savePlayerStateRaw(migDir, rawLegacy); err != nil {
+		t.Fatal(err)
+	}
+	aMigA := newScopedPlayerTestApp(migDir, mode.Remote, "http://server-a.local:8080", "")
+	if aMigA.view.Player.Current().ID != "991" {
+		t.Fatalf("Remote A did not migrate legacy file once: got %q", aMigA.view.Player.Current().ID)
+	}
+	aMigA.quit()
+	_ = os.Remove(filepath.Join(migDir, "shell_state.json"))
+	aMigC := newScopedPlayerTestApp(migDir, mode.Remote, "http://server-c.local:8080", "")
+	if aMigC.view.Player.Current().ID != "" {
+		t.Fatalf("Remote C claimed migrated legacy queue %q after shell_state deletion", aMigC.view.Player.Current().ID)
+	}
+	aMigC.quit()
 }

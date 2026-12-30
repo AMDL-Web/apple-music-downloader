@@ -5,6 +5,7 @@ import (
 	"runtime"
 	"time"
 
+	"amdl/apps/desktop/locales"
 	"amdl/internal/browserturn"
 	"amdl/internal/client"
 )
@@ -78,6 +79,10 @@ func (s *Store) Rebind(c *client.Client) {
 		s.LoadDRM()
 	}
 	s.invalidateControlPlane()
+	if s.Config.Restarting || s.Config.stale {
+		s.Config.tried = time.Time{}
+		s.WatchConfig()
+	}
 	for _, req := range s.pendingDirectSubmits {
 		s.submitDirect(req.urls, req.then)
 	}
@@ -104,7 +109,9 @@ func (s *Store) resumePendingReads() {
 	}
 	if ar := &s.Search.Artist; ar.ID != "" && ar.pendingConnect {
 		ar.pendingConnect = false
-		s.RetryArtist()
+		switching := ar.pendingSwitch
+		ar.pendingSwitch = false
+		s.openShelf(ar.ID, ar.Storefront, ar.Include, ar.Artist, switching)
 	}
 	if al := &s.Search.Album; al.ID != "" && al.pendingConnect {
 		al.pendingConnect = false
@@ -140,8 +147,19 @@ func (s *Store) rebindCleanup() {
 		s.Queue.tabs[t].moreGen++
 	}
 
+	// Release unfinished per-job track reads whose requests were cancelled so
+	// subsequent renders can retry fetching items once reconnected.
+	for id := range s.tracksRead {
+		if j := s.byID[id]; j == nil || len(j.Items) == 0 {
+			delete(s.tracksRead, id)
+		}
+	}
+
 	// Config: keep confirmed Values/LockedKeys/Persisted/MediaCDNStatus; drop
-	// in-flight writes, probes, and optimizer polling and mark dirty.
+	// in-flight writes, probes, and optimizer polling and mark dirty. If a
+	// server restart POST was interrupted mid-flight, transition it into the
+	// polling recovery state (stale=true) so WatchConfig / WatchServer never
+	// deadlock permanently.
 	cf := &s.Config
 	cf.reading = false
 	cf.pending = nil
@@ -152,11 +170,17 @@ func (s *Store) rebindCleanup() {
 	cf.queued = nil
 	cf.Probes = nil
 	cf.Reloading = false
+	cf.autoRestartPending = false
+	if cf.Restarting {
+		cf.stale = true
+		cf.tried = time.Time{}
+		cf.restartSince = s.now()
+	}
 	cf.MediaCDNOptimize.Loading = false
 	cf.MediaCDNOptimize.Starting = false
 	cf.MediaCDNOptimize.polling = false
 	cf.MediaCDNOptimize.gen++
-	if cf.Values != nil || cf.Err != "" {
+	if cf.Values != nil || cf.Err != "" || cf.Restarting {
 		cf.dirty = true
 		cf.invSeq++
 	}
@@ -247,6 +271,15 @@ func (s *Store) rebindCleanup() {
 	s.CloudActivity.Pending = nil
 	s.CloudActivity.gen++
 	s.hookWrites = nil
+	for name, ht := range s.HookTests {
+		if ht.Running {
+			ht.seq++
+			ht.Running = false
+			ht.Error = locales.StoreNotConnected()
+			ht.At = s.now()
+			s.HookTests[name] = ht
+		}
+	}
 	s.ruleWrites = nil
 	s.rulesStaleWrites = false
 
@@ -287,8 +320,13 @@ func (s *Store) rebindCleanup() {
 			q.pendingConnect = true
 		}
 		if q.Result != nil {
-			q.Status = SearchReady
-			q.Stale = false
+			if !q.Stale {
+				q.Status = SearchReady
+			}
+			// When q.Stale is true (e.g. mid-region-switch), keep q.Stale and
+			// SearchLoading intact so stale results from the previous region
+			// remain non-interactive and are never committed under the new
+			// region before the replacement answer lands.
 		} else {
 			q.Status = SearchIdle
 			q.Stale = false
@@ -300,13 +338,19 @@ func (s *Store) rebindCleanup() {
 		ar.cancel = nil
 	}
 	ar.gen++
-	ar.Switching = false
+	wasSwitching := ar.Switching
 	ar.More = PageIdle
-	if ar.Status == SearchLoading {
+	if ar.Status == SearchLoading || wasSwitching {
 		if ar.ID != "" {
 			ar.pendingConnect = true
+			ar.pendingSwitch = wasSwitching
 		}
-		if len(ar.Albums.Items) > 0 {
+		if wasSwitching {
+			// Keep Switching=true while awaiting the target shelf so
+			// DisplayInclude() still matches the visible LoadedInclude cards
+			// and MoreArtist() cannot paginate the old shelf into the new key.
+			ar.Switching = true
+		} else if len(ar.Albums.Items) > 0 {
 			ar.Status = SearchReady
 		} else {
 			ar.Status = SearchIdle
@@ -315,6 +359,11 @@ func (s *Store) rebindCleanup() {
 	al := &q.Album
 	al.stopRead()
 	al.runGen++
+	for id := range al.read {
+		if len(al.items[id]) == 0 {
+			delete(al.read, id)
+		}
+	}
 	if al.Status == SearchLoading {
 		if al.ID != "" {
 			al.pendingConnect = true

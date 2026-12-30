@@ -344,6 +344,8 @@ func TestAttachInitialResumesFrame0LibraryAndSearchReadsAndReconcilesWrapper(t *
 	}
 
 	// Subsequent transient wrapper error triggered by SSE invalidation must preserve previous Wrapper value.
+	// Also set Server.Read non-zero (simulating Settings visited previously) to verify Home still reconciles.
+	s.Server.Read = time.Now()
 	wrapperFail.Store(true)
 	prevCalls := wrapperCalls.Load()
 	s.applyStateInvalidation(domain.StateInvalidation{Domain: domain.StateWrapper})

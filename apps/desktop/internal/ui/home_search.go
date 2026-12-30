@@ -2134,9 +2134,9 @@ func (a *App) enterArtistBack() {
 func (a *App) searchHitsStale() bool {
 	q := &a.Store.Search
 	if q.Artist.ID != "" {
-		return q.Artist.Status == store.SearchLoading
+		return q.Artist.Status == store.SearchLoading || q.Artist.Switching
 	}
-	if q.Stale || q.Status == store.SearchLoading {
+	if q.Stale || q.Status == store.SearchLoading || q.PendingConnect() {
 		return true
 	}
 	term, long := a.searchText()
