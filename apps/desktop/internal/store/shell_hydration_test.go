@@ -354,3 +354,62 @@ func TestAttachInitialResumesFrame0LibraryAndSearchReadsAndReconcilesWrapper(t *
 		t.Fatal("transient wrapper error wiped last confirmed Server.Wrapper value")
 	}
 }
+
+func TestSSEReconnectReconcilesConfirmedWrapperRegionRevocationOnHome(t *testing.T) {
+	t.Parallel()
+	var (
+		revoked      atomic.Bool
+		wrapperCalls atomic.Int32
+	)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/downloads", func(w http.ResponseWriter, _ *http.Request) {
+		testkit.Reply(w, http.StatusOK, client.DownloadList{})
+	})
+	mux.HandleFunc("GET /api/v1/downloads/events", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-r.Context().Done()
+	})
+	mux.HandleFunc("GET /api/v1/themes", func(w http.ResponseWriter, _ *http.Request) {
+		testkit.Reply(w, http.StatusOK, themes.Snapshot{Active: themes.Selection{ThemeID: "default"}})
+	})
+	mux.HandleFunc("GET /api/v1/wrapper/status", func(w http.ResponseWriter, _ *http.Request) {
+		wrapperCalls.Add(1)
+		if revoked.Load() {
+			testkit.Reply(w, http.StatusOK, client.WrapperStatus{Ready: true, LoggedIn: true, Regions: nil})
+			return
+		}
+		testkit.Reply(w, http.StatusOK, client.WrapperStatus{Ready: true, LoggedIn: true, Regions: []string{"jp"}})
+	})
+
+	th := testkit.NewThread(t)
+	s := New(th.Post, nil)
+	s.SetAfter(testkit.Soon)
+	s.HydrateShell(shellcache.ScopeSnapshot{
+		HasAccounts:    true,
+		LocalRegions:   []string{"us"},
+		HasWrapper:     true,
+		WrapperRegions: []string{"jp"},
+		SearchRegion:   "jp",
+	})
+
+	c := testkit.Serve(t, mux)
+	t.Cleanup(s.Close)
+	s.AttachInitial(c)
+	th.Until(func() bool { return s.everLive && s.WrapperConfirmed() && s.SearchRegion() == "jp" })
+
+	// Simulate SSE outage during which backend revokes JP region without delivering
+	// an invalidation event to the disconnected client; reconnect must reconcile
+	// Wrapper on Home without opening Settings.
+	revoked.Store(true)
+	before := wrapperCalls.Load()
+	s.setConn(client.ConnState{Phase: client.Offline})
+	s.setConn(client.ConnState{Phase: client.Live})
+	th.Until(func() bool { return wrapperCalls.Load() > before && s.SearchRegion() == "us" })
+	if s.Server.Wrapper == nil || len(s.Server.Wrapper.Regions) != 0 {
+		t.Fatalf("unexpected wrapper after SSE reconnect reconciliation: %+v", s.Server.Wrapper)
+	}
+}

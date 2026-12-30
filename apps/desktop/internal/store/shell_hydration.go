@@ -98,10 +98,18 @@ func (s *Store) ReconcileShellDomains() {
 		return
 	}
 	var domains ServerDomain
-	if s.shellHydrated.HasWrapper && !s.WrapperConfirmed() {
+	if (s.shellHydrated.HasWrapper || s.Server.Wrapper != nil) && (!s.WrapperConfirmed() || s.Server.dirtyDomains&DomainWrapper != 0) {
 		domains |= DomainWrapper
 	}
-	if s.shellHydrated.HasSystem && !s.SystemConfirmed() {
+	needsSystemOrder := false
+	if len(deriveLocalRegions(s.Server.Accounts)) == 0 && len(s.shellHydrated.LocalRegions) == 0 {
+		wrapperRegionCount := len(s.shellHydrated.WrapperRegions)
+		if s.Server.Wrapper != nil {
+			wrapperRegionCount = len(s.Server.Wrapper.Regions)
+		}
+		needsSystemOrder = wrapperRegionCount > 1
+	}
+	if (s.shellHydrated.HasSystem && !s.SystemConfirmed()) || (needsSystemOrder && s.Server.dirtyDomains&DomainSystem != 0) {
 		domains |= DomainSystem
 	}
 	if domains != 0 {
