@@ -299,7 +299,7 @@ func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n, attempts
 	d.setItemAttempt(ctx, r.reporter, item, "download", n, attempts, fmt.Sprintf("Downloading %s (%d/%d)", codecName, n, attempts))
 	attempt.checkpointKey = attempt.outPath
 	dlStart := time.Now()
-	selected, err = d.downloadSelectedEnhancedMediaWithBackend(dlCtx, r.media, selected, attempt.codec, r.owner, attempt.outPath, &attempt.keys, set)
+	selected, err = d.downloadSelectedEnhancedMediaWithBackend(dlCtx, r.media, selected, attempt.codec, r.owner, attempt.outPath, &attempt.keys, set, r.downloadMeter(ctx, codecName+" download"))
 	r.timings.download += time.Since(dlStart)
 	if err != nil {
 		return err

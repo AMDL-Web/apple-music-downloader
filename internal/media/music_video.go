@@ -847,7 +847,7 @@ func (r *trackRun) runMusicVideo(ctx context.Context, set publishStage) error {
 			}
 			d.setItemAttempt(ctx, r.reporter, item, "download", n, fetchCap, fmt.Sprintf("Downloading music video %s (%d/%d)", tier, n, fetchCap))
 			dlStart := time.Now()
-			res, err := d.downloadSelectedEnhancedMediaWithBackend(dlCtx, r.media, selected, initialCodec, r.owner, checkpointKey, &keys, set)
+			res, err := d.downloadSelectedEnhancedMediaWithBackend(dlCtx, r.media, selected, initialCodec, r.owner, checkpointKey, &keys, set, r.downloadMeter(ctx, strings.ToUpper(initialCodec)+" download"))
 			r.timings.download += time.Since(dlStart)
 			return res, err
 		}, func(failure retryFailure) {

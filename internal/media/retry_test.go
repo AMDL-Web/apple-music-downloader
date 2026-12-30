@@ -314,7 +314,7 @@ func TestTrackFetchSplitsSelectAndDownloadRetryCapsOnFinalAttempt(t *testing.T) 
 		"owner-1",
 		t.TempDir()+"/out.m4a",
 		&keys,
-		run.stageSetter(t.Context()),
+		run.stageSetter(t.Context()), nil,
 	)
 	gotKeyCap := <-keyCapCh
 	if gotKeyCap != 0 || fetchCap != 1 {
