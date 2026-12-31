@@ -105,14 +105,23 @@
     </td>
   </tr>
   <tr>
-    <td colspan="2" align="center">
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/desktop-replay-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset="./docs/assets/desktop-replay-light.webp">
+        <img src="./docs/assets/desktop-replay-dark.webp" width="100%" alt="AMDL 桌面端音乐回忆页面，展示 2026 年度聆听时长、日均收听、最长连续天数、精选集锦与最常聆听艺人">
+      </picture>
+      <br>
+      <sub>年度音乐回忆与精选集锦</sub>
+    </td>
+    <td width="50%" align="center">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/desktop-recognize-dark.webp">
         <source media="(prefers-color-scheme: light)" srcset="./docs/assets/desktop-recognize-light.webp">
-        <img src="./docs/assets/desktop-recognize-light.webp" width="100%" alt="AMDL 桌面端听歌识曲页面，展示通过系统内录识别出 YOASOBI 的《アイドル》，附带高解析度无损、杜比全景声与其他版本">
+        <img src="./docs/assets/desktop-recognize-dark.webp" width="100%" alt="AMDL 桌面端听歌识曲待机界面，支持通过麦克风、系统内录或本地音频文件识曲并开启识曲后自动跟播">
       </picture>
       <br>
-      <sub>四端听歌识曲与高解析度曲库版本匹配</sub>
+      <sub>听歌识曲与曲库匹配</sub>
     </td>
   </tr>
 </table>
