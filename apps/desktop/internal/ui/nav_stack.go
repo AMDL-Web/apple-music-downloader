@@ -55,6 +55,10 @@ type navEntry struct {
 	title            string
 	scroll           navScrollSnap
 	returnTarget     detailReturnTarget
+	flyFrom          string
+	flyUnder         Screen
+	flyPick          ui.Rect
+	flySrcPx         int
 }
 
 // Home keepalive and browser history share the same immutable departure
@@ -196,6 +200,9 @@ func (a *App) currentNavEntry() navEntry {
 			pageKey:          a.pageKey,
 			title:            title,
 			scroll:           snap,
+			flyFrom:          a.fly.from,
+			flyUnder:         a.fly.under,
+			flyPick:          a.fly.pick,
 		}
 	}
 	if a.Screen == ScreenHome && a.Store != nil && a.Store.Search.Artist.ID != "" {
@@ -211,6 +218,16 @@ func (a *App) currentNavEntry() navEntry {
 		if sf == "" {
 			sf = normalizeRouteStorefront(store.LinkStorefront(hit.URL))
 		}
+		var (
+			flyFrom  string
+			flyPick  ui.Rect
+			flySrcPx int
+		)
+		if a.artistFly.artistID == ar.ID && a.artistFly.from != "" {
+			flyFrom = a.artistFly.from
+			flyPick = a.artistFly.pick
+			flySrcPx = a.artistFly.srcPx
+		}
 		return navEntry{
 			kind:       navEntryArtist,
 			screen:     ScreenHome,
@@ -219,6 +236,9 @@ func (a *App) currentNavEntry() navEntry {
 			include:    ar.Include,
 			title:      hit.Name,
 			scroll:     snap,
+			flyFrom:    flyFrom,
+			flyPick:    flyPick,
+			flySrcPx:   flySrcPx,
 		}
 	}
 	return navEntry{
@@ -285,12 +305,18 @@ func (a *App) pushNavEntry(e navEntry) {
 				}
 			case navEntryArtist:
 				if last.hit.ID != "" && last.hit.ID == e.hit.ID && last.storefront == e.storefront {
+					if e.flyFrom == "" && last.flyFrom != "" {
+						e.flyFrom, e.flyPick, e.flySrcPx = last.flyFrom, last.flyPick, last.flySrcPx
+					}
 					a.navStack[n-1] = e
 					a.syncTrailFromNavStack()
 					return
 				}
 			case navEntryAlbum:
 				if last.pageKey != "" && last.pageKey == e.pageKey {
+					if e.flyFrom == "" && last.flyFrom != "" {
+						e.flyFrom, e.flyUnder, e.flyPick = last.flyFrom, last.flyUnder, last.flyPick
+					}
 					a.navStack[n-1] = e
 					a.syncTrailFromNavStack()
 					return
@@ -506,12 +532,58 @@ func (a *App) restoreAlbumEntry(e navEntry) {
 		}
 	}
 
-	a.fly.from, a.fly.next, a.fly.closeDetail = "", "", false
+	under := a.backTo()
+	from := ""
+	var pick ui.Rect
+	if e.flyFrom != "" && (e.flyUnder == under || strings.HasPrefix(e.flyFrom, "now:")) {
+		from = e.flyFrom
+		pick = e.flyPick
+	}
+	a.fly.from, a.fly.next, a.fly.closeDetail = from, "", false
+	a.fly.pick = pick
+	a.fly.sourceMask = nil
+	if strings.HasPrefix(from, "replay:") {
+		a.fly.sourceMask = a.replayCoverMask
+	}
 	a.fly.instant = true
-	a.fly.grow = false
-	a.fly.under = a.backTo()
+	a.fly.grow = !a.isPhoneNow() && a.growsFromPage(from) && a.PageMotion && !a.fly.still
+	a.fly.under = under
 	a.setScreen(ScreenAlbum)
 	a.Sync()
+}
+
+func (a *App) artistFlyOriginValid(from string) bool {
+	if from == "" {
+		return false
+	}
+	top, ok := a.peekNavEntry()
+	if !ok || top.kind != navEntryScreen {
+		return false
+	}
+	if strings.HasPrefix(from, "replay:") {
+		return top.screen == ScreenLibrary && a.lib.replay
+	}
+	return top.screen == ScreenHome && a.Store != nil && a.Store.Search.Term != ""
+}
+
+func (a *App) restoreArtistFlyOrigin(e navEntry) {
+	s := a.Store
+	if s == nil || e.hit.ID == "" || !a.artistFlyOriginValid(e.flyFrom) {
+		return
+	}
+	f := &a.artistFly
+	f.artistID = e.hit.ID
+	f.hit = e.hit
+	f.from = e.flyFrom
+	f.pick = e.flyPick
+	f.srcPx = e.flySrcPx
+	f.term = s.Search.Term
+	f.focus = s.Search.Focus
+	f.leaving = store.ArtistPages{}
+	f.q = 1
+	f.ready = true
+	f.moving = false
+	f.instant = true
 }
 
 func (a *App) restoreArtistEntry(e navEntry) {
@@ -528,6 +600,7 @@ func (a *App) restoreArtistEntry(e navEntry) {
 		if e.include != "" && s.Search.Artist.Include != e.include {
 			s.SelectArtistInclude(e.include)
 		}
+		a.restoreArtistFlyOrigin(e)
 		a.setPendingScroll("home-artist", e.hit.ID, e.scroll.artistY)
 		if e.scroll.artistY > 0 {
 			if st := a.scrolls["home-artist"]; st != nil {

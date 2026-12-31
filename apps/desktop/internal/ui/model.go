@@ -1101,6 +1101,9 @@ func (a *App) Back() {
 			if entry.include != "" && a.Store.Search.Artist.Include != entry.include {
 				a.Store.SelectArtistInclude(entry.include)
 			}
+			if a.artistFly.artistID != entry.hit.ID || a.artistFly.from == "" {
+				a.restoreArtistFlyOrigin(entry)
+			}
 			a.setPendingScroll("home-artist", entry.hit.ID, entry.scroll.artistY)
 			if entry.scroll.artistY > 0 {
 				if st := a.scrolls["home-artist"]; st != nil {
