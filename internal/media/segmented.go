@@ -132,3 +132,39 @@ func (c *segmentConfig) toSegmentedOptions(client *http.Client, stall time.Durat
 	}
 	return opts
 }
+
+// Concentrate scarce Range permits on transfers already splitting. A denied
+// track keeps its primary stream and can join at the next chunk boundary.
+// Count planned groups rather than sampling free permits between two GETs.
+// The SDK still enforces both hard caps and runs tail hedges independently.
+func (p *segmentPool) tryParallel(remaining, chunkBytes int64, workers int) func() {
+	g := p.bandwidth
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	// Keep normal fan-out when every primary can have a chunk in flight.
+	// Spreading the workers in this case avoids delaying the slowest file.
+	capacity := p.memBudget.Capacity()
+	if g.Primary > 1 && (g.Primary > g.Extra || int64(g.Primary) > capacity/chunkBytes) {
+		if g.Extra == 0 || remaining <= 2*chunkBytes {
+			return nil
+		}
+		if g.assignedWorkers >= g.Extra || g.assignedBytes >= capacity {
+			// Once throughput is proven, long or lagging transfers can
+			// still benefit. Allow for the primary chunk, a full group
+			// and one more chunk per queued round of buffer requests.
+			rounds := p.memBudget.Waiting() / g.Extra
+			if g.provenPerFlow == 0 || remaining < int64(defaultPerTrackSegments+rounds)*chunkBytes {
+				return nil
+			}
+		}
+	}
+	bytes := min(remaining-chunkBytes, int64(workers)*chunkBytes)
+	g.assignedWorkers += workers
+	g.assignedBytes += bytes
+	return func() {
+		g.mu.Lock()
+		g.assignedWorkers -= workers
+		g.assignedBytes -= bytes
+		g.mu.Unlock()
+	}
+}

@@ -118,8 +118,8 @@ atmos/media.m3u8
 	if selected.CodecID != got["alac"].CodecID || selected.BitDepth != got["alac"].BitDepth || selected.SampleRate != got["alac"].SampleRate || selected.Bandwidth != got["alac"].Bitrate {
 		t.Fatalf("download selection = %+v, quality variant = %+v", selected, got["alac"])
 	}
-	if masterHits != 2 || mediaHits != 1 {
-		t.Fatalf("combined playlist requests = master:%d media:%d, want master:2 media:1", masterHits, mediaHits)
+	if masterHits != 1 || mediaHits != 1 {
+		t.Fatalf("combined playlist requests = master:%d media:%d, want master:1 media:1", masterHits, mediaHits)
 	}
 }
 
@@ -566,8 +566,8 @@ func TestQualityQuerySupportsCollectionURLTypes(t *testing.T) {
 
 	manifestMu.Lock()
 	defer manifestMu.Unlock()
-	if manifestHits["/s2.m3u8"] != 4 {
-		t.Fatalf("s2 manifest hits = %d, want one inventory for each track occurrence", manifestHits["/s2.m3u8"])
+	if manifestHits["/s2.m3u8"] != 3 {
+		t.Fatalf("s2 manifest hits = %d, want one catalog master per downloader across duplicate tracks", manifestHits["/s2.m3u8"])
 	}
 	if mediaHits != 0 {
 		t.Fatalf("media playlist hits = %d, want quality inventory to stop at the master playlist", mediaHits)

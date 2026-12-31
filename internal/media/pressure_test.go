@@ -922,3 +922,81 @@ func TestPressureFailedSegmentedChunkRetriesSuppressGate(t *testing.T) {
 		t.Fatalf("canceled transfer counted as congestion: %+v", s)
 	}
 }
+
+func TestPressureRangeAdmissionAndTailRecovery(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const chunk = cdnhttp.DefaultSegmentChunkBytes
+		pool := newSegmentPoolFor(6, true)
+		g := pool.controller()
+		for range 6 {
+			g.begin()
+		}
+		admit := func() func() { return pool.tryParallel(4*chunk, chunk, 3) }
+		first := admit()
+		if first == nil || admit() != nil {
+			t.Fatal("constrained cold start must concentrate the first Range group")
+		}
+		time.Sleep(bandwidthWindow)
+		g.add(8 << 20)
+		held, ok := pool.memBudget.TryAcquire(2 * chunk)
+		if !ok {
+			t.Fatal("expected full buffer capacity")
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		for range 2 {
+			go func() {
+				if n, err := pool.memBudget.Acquire(ctx, chunk); err == nil {
+					pool.memBudget.Release(n)
+				}
+			}()
+		}
+		synctest.Wait()
+		if pool.memBudget.Waiting() != 2 || admit() != nil {
+			t.Fatal("admitted another group behind queued buffer requests")
+		}
+		cancel()
+		synctest.Wait()
+		pool.memBudget.Release(held)
+		late := admit()
+		if late == nil || pool.tryParallel(2*chunk, chunk, 1) != nil {
+			t.Fatal("a strong sample should help a lagging track, leaving short tails alone")
+		}
+		late()
+		first()
+		g.end(1, false)
+		if admit() != nil {
+			t.Fatal("admission overrode retry backoff")
+		}
+		for range 4 {
+			g.end(0, false)
+		}
+		tail := pool.tryParallel(2*chunk, chunk, 1)
+		if tail == nil {
+			t.Fatal("last primary failed to recover parallelism")
+		}
+		tail()
+		g.end(0, false)
+		if g.assignedWorkers != 0 || g.assignedBytes != 0 || g.sem.Load() != 0 {
+			t.Fatal("Range group accounting leaked")
+		}
+	})
+}
+
+func TestRangeAdmissionWithRoomForEveryTrack(t *testing.T) {
+	t.Parallel()
+	pool := newSegmentPoolFor(16, false)
+	g := pool.controller()
+	for range 6 {
+		g.begin()
+		defer g.end(0, false)
+	}
+	for range 6 {
+		release := pool.tryParallel(40<<20, 8<<20, 3)
+		if release == nil {
+			t.Fatal("delayed a primary even though every file fits a parallel chunk")
+		}
+		defer release()
+	}
+}

@@ -21,6 +21,7 @@ import (
 	"amdl/internal/outputrule"
 	"amdl/internal/usertoken"
 	"amdl/internal/wrapper"
+	"github.com/SyngUp/amcore-hiro-go/playback"
 )
 
 // Downloader runs the per-track pipeline for the job manager. One instance is
@@ -64,6 +65,7 @@ type Downloader struct {
 	motionCoverLimit *limits.Semaphore
 	disk             *diskPressure
 	segmentPool      *segmentPool
+	catalogMasters   *playback.CatalogMasterCache
 	requestGate      *limits.RequestGate
 	coverGate        *limits.RequestGate
 	// disableStreamOverlap forces serial download-then-decrypt (used by parity
@@ -175,6 +177,7 @@ func NewDownloaderFrom(store *config.Store, tokens *usertoken.Provider, catalog 
 		commitLimit:      limits.NewSemaphore(maxParallelCrossFSCommits),
 		motionCoverLimit: limits.NewSemaphore(maxParallelMotionCoverDownloads),
 		segmentPool:      segments,
+		catalogMasters:   playback.NewCatalogMasterCache(),
 		lyricsTokens:     newLyricsTokenState(),
 		simulatedOutputs: newOutputSet(),
 		albumDirClaims:   newAlbumDirRegistry(),
@@ -201,6 +204,7 @@ func (d *Downloader) SetHTTPClient(client *http.Client) {
 	if client != nil {
 		d.http = client
 		d.routes = nil
+		d.catalogMasters = playback.NewCatalogMasterCache()
 	}
 }
 

@@ -19,6 +19,10 @@ type bandwidthGate struct {
 	held   atomic.Int32
 	closed bool
 
+	// Planned parallel work, independent of the actual per-chunk permits.
+	assignedWorkers int
+	assignedBytes   int64
+
 	bandwidthStats
 	origin, start time.Time
 	next, bytes   atomic.Int64

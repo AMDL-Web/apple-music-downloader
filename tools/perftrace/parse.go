@@ -66,6 +66,15 @@ type TrackTiming struct {
 	VerifyMS      int64     `json:"verify_ms"`
 	TagMS         int64     `json:"tag_ms"`
 	CommitMS      int64     `json:"commit_ms"`
+
+	CatalogMasterMS   int64  `json:"catalog_master_ms,omitempty"`
+	CatalogMasterHits int64  `json:"catalog_master_hits,omitempty"`
+	DeviceManifestMS  int64  `json:"device_manifest_ms,omitempty"`
+	DeviceMasterMS    int64  `json:"device_master_ms,omitempty"`
+	MediaPlaylistMS   int64  `json:"media_playlist_ms,omitempty"`
+	WaitInFlightMS    int64  `json:"wait_inflight_ms,omitempty"`
+	WaitDownloadMS    int64  `json:"wait_download_ms,omitempty"`
+	CDNDownloadMS     *int64 `json:"cdn_download_ms,omitempty"`
 }
 
 // ParsedLog holds all perf spans and track timing summaries extracted from an
@@ -222,6 +231,18 @@ func (p *ParsedLog) ingestAPIEntry(e apiLogEntry) {
 			VerifyMS:      attrInt64(e.Attributes, "verify_ms"),
 			TagMS:         attrInt64(e.Attributes, "tag_ms"),
 			CommitMS:      attrInt64(e.Attributes, "commit_ms"),
+
+			CatalogMasterMS:   attrInt64(e.Attributes, "catalog_master_ms"),
+			CatalogMasterHits: attrInt64(e.Attributes, "catalog_master_hits"),
+			DeviceManifestMS:  attrInt64(e.Attributes, "device_manifest_ms"),
+			DeviceMasterMS:    attrInt64(e.Attributes, "device_master_ms"),
+			MediaPlaylistMS:   attrInt64(e.Attributes, "media_playlist_ms"),
+			WaitInFlightMS:    attrInt64(e.Attributes, "wait_inflight_ms"),
+			WaitDownloadMS:    attrInt64(e.Attributes, "wait_download_ms"),
+		}
+		if _, ok := e.Attributes["cdn_download_ms"]; ok {
+			ms := attrInt64(e.Attributes, "cdn_download_ms")
+			tt.CDNDownloadMS = &ms
 		}
 		if tt.JobID != "" || tt.ItemID != "" || tt.AdamID != "" {
 			p.Timings = append(p.Timings, tt)

@@ -492,3 +492,17 @@ func TestFetchLogsForwardPaginationFromSeq1(t *testing.T) {
 		t.Fatalf("expected 2 spans across forward pages from seq 1, got %d (after=%v)", len(parsed.Spans), seenAfter)
 	}
 }
+
+func TestTrackTimingsSeparateQueueFromTransfer(t *testing.T) {
+	t.Parallel()
+	const line = `time=2026-12-08T12:00:05.000Z level=DEBUG msg="track timings" job_id=j item_id=i codec=alac total_ms=2000 select_ms=400 catalog_master_hits=1 device_manifest_ms=340 media_playlist_ms=60 download_ms=1500 wait_inflight_ms=800 wait_download_ms=700 cdn_download_ms=0`
+	p, err := parseInput(strings.NewReader(line))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := analyze(p, "timings.log", FilterOptions{}).Jobs[0].Tracks[0]
+	if tr.StageMS["cdn_download"] != 0 || tr.StageMS["wait_inflight"] != 800 || tr.StageMS["wait_download"] != 700 ||
+		tr.Timing.CatalogMasterHits != 1 || tr.Timing.DeviceManifestMS != 340 || tr.Timing.MediaPlaylistMS != 60 {
+		t.Fatalf("misattributed track timings: stages=%v timing=%+v", tr.StageMS, tr.Timing)
+	}
+}

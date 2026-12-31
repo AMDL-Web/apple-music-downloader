@@ -404,7 +404,13 @@ func buildTrackReport(jobID string, rawSpans []RawSpan, tt *TrackTiming, originN
 		}
 		addLegacy("track_resolve", tt.ResolveMS)
 		addLegacy("select_stream", tt.SelectMS)
-		addLegacy("cdn_download", tt.DownloadMS)
+		if tt.CDNDownloadMS != nil {
+			addLegacy("wait_inflight", tt.WaitInFlightMS)
+			addLegacy("wait_download", tt.WaitDownloadMS)
+			addLegacy("cdn_download", *tt.CDNDownloadMS)
+		} else {
+			addLegacy("cdn_download", tt.DownloadMS)
+		}
 		addLegacy("prepare_keys", tt.KeyWaitMS)
 		addLegacy("enrich_wait", tt.EnrichWaitMS)
 		addLegacy("decrypt_mux", tt.DecryptMS)

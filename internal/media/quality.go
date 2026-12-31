@@ -210,7 +210,10 @@ func probeVariant(ctx context.Context, opts playback.EnhancedSelectOptions, set 
 
 func (d *Downloader) querySongQualities(ctx context.Context, storefront string, song applemusic.Song) ([]QualityOption, error) {
 	opts := d.enhancedOptions(storefront, song, "")
-	variants, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) (map[string]hls.AudioVariant, error) {
+	variants, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(n int) (map[string]hls.AudioVariant, error) {
+		if n > 1 {
+			opts.CatalogCache.Forget(storefront, song.ID, song.EnhancedHLS)
+		}
 		return probeVariants(ctx, opts)
 	}, nil)
 	if err != nil {

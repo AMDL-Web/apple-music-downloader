@@ -65,7 +65,8 @@ func (e codecNotFoundError) NonRetryable() bool {
 // selectedDownloadMedia is one enhanced codec's chosen stream and, after the
 // fetch phase, its encrypted media.
 type selectedDownloadMedia struct {
-	info selectedMediaInfo
+	info    selectedMediaInfo
+	timings *trackTimings
 	// songID is the adamId the stream's keys are fetched for.
 	songID string
 	// estimatedBytes is the size info's bandwidth predicts for the track.
@@ -80,10 +81,10 @@ type selectedDownloadMedia struct {
 	encryptedMedia
 }
 
-func (d *Downloader) selectEnhancedMedia(ctx context.Context, job domain.Job, item *domain.JobItem, song applemusic.Song, codec string, reporter jobs.Reporter, set publishStage) (selectedDownloadMedia, error) {
+func (d *Downloader) selectEnhancedMedia(ctx context.Context, job domain.Job, item *domain.JobItem, song applemusic.Song, codec string, reporter jobs.Reporter, set publishStage, timings *trackTimings) (selectedDownloadMedia, error) {
 	set(domain.ItemResolving, fmt.Sprintf("Selecting %s media stream", strings.ToUpper(codec)), nil)
 	stopWatch := d.watchSlowStage(ctx, d.slowThresholds().Select, domain.WaitManifestSlow, "select", fmt.Sprintf("waiting for %s stream manifest", strings.ToUpper(codec)))
-	info, err := d.selectEnhancedStream(ctx, job.Storefront, song, codec)
+	info, err := d.selectEnhancedStreamTimed(ctx, job.Storefront, song, codec, &timings.selection)
 	stopWatch()
 	if err != nil {
 		return selectedDownloadMedia{}, err
@@ -98,7 +99,7 @@ func (d *Downloader) selectEnhancedMedia(ctx context.Context, job domain.Job, it
 	if info.Classic != nil && info.Classic.fileSize > 0 {
 		estimated = info.Classic.fileSize
 	}
-	return selectedDownloadMedia{info: info, songID: song.ID, estimatedBytes: estimated}, nil
+	return selectedDownloadMedia{info: info, timings: timings, songID: song.ID, estimatedBytes: estimated}, nil
 }
 
 // Inventory and downloads share the same request gate, configured ceilings
@@ -106,6 +107,7 @@ func (d *Downloader) selectEnhancedMedia(ctx context.Context, job domain.Job, it
 func (d *Downloader) enhancedOptions(storefront string, song applemusic.Song, codec string) playback.EnhancedSelectOptions {
 	opts := playback.EnhancedSelectOptions{
 		SongID:        song.ID,
+		Storefront:    storefront,
 		Codec:         codec,
 		EnhancedHLS:   song.EnhancedHLS,
 		HiResLossless: song.HiResLossless,
@@ -114,6 +116,9 @@ func (d *Downloader) enhancedOptions(storefront string, song applemusic.Song, co
 		FetchText: func(fetchCtx context.Context, rawURL string) (string, error) {
 			return d.fetchAudioPlaylistText(fetchCtx, rawURL)
 		},
+	}
+	if !d.cfg.Simulate.Enabled {
+		opts.CatalogCache = d.catalogMasters
 	}
 	if d.wrapper != nil {
 		opts.DeviceManifest = func(mctx context.Context) (string, error) {
@@ -137,6 +142,10 @@ func (d *Downloader) enhancedOptions(storefront string, song applemusic.Song, co
 }
 
 func (d *Downloader) selectEnhancedStream(ctx context.Context, storefront string, song applemusic.Song, codec string) (selectedMediaInfo, error) {
+	return d.selectEnhancedStreamTimed(ctx, storefront, song, codec, nil)
+}
+
+func (d *Downloader) selectEnhancedStreamTimed(ctx context.Context, storefront string, song applemusic.Song, codec string, timings *playback.EnhancedTimings) (selectedMediaInfo, error) {
 	if codec == "aac-classic" {
 		if d.cfg.Simulate.Enabled {
 			return selectedMediaInfo{CodecID: "classic-hq", Bandwidth: 256_000, SampleRate: 44100}, nil
@@ -144,6 +153,7 @@ func (d *Downloader) selectEnhancedStream(ctx context.Context, storefront string
 		return d.selectClassicAudioStream(ctx, storefront, song, codec)
 	}
 	opts := d.enhancedOptions(storefront, song, codec)
+	opts.Timings = timings
 	if d.cfg.Simulate.Enabled {
 		// Simulation reads real playlists without requiring a signed-in device
 		// when a catalog URL is available.
@@ -321,12 +331,20 @@ func (d *Downloader) downloadSelectedEnhancedMediaWithBackend(ctx context.Contex
 	codecName := strings.ToUpper(codec)
 	waitDownload := func() { set(domain.ItemWaitingDownload, "waiting for download slot", nil) }
 	pressure := d.diskController()
+	timings := selected.timings
+	if timings == nil {
+		timings = &trackTimings{}
+	}
+	start := time.Now()
 	releaseInFlight, err := acquirePermitSpan(ctx, d.logger, d.inFlightLimit, "wait_inflight", waitDownload)
+	timings.waitInFlight += time.Since(start)
 	if err != nil {
 		return selectedDownloadMedia{}, err
 	}
 	keys.startWithBackend(controlPlaneContext(ctx), backend, d, selected.songID, selected.info.Keys)
+	start = time.Now()
 	releaseDownload, err := acquirePermitSpan(ctx, d.logger, d.downloadLimit, "wait_download", waitDownload)
+	timings.waitDownload += time.Since(start)
 	if err != nil {
 		pressure.returnPermits(nil, releaseInFlight)
 		return selectedDownloadMedia{}, err
@@ -341,6 +359,7 @@ func (d *Downloader) downloadSelectedEnhancedMediaWithBackend(ctx context.Contex
 		}
 	}
 	dlSpan := logging.BeginPerfSpan(ctx, d.logger, "cdn_download", "codec", codec)
+	start = time.Now()
 	media, err := func() (encryptedMedia, error) {
 		defer cdnWatch.stop()
 		return backend.fetch(ctx, fetchRequest{
@@ -350,6 +369,7 @@ func (d *Downloader) downloadSelectedEnhancedMediaWithBackend(ctx context.Contex
 			reserve: selected.reserve, classic: selected.info.Classic,
 		}, onProgress)
 	}()
+	timings.cdnDownload += time.Since(start)
 	if err != nil {
 		dlSpan.End("err", err.Error())
 		if ctx.Err() == nil && selected.info.Classic != nil && d.wrapper != nil {
