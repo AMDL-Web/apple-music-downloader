@@ -93,7 +93,9 @@ func (a *App) resolveTrackCredits(current func() listening.Track) func() listeni
 
 // playerArtistLinks renders a single-line artist credit row whose catalog
 // artists are individually clickable and underline only on hover or keyboard
-// focus, keeping separators plain and non-interactive.
+// focus, keeping separators plain and non-interactive. Multi-artist credits
+// share a single RichText so truncation applies one ellipsis to the whole
+// byline instead of ellipsizing each artist independently.
 func (a *App) playerArtistLinks(keyPrefix string, b artistByline, textStyle, containerStyle s.Attr, focusRing bool, passThrough func() bool, onClick func(client.ArtistCredit), register func(ui.Element)) {
 	if b.Text == "" {
 		return
@@ -109,40 +111,64 @@ func (a *App) playerArtistLinks(keyPrefix string, b artistByline, textStyle, con
 		ui.Text(b.Text).Style(textStyle, containerStyle, s.TextColor(playerui.DeckMuted))
 		return
 	}
-	ui.Row().Style(containerStyle, s.Align(s.Center), s.Overflow(s.Clip)).Children(func() {
+	if len(b.Credits) == 1 {
+		credit := b.Credits[0]
+		displayText := b.CreditText(0)
+		cr := credit
+		cr.Name = cmp.Or(cr.Name, displayText)
+		el := ui.ButtonBase().Key(fmt.Sprintf("%s-0", keyPrefix)).Role(ui.RoleLink).Label(cr.Name).
+			Style(containerStyle, s.Cursor(s.CursorPointer), s.TextColor(playerui.DeckMuted),
+				s.Hover(s.TextColor(playerui.DeckWhite), s.Underline(true)),
+				s.FocusVisible(s.Underline(true))).
+			OnClick(func() { onClick(cr) })
+		if displayText != cr.Name {
+			el.Tooltip(locales.TileOpenItem(cr.Name))
+		}
+		if !focusRing {
+			el.FocusRing(false)
+		}
+		if passThrough != nil {
+			el.PassThrough(passThrough)
+		}
+		if register != nil {
+			register(el)
+		}
+		el.Children(func() {
+			ui.Text(displayText).Style(textStyle, s.Shrink(1), s.MinWidth(0))
+		})
+		return
+	}
+	rt := ui.RichText(func() {
 		for i, credit := range b.Credits {
 			if i > 0 {
-				ui.Text(b.Separator(i)).Style(textStyle, s.TextColor(playerui.DeckMuted), s.NoShrink(true), s.Shrink(0))
+				ui.Text(b.Separator(i)).Style(s.TextColor(playerui.DeckMuted))
 			}
 			displayText := b.CreditText(i)
+			el := ui.Text(displayText)
 			if !ampapi.IsCatalogID(credit.ID) {
-				ui.Text(displayText).Style(textStyle, s.TextColor(playerui.DeckMuted), s.Shrink(1), s.MinWidth(0))
+				el.Style(s.TextColor(playerui.DeckMuted))
 				continue
 			}
 			cr := credit
 			cr.Name = cmp.Or(cr.Name, displayText)
-			el := ui.ButtonBase().Key(fmt.Sprintf("%s-%d", keyPrefix, i)).Role(ui.RoleLink).Label(cr.Name).
-				Style(s.Shrink(1), s.MinWidth(0), s.Cursor(s.CursorPointer), s.TextColor(playerui.DeckMuted),
-					s.Hover(s.TextColor(playerui.DeckWhite), s.Underline(true)),
-					s.FocusVisible(s.Underline(true))).
+			el.Label(cr.Name).
+				Style(s.TextColor(playerui.DeckMuted),
+					s.Hover(s.TextColor(playerui.DeckWhite), s.Underline(true))).
 				OnClick(func() { onClick(cr) })
 			if displayText != cr.Name {
 				el.Tooltip(locales.TileOpenItem(cr.Name))
 			}
-			if !focusRing {
-				el.FocusRing(false)
-			}
-			if passThrough != nil {
-				el.PassThrough(passThrough)
-			}
-			if register != nil {
-				register(el)
-			}
-			el.Children(func() {
-				ui.Text(displayText).Style(textStyle, s.Shrink(1), s.MinWidth(0))
-			})
 		}
-	})
+	}).Key(keyPrefix).Style(textStyle, containerStyle, s.TextColor(playerui.DeckMuted))
+	if !focusRing {
+		rt.FocusRing(false)
+	}
+	if passThrough != nil {
+		rt.PassThrough(passThrough)
+	}
+	if register != nil {
+		register(rt)
+	}
 }
 
 func (a *App) artistText(read func() artistByline, color func() s.Color) ui.Element {

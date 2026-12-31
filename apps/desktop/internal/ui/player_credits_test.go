@@ -474,3 +474,166 @@ func TestPlayerSingleCreditAliasPreservesDisplayTextAndOpensArtist(t *testing.T)
 	}
 	run(func() bool { return a.Store.Search.Artist.Status == store.SearchReady })
 }
+
+func TestPlayerMultiArtistEllipsizesWholeLineNotEachArtist(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	credits := []ampapi.ArtistCredit{
+		{ID: "311581361", Name: "Sakurakou K-ON Bu"},
+		{ID: "311581362", Name: "平沢唯(CV:豊崎愛生)"},
+		{ID: "311581363", Name: "琴吹紬(CV:寿美菜子)"},
+		{ID: "311581364", Name: "田井中律(CV:佐藤聡美)"},
+		{ID: "311581365", Name: "秋山澪(CV:日笠陽子)"},
+	}
+	fullArtist := "Sakurakou K-ON Bu, 平沢唯(CV:豊崎愛生), 琴吹紬(CV:寿美菜子), 田井中律(CV:佐藤聡美) & 秋山澪(CV:日笠陽子)"
+
+	t.Run("expanded-audio", func(t *testing.T) {
+		a, _ := newTestApp(remoteSettings())
+		a.Art = nil
+		p := NewPlayback()
+		p.Available.Set(true)
+		a.Player = p
+
+		single := listening.Track{
+			ID: "311581371", Title: `Don't say "lazy"`,
+			Artist: credits[0].Name, ArtistID: credits[0].ID, ArtistCredits: credits[:1],
+			Album: `Don't say "lazy" - EP`, AlbumID: "311581360", Storefront: "jp",
+		}
+		multi := listening.Track{
+			ID: "311581372", Title: `Don't say "lazy"`,
+			Artist: fullArtist, ArtistID: credits[0].ID, ArtistCredits: credits,
+			Album: `Don't say "lazy" - EP`, AlbumID: "311581360", Storefront: "jp",
+		}
+		p.Begin([]listening.Track{single, multi}, listening.Start{})
+		p.Update(listening.Status{Index: 0, ID: single.ID, Playing: true, Duration: 263 * time.Second})
+		p.Expanded.Set(true)
+
+		tt := stillTester(a.View, 1280, 800)
+		defer tt.Close()
+		tt.Frame()
+		refLink, ok := tt.AccessByRole(ui.RoleLink, credits[0].Name)
+		if !ok || refLink.Bounds.W <= 0 {
+			t.Fatalf("missing reference single-artist link: ok=%v bounds=%+v", ok, refLink.Bounds)
+		}
+
+		p.Update(listening.Status{Index: 1, ID: multi.ID, Playing: true, Duration: 263 * time.Second})
+		tt.Frame()
+		firstLink, ok := tt.AccessByRole(ui.RoleLink, credits[0].Name)
+		if !ok {
+			t.Fatalf("missing first artist link %q", credits[0].Name)
+		}
+		if firstLink.Bounds.W < refLink.Bounds.W-2 {
+			t.Fatalf("first artist %q was individually truncated: width %.1f < full %.1f", credits[0].Name, firstLink.Bounds.W, refLink.Bounds.W)
+		}
+		lastLink, ok := tt.AccessByRole(ui.RoleLink, credits[len(credits)-1].Name)
+		if ok && lastLink.Bounds.W > 0 {
+			t.Fatalf("overflowing trailing artist %q stayed visible as a stub (width %.1f) instead of whole-line ellipsis", credits[len(credits)-1].Name, lastLink.Bounds.W)
+		}
+		tt.ClickAt(firstLink.Bounds.Center())
+		tt.Frame()
+		if a.Screen != ScreenHome || a.Store.Search.Artist.ID != credits[0].ID {
+			t.Fatalf("clicking first artist opened %q on screen %v", a.Store.Search.Artist.ID, a.Screen)
+		}
+	})
+
+	t.Run("video-deck", func(t *testing.T) {
+		a, _ := newTestApp(remoteSettings())
+		a.Art = nil
+		p := NewPlayback()
+		p.Available.Set(true)
+		a.Player = p
+
+		single := listening.Track{
+			ID: "901", Title: `Don't say "lazy" (Music Video)`,
+			Artist: credits[0].Name, ArtistID: credits[0].ID, ArtistCredits: credits[:1],
+			Storefront: "jp", IsVideo: true,
+		}
+		multi := listening.Track{
+			ID: "902", Title: `Don't say "lazy" (Music Video)`,
+			Artist: fullArtist, ArtistID: credits[0].ID, ArtistCredits: credits,
+			Storefront: "jp", IsVideo: true,
+		}
+		p.Begin([]listening.Track{single, multi}, listening.Start{})
+		p.Update(listening.Status{Index: 0, ID: single.ID, Playing: false, Duration: time.Minute})
+		p.Expanded.Set(true)
+
+		tt := stillTester(a.View, 720, 520)
+		defer tt.Close()
+		tt.Frame()
+		refLink, ok := tt.AccessByRole(ui.RoleLink, credits[0].Name)
+		if !ok || refLink.Bounds.W <= 0 {
+			t.Fatalf("missing reference video artist link: ok=%v bounds=%+v", ok, refLink.Bounds)
+		}
+
+		p.Update(listening.Status{Index: 1, ID: multi.ID, Playing: false, Duration: time.Minute})
+		tt.Frame()
+		firstLink, ok := tt.AccessByRole(ui.RoleLink, credits[0].Name)
+		if !ok {
+			t.Fatalf("missing first video artist link %q", credits[0].Name)
+		}
+		if firstLink.Bounds.W < refLink.Bounds.W-2 {
+			t.Fatalf("video deck individually truncated first artist %q: width %.1f < full %.1f", credits[0].Name, firstLink.Bounds.W, refLink.Bounds.W)
+		}
+		lastLink, ok := tt.AccessByRole(ui.RoleLink, credits[len(credits)-1].Name)
+		if ok && lastLink.Bounds.W > 0 {
+			t.Fatalf("video deck kept overflowing trailing artist %q visible as a stub (width %.1f)", credits[len(credits)-1].Name, lastLink.Bounds.W)
+		}
+		tt.ClickAt(firstLink.Bounds.Center())
+		tt.Frame()
+		if a.Screen != ScreenHome || a.Store.Search.Artist.ID != credits[0].ID {
+			t.Fatalf("clicking video deck first artist opened %q on screen %v", a.Store.Search.Artist.ID, a.Screen)
+		}
+	})
+
+	t.Run("notch", func(t *testing.T) {
+		settings := mode.DefaultSettings()
+		settings.NotchPlayer = true
+		settings.NotchActivity = true
+		a, _ := newTestApp(settings)
+		p := NewPlayback()
+		p.Available.Set(true)
+		p.NotchAvailable = true
+		a.Player = p
+
+		single := listening.Track{
+			ID: "311581371", Title: `Don't say "lazy"`,
+			Artist: credits[0].Name, ArtistID: credits[0].ID, ArtistCredits: credits[:1],
+			Storefront: "jp",
+		}
+		multi := listening.Track{
+			ID: "311581372", Title: `Don't say "lazy"`,
+			Artist: fullArtist, ArtistID: credits[0].ID, ArtistCredits: credits,
+			Storefront: "jp",
+		}
+		p.Begin([]listening.Track{single, multi}, listening.Start{})
+		p.Update(listening.Status{Index: 0, ID: single.ID, Playing: true, Duration: time.Minute})
+		n := &NotchState{W0: 185, H0: 32, Real: true, Open: true, Activity: true, OnOpenMain: func(bool) {}}
+
+		tt := stillTester(func() { a.NotchView(n) }, NotchFullW, NotchFullH)
+		defer tt.Close()
+		tt.Frame()
+		refLink, ok := tt.AccessByRole(ui.RoleLink, credits[0].Name)
+		if !ok || refLink.Bounds.W <= 0 {
+			t.Fatalf("missing reference notch artist link: ok=%v bounds=%+v", ok, refLink.Bounds)
+		}
+
+		p.Update(listening.Status{Index: 1, ID: multi.ID, Playing: true, Duration: time.Minute})
+		tt.Frame()
+		firstLink, ok := tt.AccessByRole(ui.RoleLink, credits[0].Name)
+		if !ok {
+			t.Fatalf("missing first notch artist link %q", credits[0].Name)
+		}
+		if firstLink.Bounds.W < refLink.Bounds.W-2 {
+			t.Fatalf("notch individually truncated first artist %q: width %.1f < full %.1f", credits[0].Name, firstLink.Bounds.W, refLink.Bounds.W)
+		}
+		lastLink, ok := tt.AccessByRole(ui.RoleLink, credits[len(credits)-1].Name)
+		if ok && lastLink.Bounds.W > 0 {
+			t.Fatalf("notch kept overflowing trailing artist %q visible as a stub (width %.1f)", credits[len(credits)-1].Name, lastLink.Bounds.W)
+		}
+		tt.ClickAt(firstLink.Bounds.Center())
+		tt.Frame()
+		if a.Store.Search.Artist.ID != credits[0].ID || a.Store.Search.Artist.Storefront != "jp" {
+			t.Fatalf("clicking notch first artist opened %q in %q", a.Store.Search.Artist.ID, a.Store.Search.Artist.Storefront)
+		}
+	})
+}
