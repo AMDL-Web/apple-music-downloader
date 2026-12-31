@@ -524,3 +524,31 @@ func TestResolverBreakdownKeepsOneJobInterval(t *testing.T) {
 		t.Fatalf("missing nested times: %+v", sp)
 	}
 }
+
+func TestAlbumPrefetchOverlapsTransferAndPreservesProgress(t *testing.T) {
+	t.Parallel()
+	const lines = `
+time=2026-12-08T12:00:01Z level=DEBUG msg="perf span" job_id=j stage=prefetch_albums start_ns=1000000000 end_ns=1500000000 albums=17 first_ready_ms=0 missing=2 failed=true amp_attempts=2
+time=2026-12-08T12:00:02Z level=DEBUG msg="perf span" job_id=j item_id=x stage=cdn_download start_ns=1100000000 end_ns=1900000000
+`
+	log, err := parseInput(strings.NewReader(lines))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := analyze(log, "playlist.log", FilterOptions{JobIDs: []string{"j"}})
+	if len(r.Jobs) != 1 || r.Jobs[0].WallMS != 900 || len(r.Jobs[0].JobSpans) != 1 || len(r.Jobs[0].Tracks) != 1 {
+		t.Fatalf("overlap was counted twice or assigned to a track: %+v", r.Jobs)
+	}
+	job := r.Jobs[0]
+	data, err := json.Marshal(job.JobSpans[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if fields["lane"] != "enrichment" || fields["first_ready_ms"] != float64(0) || fields["albums"] != float64(17) || fields["missing"] != float64(2) || fields["failed"] != true || fields["amp_attempts"] != float64(2) {
+		t.Fatalf("lost album progress in JSON: %s", data)
+	}
+}

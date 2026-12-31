@@ -12,9 +12,19 @@ import (
 	"time"
 )
 
+// AlbumPrefetchProgress is present only for background album batches.
+// FirstReadyMS is zero for an immediate hit and negative if none arrived.
+type AlbumPrefetchProgress struct {
+	Albums       int     `json:"albums"`
+	FirstReadyMS float64 `json:"first_ready_ms"`
+	Missing      int     `json:"missing"`
+	Failed       bool    `json:"failed"`
+}
+
 // ResolveTimings describes work within a resolution span. These values
 // overlap the enclosing span and must not be added to job wall time.
 type ResolveTimings struct {
+	*AlbumPrefetchProgress
 	StorefrontMS  float64 `json:"storefront_ms,omitempty"`
 	CatalogReadMS float64 `json:"catalog_read_ms,omitempty"`
 	RecordWriteMS float64 `json:"record_write_ms,omitempty"`
@@ -220,6 +230,14 @@ func (p *ParsedLog) ingestAPIEntry(e apiLogEntry) {
 			AddedNS: attrInt64(e.Attributes, "added_ns"),
 			Detail:  attrString(e.Attributes, "detail"),
 			Err:     attrString(e.Attributes, "err"),
+		}
+		if span.Stage == "prefetch_albums" {
+			span.AlbumPrefetchProgress = &AlbumPrefetchProgress{
+				Albums:       attrInt(e.Attributes, "albums"),
+				FirstReadyMS: attrFloat64(e.Attributes, "first_ready_ms"),
+				Missing:      attrInt(e.Attributes, "missing"),
+				Failed:       attrBool(e.Attributes, "failed"),
+			}
 		}
 		if span.Stage != "" {
 			if span.DurMS == 0 && span.EndNS > span.StartNS {

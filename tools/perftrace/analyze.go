@@ -713,7 +713,7 @@ func laneForStage(stage string) string {
 		return "standalone_cover"
 	case "track_resolve", "select_stream", "cdn_download", "decrypt_tail", "decrypt_mux", "verify", "alac_repair", "enrich_wait", "tag", "commit":
 		return "audio_main"
-	case "enrich_cover", "enrich_lyrics":
+	case "enrich_cover", "enrich_lyrics", "prefetch_albums":
 		return "enrichment"
 	case "prefetch_keys", "prepare_keys":
 		return "drm_keys"
