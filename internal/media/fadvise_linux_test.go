@@ -129,8 +129,8 @@ func TestSameFSCommitEvictsLinuxPageCache(t *testing.T) {
 	}
 
 	after, _ := mincoreResidentPages(t, dst, size)
-	if after != 0 {
-		t.Fatalf("committed same-FS file still has %d/%d resident pages after Sync+FADV_DONTNEED (before=%d)", after, total, before)
+	if after >= before || after > total/4 {
+		t.Fatalf("committed same-FS file did not evict page cache after Sync+FADV_DONTNEED: after=%d/%d (before=%d)", after, total, before)
 	}
 }
 

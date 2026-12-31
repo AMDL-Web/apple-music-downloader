@@ -1799,6 +1799,12 @@ func TestHLSSegmentRetrySingleFileAndCoverInPlace(t *testing.T) {
 	if !bytes.Equal(boundedBytes, twoStepBytes) {
 		t.Fatalf("bounded streaming decrypt-while-muxing output (%d bytes) differs from two-step output (%d bytes)", len(boundedBytes), len(twoStepBytes))
 	}
+	// Truncated single-file HLS (shorter than playlist TotalSize) must fail with io.ErrUnexpectedEOF.
+	truncSpec := spec
+	truncSpec.TotalSize = int64(len(origRaw)) + 4096
+	if _, err := d.downloadSingleFileHLSForMux(t.Context(), truncSpec, videoCK, nil, filepath.Join(tmpDir, "trunc.mp4"), hlsResumeSpec{dir: tmpDir, owner: "owner-c5", key: "trunc-c5"}, true, nil); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("downloadSingleFileHLSForMux(truncated) err = %v, want io.ErrUnexpectedEOF", err)
+	}
 	beforeSize := mustStatSize(t, muxedPath)
 	if err := ammp4.WriteTags(t.Context(), muxedPath, ammp4.TrackTags{
 		MediaType: ammp4.MediaTypeMusicVideo,

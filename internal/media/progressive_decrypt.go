@@ -73,7 +73,11 @@ func (p *MP4Processor) decryptToFlatAudioFile(
 	var sampleObserver ammp4.SampleStreamHandler
 	if opts.measureReplayGain {
 		rgObserver = newALACLoudnessObserver(opts.workers)
-		sampleObserver = rgObserver
+		if opts.verifyInline {
+			sampleObserver = rgObserver
+		} else {
+			sampleObserver = sampleOnlyObserver{o: rgObserver}
+		}
 	}
 
 	dst := download.File{Path: outPath, Overwrite: true}

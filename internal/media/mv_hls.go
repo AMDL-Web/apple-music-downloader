@@ -767,6 +767,18 @@ func (d *Downloader) downloadSingleFileHLSForMux(
 		stopLive(dlErr)
 		return hlsMuxTrackSource{}, dlErr
 	}
+	if spec.TotalSize > 0 {
+		fi, serr := os.Stat(rawPath)
+		if serr != nil {
+			stopLive(serr)
+			return hlsMuxTrackSource{}, serr
+		}
+		if fi.Size() < spec.TotalSize {
+			truncErr := fmt.Errorf("single-file HLS truncated: got %d bytes, want %d: %w", fi.Size(), spec.TotalSize, io.ErrUnexpectedEOF)
+			stopLive(truncErr)
+			return hlsMuxTrackSource{}, truncErr
+		}
+	}
 	if deferDecrypt {
 		if onProgress != nil {
 			tot := spec.TotalSize
@@ -888,7 +900,16 @@ func openHLSMuxTrackReader(src hlsMuxTrackSource) (*os.File, io.ReadSeeker, bool
 		return nil, nil, false, err
 	}
 	if src.limit > 0 {
-		if fi, serr := f.Stat(); serr == nil && fi.Size() > src.limit {
+		fi, serr := f.Stat()
+		if serr != nil {
+			_ = f.Close()
+			return nil, nil, false, serr
+		}
+		if fi.Size() < src.limit {
+			_ = f.Close()
+			return nil, nil, false, fmt.Errorf("hls track %s truncated: got %d bytes, want %d: %w", src.path, fi.Size(), src.limit, io.ErrUnexpectedEOF)
+		}
+		if fi.Size() > src.limit {
 			return f, io.NewSectionReader(f, 0, src.limit), true, nil
 		}
 	}
@@ -1285,24 +1306,37 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 		// separate .m4s segments with nil ByteRange) in bounded RAM
 		// up to hlsInMemMaxSegBytes, spilling to a 256 KiB buffered
 		// temp file only if a segment exceeds the cap or budget.
-		memReserve := int64(2 << 20)
+		// Reserve the exact pooled slab bucket capacity (never less than the
+		// real slab allocation) and expand budget before upgrading buckets.
 		initialHint := int(min(segSizeHint.Load(), hlsInMemMaxSegBytes))
+		var initWant int
 		if s.ByteRange != nil && s.ByteRange.Length > 0 {
 			if s.ByteRange.Length <= hlsInMemMaxSegBytes {
-				memReserve = s.ByteRange.Length
-				initialHint = int(s.ByteRange.Length)
-			} else {
-				memReserve = 0
+				initWant = int(s.ByteRange.Length)
+				initialHint = initWant
 			}
-		} else if consecutiveSpills.Load() >= 2 {
-			memReserve = 0
+		} else if consecutiveSpills.Load() < 2 {
+			initWant = max(initialHint, hlsSegSlabSizes[0])
 		}
+		memReserve := int64(hlsSegSlabBucketFor(initWant))
+		var reservedBytes int64
 		var memRelease func()
 		if memReserve > 0 {
 			if memBudget == nil {
-				memRelease = func() {}
+				reservedBytes = memReserve
+				memRelease = func() { reservedBytes = 0 }
 			} else if granted, ok := memBudget.TryAcquire(memReserve); ok {
-				memRelease = func() { memBudget.Release(granted) }
+				if granted == memReserve {
+					reservedBytes = granted
+					memRelease = func() {
+						if reservedBytes > 0 {
+							memBudget.Release(reservedBytes)
+							reservedBytes = 0
+						}
+					}
+				} else {
+					memBudget.Release(granted)
+				}
 			}
 		}
 		segPath := filepath.Join(segDir, fmt.Sprintf("%s.seg%05d.part", segPrefix, idx))
@@ -1329,6 +1363,8 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 					buf:         &segBuf,
 					initialHint: initialHint,
 					limit:       hlsInMemMaxSegBytes,
+					budget:      memBudget,
+					reserved:    &reservedBytes,
 					segPath:     segPath,
 					onSpill: func(f *os.File, bw *bufio.Writer) {
 						spilled = true
@@ -1372,11 +1408,15 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 				return hlsSegmentResult{path: segPath, size: n}
 			}
 			data := segBuf
+			held := reservedBytes
+			reservedBytes = 0
 			var releaseOnce sync.Once
 			release := func() {
 				releaseOnce.Do(func() {
 					releaseHLSSegSlab(data)
-					memRelease()
+					if memBudget != nil && held > 0 {
+						memBudget.Release(held)
+					}
 				})
 			}
 			return hlsSegmentResult{data: data, release: release, size: n}
@@ -1434,7 +1474,8 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 		if spillCopyBuf == nil {
 			spillCopyBuf = acquireHLSCopyBuf()
 		}
-		_, cerr := io.CopyBuffer(pw, f, *spillCopyBuf)
+		// Hide *os.File.WriteTo so io.CopyBuffer actually uses the pooled 256 KiB buffer.
+		_, cerr := io.CopyBuffer(pw, hlsReaderOnly{f}, *spillCopyBuf)
 		_ = f.Close()
 		_ = os.Remove(res.path)
 		return cerr
@@ -1626,10 +1667,16 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 	return runErr
 }
 
+type hlsReaderOnly struct {
+	io.Reader
+}
+
 type spillableSegWriter struct {
 	buf         *[]byte
 	initialHint int
 	limit       int64
+	budget      *cdnhttp.ByteBudget
+	reserved    *int64
 	segPath     string
 	onSpill     func(*os.File, *bufio.Writer)
 	bw          *bufio.Writer
@@ -1647,6 +1694,21 @@ func (w *spillableSegWriter) Write(p []byte) (int, error) {
 			if len(cur) == 0 && w.initialHint > want {
 				want = min(w.initialHint, int(w.limit))
 			}
+			bucketCap := int64(hlsSegSlabBucketFor(want))
+			if bucketCap == 0 {
+				bucketCap = int64(want)
+			}
+			if w.budget != nil && w.reserved != nil && bucketCap > *w.reserved {
+				delta := bucketCap - *w.reserved
+				granted, ok := w.budget.TryAcquire(delta)
+				if !ok || granted < delta {
+					if ok && granted > 0 {
+						w.budget.Release(granted)
+					}
+					goto spill
+				}
+				*w.reserved += granted
+			}
 			next := acquireHLSSegSlab(want)
 			next = append(next, cur...)
 			releaseHLSSegSlab(cur)
@@ -1656,6 +1718,7 @@ func (w *spillableSegWriter) Write(p []byte) (int, error) {
 		*w.buf = cur
 		return len(p), nil
 	}
+spill:
 	f, err := os.Create(w.segPath)
 	if err != nil {
 		return 0, err
@@ -1670,6 +1733,10 @@ func (w *spillableSegWriter) Write(p []byte) (int, error) {
 		}
 		releaseHLSSegSlab(cur)
 		*w.buf = nil
+	}
+	if w.budget != nil && w.reserved != nil && *w.reserved > 0 {
+		w.budget.Release(*w.reserved)
+		*w.reserved = 0
 	}
 	w.bw = bw
 	if w.onSpill != nil {
@@ -2015,7 +2082,7 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 	if d.cfg.Download.MusicVideoEmbedSubtitles || len(d.cfg.Download.MusicVideoSubtitleFiles) > 0 {
 		needPlaintextVideoForSubs := false
 		if videoSrc.encrypted {
-			if !variantDeclaresNoClosedCaptions(variant) {
+			if !variantDeclaresNoClosedCaptions(source.master.Playlist, variant) {
 				needPlaintextVideoForSubs = true
 			} else if vf, vr, _, oerr := openHLSMuxTrackReader(videoSrc); oerr != nil {
 				needPlaintextVideoForSubs = true

@@ -509,10 +509,7 @@ func acquireALACBatchScratch() *alacBatchScratch {
 	return s
 }
 
-func releaseALACBatchScratch(s *alacBatchScratch) {
-	if s == nil {
-		return
-	}
+func (s *alacBatchScratch) reset() {
 	clear(s.pkts[:cap(s.pkts)])
 	s.pkts = s.pkts[:0]
 	s.starts = s.starts[:0]
@@ -527,6 +524,13 @@ func releaseALACBatchScratch(s *alacBatchScratch) {
 	} else {
 		s.pktBuf = s.pktBuf[:0]
 	}
+}
+
+func releaseALACBatchScratch(s *alacBatchScratch) {
+	if s == nil {
+		return
+	}
+	s.reset()
 	alacBatchScratchPool.Put(s)
 }
 

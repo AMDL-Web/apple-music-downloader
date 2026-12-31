@@ -613,3 +613,24 @@ func TestMP4HasDedicatedSubtitleTrackSkipsMdatBeforeMoov(t *testing.T) {
 		t.Fatalf("malformed mp4HasDedicatedSubtitleTrack = (%v, %v), want (false, false)", has, ok)
 	}
 }
+
+func TestVariantDeclaresNoClosedCaptionsDistinguishesGroupIDAndCase(t *testing.T) {
+	t.Parallel()
+	master := &hls.MasterPlaylist{
+		Media: []hls.MediaRendition{
+			{Type: "CLOSED-CAPTIONS", GroupID: "NONE", Name: "English"},
+		},
+	}
+	// Exact uppercase NONE with no matching CLOSED-CAPTIONS group -> declares no captions.
+	if !variantDeclaresNoClosedCaptions(&hls.MasterPlaylist{}, hls.VideoVariant{ClosedCaptions: "NONE"}) {
+		t.Fatal("expected CLOSED-CAPTIONS=NONE without matching group to return true")
+	}
+	// Lowercase "none" is a quoted group ID, never the RFC 8216 NONE enum.
+	if variantDeclaresNoClosedCaptions(&hls.MasterPlaylist{}, hls.VideoVariant{ClosedCaptions: "none"}) {
+		t.Fatal("lowercase closed-captions group \"none\" must not be treated as NONE enum")
+	}
+	// Quoted group ID "NONE" matching an #EXT-X-MEDIA TYPE=CLOSED-CAPTIONS group must not skip scan.
+	if variantDeclaresNoClosedCaptions(master, hls.VideoVariant{ClosedCaptions: "NONE"}) {
+		t.Fatal("variant referencing declared CLOSED-CAPTIONS group \"NONE\" must not skip scan")
+	}
+}

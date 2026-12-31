@@ -14,13 +14,18 @@ func repairALACTerminators(song []byte) ([]byte, int, error) {
 // repairALACFileInPlace delegates bounded sliding-window in-place ALAC repair
 // (with post-patch layout verification and reverse rollback) to amcore-hiro-go.
 func repairALACFileInPlace(ctx context.Context, path string, conceal bool) (*domain.ALACDamage, error) {
+	_, dmg, err := repairALACFileInPlaceReport(ctx, path, conceal)
+	return dmg, err
+}
+
+func repairALACFileInPlaceReport(ctx context.Context, path string, conceal bool) (ammp4.ALACRepairReport, *domain.ALACDamage, error) {
 	report, err := ammp4.RepairALACFileInPlace(ctx, path, ammp4.ALACRepairOptions{
 		ConcealEscapeSamples: conceal,
 	})
 	if err != nil {
-		return nil, err
+		return ammp4.ALACRepairReport{}, nil, err
 	}
-	return alacDamageFromReport(report), nil
+	return report, alacDamageFromReport(report), nil
 }
 
 func alacDamageFromReport(report ammp4.ALACRepairReport) *domain.ALACDamage {

@@ -934,3 +934,118 @@ func TestFinalizeTrackOutputFailsOnFatalDeferredLocalALACRepair(t *testing.T) {
 		t.Fatalf("un-concealed output was unexpectedly published at %s", outPath)
 	}
 }
+
+func TestFinalizeTrackOutputFailsOnPartialDeferredLocalALACConceal(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	const fullLen = 4096
+	const shortLen = 1000
+	p0 := buildCleanEscapeALACPacket16(fullLen, synthFLACTestPCM(fullLen, 2, 16))
+	p1 := buildCleanEscapeALACPacket16(fullLen, synthFLACTestPCM(fullLen, 2, 16))
+	copy(p1[len(p1)-4:], []byte{0x10, 0x40, 0x01, 0x00}) // concealable damaged escape
+	p2 := buildCleanEscapeALACPacket16(fullLen, synthFLACTestPCM(fullLen, 2, 16))
+	p3 := buildCleanEscapeALACPacket16(shortLen, synthFLACTestPCM(shortLen, 2, 16))
+	copy(p3[len(p3)-4:], []byte{0x10, 0x40, 0x01, 0x00}) // non-concealable short tail damaged escape
+
+	stagedPath := filepath.Join(tmp, "partial-staged.m4a")
+	if err := os.WriteFile(stagedPath, buildMinimalSingleTrackALACMP4(fullLen, 16, 2, 44100, [][]byte{p0, p1, p2, p3}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outPath := filepath.Join(tmp, "partial-out.m4a")
+
+	cfg := config.Default()
+	cfg.Download.TempDir = tmp
+	cfg.Download.DownloadsDir = tmp
+	cfg.Download.EmbedCover = false
+	cfg.Download.EmbedLyrics = false
+	cfg.Download.CheckIntegrity = true
+	cfg.Download.ALACEscapeRepair = config.ALACEscapeRepairConceal
+	cfg.Download.ALACRepairRemoteEnabled = true
+	cfg.Download.ALACRepairRemoteURL = "http://[::1]:namedport"
+
+	d := newTestDownloader(&Downloader{cfg: cfg, mp4: newMP4Processor(cfg)})
+	item := &domain.JobItem{ID: "i-partial", AdamID: "124", Codec: "alac", SampleRate: 44100}
+	dmg := &domain.ALACDamage{DamagedEscapeFrames: 2, FrameIndices: []int{2, 4}}
+
+	err := d.finalizeTrackOutput(context.Background(), realMedia{d: d}, trackOutput{
+		job:      domain.Job{ID: "j-partial"},
+		item:     item,
+		reporter: &recordingReporter{},
+		song:     applemusic.Song{ID: "124", Name: "Partial Conceal"},
+		codec:    "alac",
+		outPath:  outPath,
+		staged: stagedFile{
+			path:       stagedPath,
+			codec:      "alac",
+			sampleRate: 44100,
+			inlineCheck: &inlineAudioCheck{
+				codec:       "alac",
+				verified:    true,
+				sampleCount: 4,
+				alacDamage:  dmg,
+			},
+		},
+	}, func(domain.ItemStatus, string, func(*domain.ItemProgress)) {})
+	if !errors.Is(err, errALACLocalRepairFatal) {
+		t.Fatalf("finalizeTrackOutput(partial conceal) err = %v, want errALACLocalRepairFatal", err)
+	}
+	if _, statErr := os.Stat(outPath); !os.IsNotExist(statErr) {
+		t.Fatalf("partially concealed output was unexpectedly published at %s", outPath)
+	}
+}
+
+type panicDecryptBackend struct {
+	realMedia
+}
+
+func (panicDecryptBackend) decrypt(context.Context, decryptRequest, decryptHooks) error {
+	panic("injected decrypt panic")
+}
+
+func TestDownloadEnhancedCodecCleansStagedOnDecryptPanic(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	rawPath := filepath.Join(tmp, "raw.ckpt")
+	if err := os.WriteFile(rawPath, []byte("dummy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Download.TempDir = tmp
+	cfg.Download.DownloadsDir = tmp
+	d := newTestDownloader(&Downloader{cfg: cfg, mp4: newMP4Processor(cfg)})
+	backend := panicDecryptBackend{realMedia: realMedia{d: d}}
+	item := &domain.JobItem{ID: "i-panic", AdamID: "125", Codec: "alac"}
+
+	panicked := false
+	func() {
+		defer func() {
+			if recover() != nil {
+				panicked = true
+			}
+		}()
+		_ = d.downloadEnhancedCodecWithBackend(
+			context.Background(), backend, domain.Job{ID: "j-panic"}, item,
+			applemusic.Song{ID: "125", Name: "Panic"}, "alac", nil, filepath.Join(tmp, "out.m4a"),
+			selectedDownloadMedia{
+				info:   selectedMediaInfo{Keys: nil, BitDepth: 16, SampleRate: 44100},
+				songID: "125",
+				encryptedMedia: encryptedMedia{
+					codec:   "alac",
+					rawPath: rawPath,
+					size:    5,
+				},
+			},
+			nil, &recordingReporter{}, func(domain.ItemStatus, string, func(*domain.ItemProgress)) {}, nil,
+		)
+	}()
+	if !panicked {
+		t.Fatal("expected injected panic")
+	}
+	leftovers, err := filepath.Glob(filepath.Join(tmp, "flat-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(leftovers) != 0 {
+		t.Fatalf("leftover staged flat files after decrypt panic: %v", leftovers)
+	}
+}

@@ -919,6 +919,22 @@ type alacLoudnessObserver struct {
 
 var _ ammp4.DecodedALACSampleHandler = (*alacLoudnessObserver)(nil)
 
+// sampleOnlyObserver exposes only ammp4.SampleStreamHandler (hiding
+// DecodedALACSampleHandler) so callers with verifyInline=false keep ReplayGain
+// measurement non-fatal on corrupt ALAC packets instead of failing the mux
+// inside upstream's fused verify+decode path.
+type sampleOnlyObserver struct {
+	o *alacLoudnessObserver
+}
+
+func (s sampleOnlyObserver) OnInit(info ammp4.SampleStreamInfo) error {
+	return s.o.OnInit(info)
+}
+
+func (s sampleOnlyObserver) OnSamples(ctx context.Context, samples [][]byte, sampleIndex int) error {
+	return s.o.OnSamples(ctx, samples, sampleIndex)
+}
+
 func newALACLoudnessObserver(workers int) *alacLoudnessObserver {
 	return &alacLoudnessObserver{workers: workers}
 }

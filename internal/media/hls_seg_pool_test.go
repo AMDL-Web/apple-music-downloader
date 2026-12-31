@@ -234,3 +234,67 @@ func TestDownloadAndDecryptMultiSegmentHLSPooledAndSpillBudget(t *testing.T) {
 		})
 	}
 }
+
+func TestSpillableSegWriterEnforcesExactSlabBudget(t *testing.T) {
+	t.Parallel()
+	// Budget is 3 MiB; initial 256 KiB bucket fits, upgrading to 4 MiB exceeds
+	// remaining budget and must spill to disk while returning all reserved bytes.
+	budget := cdnhttp.NewByteBudget(3 << 20)
+	reserved, ok := budget.TryAcquire(256 << 10)
+	if !ok || reserved != 256<<10 {
+		t.Fatalf("TryAcquire(256KiB) = (%d, %v)", reserved, ok)
+	}
+	var segBuf []byte
+	var spilled bool
+	var spillFile *os.File
+	var spillBW *bufio.Writer
+	segPath := filepath.Join(t.TempDir(), "seg.part")
+	sw := &spillableSegWriter{
+		buf:         &segBuf,
+		initialHint: 256 << 10,
+		limit:       hlsInMemMaxSegBytes,
+		budget:      budget,
+		reserved:    &reserved,
+		segPath:     segPath,
+		onSpill: func(f *os.File, bw *bufio.Writer) {
+			spilled = true
+			spillFile, spillBW = f, bw
+		},
+	}
+	// Write 1.5 MiB -> upgrades to 2 MiB bucket within 3 MiB budget.
+	chunk1 := bytes.Repeat([]byte{0x11}, 1536<<10)
+	if _, err := sw.Write(chunk1); err != nil {
+		t.Fatalf("Write(1.5MiB): %v", err)
+	}
+	if spilled {
+		t.Fatal("unexpected spill while within 3 MiB budget")
+	}
+	if reserved != 2<<20 || budget.Available() != 1<<20 {
+		t.Fatalf("budget after 2MiB bucket: reserved=%d avail=%d, want 2MiB / 1MiB", reserved, budget.Available())
+	}
+	// Write another 1 MiB (total 2.5 MiB -> needs 4 MiB bucket > 3 MiB budget) -> must spill & release all budget!
+	chunk2 := bytes.Repeat([]byte{0x22}, 1<<20)
+	if _, err := sw.Write(chunk2); err != nil {
+		t.Fatalf("Write(+1MiB): %v", err)
+	}
+	if !spilled {
+		t.Fatal("expected spill when 4 MiB bucket exceeds 3 MiB budget")
+	}
+	if reserved != 0 || budget.Available() != 3<<20 {
+		t.Fatalf("budget not released on spill: reserved=%d avail=%d, want 0 / 3MiB", reserved, budget.Available())
+	}
+	if err := spillBW.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	releaseHLSBufWriter(spillBW)
+	if err := spillFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(segPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, append(chunk1, chunk2...)) {
+		t.Fatalf("spilled bytes mismatch: got %d want %d", len(got), len(chunk1)+len(chunk2))
+	}
+}

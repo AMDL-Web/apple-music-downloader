@@ -27,10 +27,23 @@ const maxSubtitleProbeMoovBytes = 32 << 20
 
 // variantDeclaresNoClosedCaptions reports whether the selected HLS variant
 // explicitly declares CLOSED-CAPTIONS=NONE (RFC 8216 §4.3.4.2). An omitted
-// CLOSED-CAPTIONS attribute ("") returns false so streams without an explicit
-// NONE declaration still undergo in-stream SEI caption inspection.
-func variantDeclaresNoClosedCaptions(variant hls.VideoVariant) bool {
-	return strings.EqualFold(strings.TrimSpace(variant.ClosedCaptions), "NONE")
+// attribute (""), non-uppercase value (e.g. "none"), or a quoted group ID that
+// matches an #EXT-X-MEDIA TYPE=CLOSED-CAPTIONS rendition in master returns
+// false so streams with valid closed-caption groups still undergo SEI/CC
+// inspection.
+func variantDeclaresNoClosedCaptions(master *hls.MasterPlaylist, variant hls.VideoVariant) bool {
+	cc := strings.TrimSpace(variant.ClosedCaptions)
+	if cc != "NONE" {
+		return false
+	}
+	if master != nil {
+		for _, m := range master.Media {
+			if strings.EqualFold(m.Type, "CLOSED-CAPTIONS") && m.GroupID == cc {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // mp4HasDedicatedSubtitleTrack scans only top-level MP4 box headers (skipping
@@ -156,7 +169,7 @@ func (d *Downloader) extractMVSubtitlesFromReader(
 			}
 		}
 		needContainerExtract := true
-		if variantDeclaresNoClosedCaptions(variant) {
+		if variantDeclaresNoClosedCaptions(master, variant) {
 			if hasDedicated, ok := mp4HasDedicatedSubtitleTrack(videoReader); ok && !hasDedicated {
 				needContainerExtract = false
 			}

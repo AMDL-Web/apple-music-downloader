@@ -400,19 +400,24 @@ func TestFLACWorkerWavesPreserveReplayGain(t *testing.T) {
 func TestFLACStreamParallelCancelRetryPreservesMD5AndBatchClear(t *testing.T) {
 	t.Parallel()
 
-	// 1. Verify releaseALACBatchScratch clears pkts across full capacity, not just len.
+	// 1. Verify alacBatchScratch.reset clears pkts across full capacity, not just len,
+	// without reading from the pooled scratch after returning it to sync.Pool.
 	s := acquireALACBatchScratch()
 	big := make([]byte, maxPooledALACBatchBytes+1)
 	s.data = big
 	s.pkts = [][]byte{big[:10], big[10:20], big[20:30]}
 	s.pkts = s.pkts[:1] // simulate short final batch after larger batch
-	releaseALACBatchScratch(s)
+	s.reset()
 	backing := s.pkts[:cap(s.pkts)]
 	for i, p := range backing {
 		if p != nil {
-			t.Fatalf("releaseALACBatchScratch retained pkts[%d] beyond len", i)
+			t.Fatalf("alacBatchScratch.reset retained pkts[%d] beyond len", i)
 		}
 	}
+	if s.data != nil {
+		t.Fatalf("alacBatchScratch.reset retained oversized data buffer (cap=%d)", cap(s.data))
+	}
+	releaseALACBatchScratch(s)
 
 	// 2. Verify a cancelled parallel wave does not advance md5Slot onto an in-flight MD5 buffer.
 	packets := make([][]byte, 16)

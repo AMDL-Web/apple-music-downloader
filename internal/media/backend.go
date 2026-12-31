@@ -804,9 +804,12 @@ func (m realMedia) applyDeferredLocalConceal(ctx context.Context, staged stagedF
 	if dl.ALACEscapeRepair != config.ALACEscapeRepairConceal {
 		return false, nil
 	}
-	dmg, err := repairALACFileInPlace(ctx, staged.path, true)
+	report, dmg, err := repairALACFileInPlaceReport(ctx, staged.path, true)
 	if err != nil {
 		return false, fmt.Errorf("post-conceal verify: %w", err)
+	}
+	if report.DamagedEscapeFrames > 0 && report.ConcealedEscapeFrames < report.DamagedEscapeFrames {
+		return false, fmt.Errorf("incomplete deferred local ALAC conceal (%d/%d escape frames concealed)", report.ConcealedEscapeFrames, report.DamagedEscapeFrames)
 	}
 	if !dmg.HasDamage() {
 		return false, nil

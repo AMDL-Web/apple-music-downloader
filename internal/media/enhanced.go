@@ -588,19 +588,25 @@ func (d *Downloader) downloadEnhancedCodecWithBackend(ctx context.Context, backe
 		}
 	}()
 
-	for {
+	runDecryptAttempt := func(attemptForceM4A bool) (stagedFile, func(), error) {
 		input, inputSize, closeInput, err := selected.open()
 		if err != nil {
-			return fmt.Errorf("open downloaded media: %w", err)
+			return stagedFile{}, nil, fmt.Errorf("open downloaded media: %w", err)
 		}
+		defer closeInput()
 
 		stageMedia := selected.encryptedMedia
-		stageMedia.forceM4A = forceM4A
+		stageMedia.forceM4A = attemptForceM4A
 		curStaged, curCleanup, err := backend.stage(stageMedia)
 		if err != nil {
-			closeInput()
-			return fmt.Errorf("create flatten output: %w", err)
+			return stagedFile{}, nil, fmt.Errorf("create flatten output: %w", err)
 		}
+		transferred := false
+		defer func() {
+			if !transferred && curCleanup != nil {
+				curCleanup()
+			}
+		}()
 		if selected.info.Classic != nil {
 			curStaged.isVideo = selected.info.Classic.isVideo
 			// Only trim oversized Apple leading free boxes on small audio files.
@@ -616,9 +622,7 @@ func (d *Downloader) downloadEnhancedCodecWithBackend(ctx context.Context, backe
 			set(domain.ItemWaitingDecrypt, "waiting for decrypt slot", nil)
 		})
 		if err != nil {
-			curCleanup()
-			closeInput()
-			return err
+			return stagedFile{}, nil, err
 		}
 		set(domain.ItemDecrypting, "opening decrypt session", startDecrypt)
 		stopDecWatch := d.watchSlowStage(ctx, d.slowThresholds().Decrypt, domain.WaitDecryptSlow, "decrypt", "decrypting and remuxing audio")
@@ -629,7 +633,7 @@ func (d *Downloader) downloadEnhancedCodecWithBackend(ctx context.Context, backe
 			defer releaseDecrypt()
 			return backend.decrypt(ctx, decryptRequest{
 				codec: codec, songID: song.ID, input: input, size: inputSize, staged: curStaged, keys: selected.info.Keys,
-				reserve: selected.reserve, classic: selected.info.Classic, forceM4A: forceM4A,
+				reserve: selected.reserve, classic: selected.info.Classic, forceM4A: attemptForceM4A,
 			}, decryptHooks{
 				ready: func() { set(domain.ItemDecrypting, "decrypting", nil) },
 				// The decrypt meter tracks encrypted bytes consumed; the total
@@ -661,26 +665,35 @@ func (d *Downloader) downloadEnhancedCodecWithBackend(ctx context.Context, backe
 				},
 			})
 		}()
-		closeInput()
 		if timings != nil {
 			decDur := time.Since(decStart)
 			timings.decrypt += decDur
 			timings.decryptWork += decDur
 		}
+		if err != nil {
+			if !attemptForceM4A && errors.Is(err, errOptimisticFLACNeedsM4A) {
+				decSpan.End("fallback", "m4a_remote_alac_repair")
+			} else {
+				decSpan.End("err", err.Error())
+			}
+			return stagedFile{}, nil, err
+		}
+		decSpan.End()
+		transferred = true
+		return curStaged, curCleanup, nil
+	}
+
+	for {
+		curStaged, curCleanup, err := runDecryptAttempt(forceM4A)
 		if err != nil && !forceM4A && errors.Is(err, errOptimisticFLACNeedsM4A) {
-			decSpan.End("fallback", "m4a_remote_alac_repair")
-			curCleanup()
 			logging.FromContext(ctx, d.logger).Debug("damaged ALAC escape frame detected during optimistic progressive FLAC; falling back to M4A for remote repair",
 				"item_id", item.ID, "adam_id", item.AdamID)
 			forceM4A = true
 			continue
 		}
 		if err != nil {
-			decSpan.End("err", err.Error())
-			curCleanup()
 			return err
 		}
-		decSpan.End()
 		staged = curStaged
 		cleanupStaged = curCleanup
 		break
