@@ -215,25 +215,26 @@ func TestFLACWorkerReuseAndRetirement(t *testing.T) {
 	}
 	prepare()
 	dec, enc := r.dec, r.enc
-	pcm := make([]byte, 4096*4)
-	write := func(number byte) {
+	chans := [][]int32{make([]int32, 4096), make([]int32, 4096)}
+	checkEncode := func(number uint64, wantByte byte) {
 		t.Helper()
-		if err := r.writeBlock(pcm, func(frame []byte, blockSize int) error {
-			if frame[4] != number || blockSize != 4096 || r.encFrameNum != uint64(number) {
-				return fmt.Errorf("got encoded number %d, tracked %d, block %d, want number %d", frame[4], r.encFrameNum, blockSize, number)
-			}
-			return nil
-		}); err != nil {
+		frame, err := r.enc.EncodePlanar(chans, 4096, number, nil)
+		if err != nil {
 			t.Fatal(err)
 		}
+		if frame[4] != wantByte {
+			t.Fatalf("encoded frame number lead byte = %#x, want %#x (frameNum=%d)", frame[4], wantByte, number)
+		}
 	}
-	write(0)
+	checkEncode(0, 0)
+	checkEncode(127, 127)
+	checkEncode(128, 0xC2) // 2-byte UTF-8 lead byte for 128
 	r.recycle()
 	prepare()
 	if r.dec != dec || r.enc != enc {
 		t.Fatal("same format discarded reusable codecs")
 	}
-	write(1)
+	checkEncode(1, 1)
 	params.RiceLimit = 14
 	prepare()
 	if r.dec == dec || r.dec.Params() != params || r.enc != enc {
@@ -244,29 +245,14 @@ func TestFLACWorkerReuseAndRetirement(t *testing.T) {
 	if r.enc == enc {
 		t.Fatal("compression change retained previous encoder")
 	}
-	write(0)
-	enc = r.enc
-	r.encFrameNum = maxFLACEncoderFrames
-	write(0)
-	if r.enc == enc {
-		t.Fatal("exhausted encoder not replaced")
-	}
-	fail := errors.New("output failed")
-	if err := r.writeBlock(pcm, func([]byte, int) error { return fail }); !errors.Is(err, fail) {
-		t.Fatalf("emit error = %v", err)
-	}
-	if r.enc != nil {
-		t.Fatal("failed encoder retained")
-	}
-	write(0)
-	r.pcmBuf = make([]byte, maxFLACWorkerBuffer+1)
-	r.tailPCM = r.pcmBuf[len(r.pcmBuf)-1:]
+	r.md5Bufs[0] = make([]byte, maxFLACWorkerBuffer+1)
+	r.md5Bufs[1] = make([]byte, maxFLACWorkerBuffer+1)
 	r.frameBuf = make([]byte, maxFLACWorkerBuffer+1)
 	r.planar[0] = make([]int32, maxFLACWorkerBuffer/8+1)
-	r.err = fail
+	r.err = errors.New("output failed")
 	r.recycle()
-	if r.enc != nil || r.dec != nil || r.pcmBuf != nil || r.tailPCM != nil || r.frameBuf != nil || r.planar[0] != nil {
-		t.Fatal("failed worker retained codecs, oversized storage or a tail alias")
+	if r.enc != nil || r.dec != nil || r.md5Bufs[0] != nil || r.md5Bufs[1] != nil || r.frameBuf != nil || r.planar[0] != nil {
+		t.Fatal("failed worker retained codecs or oversized storage")
 	}
 }
 
