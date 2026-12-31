@@ -1,0 +1,165 @@
+//go:build arm64 && !purego
+
+#include "textflag.h"
+
+// func crc16PMULLAsm(p *byte, n int) uint16
+// Precondition: n >= 64 and n % 16 == 0.
+// Uses ARM64 PMULL / PMULL2 for MSB-first CRC-16 (poly 0x18005, init 0).
+TEXT ·crc16PMULLAsm(SB), NOSPLIT, $0-18
+	MOVD p+0(FP), R0
+	MOVD n+8(FP), R1
+
+	// Load initial 64 bytes (4 x 16B) and byte-reverse each 16B vector:
+	// VREV64 reverses bytes within each 64-bit half; VEXT $8 swaps the two halves.
+	VLD1.P 16(R0), [V0.B16]
+	VLD1.P 16(R0), [V1.B16]
+	VLD1.P 16(R0), [V2.B16]
+	VLD1.P 16(R0), [V3.B16]
+	VREV64 V0.B16, V0.B16
+	VEXT $8, V0.B16, V0.B16, V0.B16
+	VREV64 V1.B16, V1.B16
+	VEXT $8, V1.B16, V1.B16, V1.B16
+	VREV64 V2.B16, V2.B16
+	VEXT $8, V2.B16, V2.B16, V2.B16
+	VREV64 V3.B16, V3.B16
+	VEXT $8, V3.B16, V3.B16, V3.B16
+	SUB $64, R1, R1
+
+	// V6 = [lo64 = k(512) = 0x8107, hi64 = k(576) = 0x1446]
+	// VPMULL  uses lane 0 (lo64 * lo64)
+	// VPMULL2 uses lane 1 (hi64 * hi64)
+	MOVD $0x8107, R2
+	MOVD $0x1446, R3
+	VMOV R2, V6.D[0]
+	VMOV R3, V6.D[1]
+
+loop64:
+	CMP $64, R1
+	BLT fold4
+
+	VLD1.P 16(R0), [V16.B16]
+	VLD1.P 16(R0), [V17.B16]
+	VLD1.P 16(R0), [V18.B16]
+	VLD1.P 16(R0), [V19.B16]
+	VREV64 V16.B16, V16.B16
+	VEXT $8, V16.B16, V16.B16, V16.B16
+	VREV64 V17.B16, V17.B16
+	VEXT $8, V17.B16, V17.B16, V17.B16
+	VREV64 V18.B16, V18.B16
+	VEXT $8, V18.B16, V18.B16, V18.B16
+	VREV64 V19.B16, V19.B16
+	VEXT $8, V19.B16, V19.B16, V19.B16
+
+	VPMULL V0.D1, V6.D1, V4.Q1
+	VPMULL2 V0.D2, V6.D2, V5.Q1
+	VEOR V4.B16, V5.B16, V0.B16
+	VEOR V16.B16, V0.B16, V0.B16
+
+	VPMULL V1.D1, V6.D1, V4.Q1
+	VPMULL2 V1.D2, V6.D2, V5.Q1
+	VEOR V4.B16, V5.B16, V1.B16
+	VEOR V17.B16, V1.B16, V1.B16
+
+	VPMULL V2.D1, V6.D1, V4.Q1
+	VPMULL2 V2.D2, V6.D2, V5.Q1
+	VEOR V4.B16, V5.B16, V2.B16
+	VEOR V18.B16, V2.B16, V2.B16
+
+	VPMULL V3.D1, V6.D1, V4.Q1
+	VPMULL2 V3.D2, V6.D2, V5.Q1
+	VEOR V4.B16, V5.B16, V3.B16
+	VEOR V19.B16, V3.B16, V3.B16
+
+	SUB $64, R1, R1
+	B loop64
+
+fold4:
+	// Fold V0 (D=384: lo=0x926f, hi=0x4aaa) into V3
+	MOVD $0x926f, R2
+	MOVD $0x4aaa, R3
+	VMOV R2, V6.D[0]
+	VMOV R3, V6.D[1]
+	VPMULL V0.D1, V6.D1, V4.Q1
+	VPMULL2 V0.D2, V6.D2, V5.Q1
+	VEOR V4.B16, V3.B16, V3.B16
+	VEOR V5.B16, V3.B16, V3.B16
+
+	// Fold V1 (D=256: lo=0x8011, hi=0x9323) into V3
+	MOVD $0x8011, R2
+	MOVD $0x9323, R3
+	VMOV R2, V6.D[0]
+	VMOV R3, V6.D[1]
+	VPMULL V1.D1, V6.D1, V4.Q1
+	VPMULL2 V1.D2, V6.D2, V5.Q1
+	VEOR V4.B16, V3.B16, V3.B16
+	VEOR V5.B16, V3.B16, V3.B16
+
+	// Fold V2 (D=128: lo=0x0106, hi=0x1666) into V3
+	MOVD $0x0106, R2
+	MOVD $0x1666, R3
+	VMOV R2, V6.D[0]
+	VMOV R3, V6.D[1]
+	VPMULL V2.D1, V6.D1, V4.Q1
+	VPMULL2 V2.D2, V6.D2, V5.Q1
+	VEOR V4.B16, V3.B16, V3.B16
+	VEOR V5.B16, V3.B16, V3.B16
+
+loop16:
+	CMP $16, R1
+	BLT reduce
+	VLD1.P 16(R0), [V16.B16]
+	VREV64 V16.B16, V16.B16
+	VEXT $8, V16.B16, V16.B16, V16.B16
+	VPMULL V3.D1, V6.D1, V4.Q1
+	VPMULL2 V3.D2, V6.D2, V5.Q1
+	VEOR V4.B16, V5.B16, V3.B16
+	VEOR V16.B16, V3.B16, V3.B16
+	SUB $16, R1, R1
+	B loop16
+
+reduce:
+	// T1 = (V3_hi64 * k(64)) ^ V3_lo64
+	MOVD $0x8113, R2
+	VMOV R2, V6.D[1]
+	VPMULL2 V3.D2, V6.D2, V4.Q1
+	VMOV V3.D[0], R4
+	VEOR V7.B16, V7.B16, V7.B16
+	VMOV R4, V7.D[0]
+	VEOR V4.B16, V7.B16, V3.B16 // V3 = T1 (bits [78:0])
+
+	// R = (T1_hi64 * k(80)) ^ (T1_lo_hi32 * k(48)) ^ (T1_lo_lo32 << 16)
+	MOVD $0x8663, R2
+	VMOV R2, V6.D[1]
+	VPMULL2 V3.D2, V6.D2, V4.Q1
+	VMOV V4.D[0], R5            // R5 = T1_hi64 * k(80)
+
+	VMOV V3.D[0], R4            // R4 = T1_lo64
+	LSR $32, R4, R6             // R6 = T1_lo_hi32
+	MOVD $0x807b, R2
+	VMOV R6, V0.D[0]
+	VMOV R2, V1.D[0]
+	VPMULL V0.D1, V1.D1, V2.Q1
+	VMOV V2.D[0], R6            // R6 = T1_lo_hi32 * k(48)
+
+	AND $0xffffffff, R4, R4
+	LSL $16, R4, R4             // R4 = T1_lo_lo32 << 16
+	EOR R5, R4, R4
+	EOR R6, R4, R4              // R4 = R (48-bit)
+
+	// Barrett reduction: Q = clmul(R >> 16, mu) >> 32; CRC = (R ^ clmul(Q, poly)) & 0xFFFF
+	LSR $16, R4, R5
+	MOVD $0x1fffbffe7, R2
+	VMOV R5, V0.D[0]
+	VMOV R2, V1.D[0]
+	VPMULL V0.D1, V1.D1, V2.Q1
+	VMOV V2.D[0], R5
+	LSR $32, R5, R5             // R5 = Q
+
+	MOVD $0x18005, R2
+	VMOV R5, V0.D[0]
+	VMOV R2, V1.D[0]
+	VPMULL V0.D1, V1.D1, V2.Q1
+	VMOV V2.D[0], R5            // R5 = Q * poly
+	EOR R5, R4, R4
+	MOVH R4, ret+16(FP)
+	RET
