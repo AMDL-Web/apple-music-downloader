@@ -105,14 +105,23 @@ Downloads require an active **Apple Music subscription**. The desktop app includ
     </td>
   </tr>
   <tr>
-    <td colspan="2" align="center">
+    <td width="50%" align="center">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/desktop-replay-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset="./docs/assets/desktop-replay-light.webp">
+        <img src="./docs/assets/desktop-replay-dark.webp" width="100%" alt="AMDL Desktop Replay screen showing 2026 listening totals, daily average, longest streak, highlight reel, and top artists">
+      </picture>
+      <br>
+      <sub>Apple Music Replay and highlight reels</sub>
+    </td>
+    <td width="50%" align="center">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/desktop-recognize-dark.webp">
         <source media="(prefers-color-scheme: light)" srcset="./docs/assets/desktop-recognize-light.webp">
-        <img src="./docs/assets/desktop-recognize-light.webp" width="100%" alt="AMDL Desktop Recognize screen showing YOASOBI’s アイドル matched via system audio with Hi-Res Lossless, Dolby Atmos, and alternate editions">
+        <img src="./docs/assets/desktop-recognize-dark.webp" width="100%" alt="AMDL Desktop Recognize screen ready to identify a song from microphone, system audio, or local files with continue-playing enabled">
       </picture>
       <br>
-      <sub>Four-platform song recognition with Hi-Res catalog matching</sub>
+      <sub>Song recognition with catalog matching</sub>
     </td>
   </tr>
 </table>
