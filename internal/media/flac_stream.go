@@ -260,10 +260,10 @@ type flacWorkerResult struct {
 	enc *flacenc.FrameEncoder
 	key flacEncoderKey
 
-	planar      [2][]int32 // ordered ReplayGain input for workers after the first
-	md5Bufs     [2][]byte  // ping-pong compact packed PCM for pipelined parallel MD5
-	encodedLen  int        // prefix of md5Bufs[slot] already encoded into frameBuf
-	tailPlanar  [][]int32  // ordered planar tail samples for trailing short packet
+	rgSlice     loudnessSliceMeter
+	md5Bufs     [2][]byte // ping-pong compact packed PCM for pipelined parallel MD5
+	encodedLen  int       // prefix of md5Bufs[slot] already encoded into frameBuf
+	tailPlanar  [][]int32 // ordered planar tail samples for trailing short packet
 	tailLen     int
 	frameBuf    []byte
 	frames      []flacEncodedFrame
@@ -761,35 +761,49 @@ func (w *flacStreamWriter) writeWave(ctx context.Context, packets [][]byte, base
 	startFrameNum := w.frameNum
 	base := len(packets) / numWorkers
 	rem := len(packets) % numWorkers
+	firstExtra := numWorkers - rem
+	workerRange := func(worker int) (start, end int) {
+		start = worker*base + max(0, worker-firstExtra)
+		end = start + base
+		if worker >= firstExtra {
+			end++
+		}
+		return start, end
+	}
+
+	var warmupPkts int
+	if w.loudness != nil {
+		warmupPkts = loudnessWarmupPackets(w.sampleRate, flacEncoderBlockSize)
+		baseCurSubFrames := w.loudness.curSubFrames
+		step := w.loudness.stepSamples
+		for worker := range numWorkers {
+			start, _ := workerRange(worker)
+			expOffset := (baseCurSubFrames + start*flacEncoderBlockSize) % step
+			w.workers[worker].rgSlice.prepare(w.loudness, expOffset, worker == 0)
+		}
+	}
 
 	runWorker := func(worker, start, end int) {
 		isLastWorker := worker == numWorkers-1
-		w.encodeWorkerSlice(ctx, w.workers[worker], slot, packets, start, end, isLastWorker, startFrameNum+uint64(start))
+		w.encodeWorkerSlice(ctx, w.workers[worker], slot, packets, start, end, isLastWorker, startFrameNum+uint64(start), warmupPkts)
 	}
 
 	var wg sync.WaitGroup
 	wg.Add(numWorkers - 1)
 	for worker := 1; worker < numWorkers; worker++ {
-		start := worker*base + min(worker, rem)
-		end := start + base
-		if worker < rem {
-			end++
-		}
+		start, end := workerRange(worker)
 		go func(worker, start, end int) {
 			defer wg.Done()
 			runWorker(worker, start, end)
 		}(worker, start, end)
 	}
 
-	end0 := base
-	if rem > 0 {
-		end0++
-	}
+	start0, end0 := workerRange(0)
 	// The owner must join its workers even if its own encode panics and
 	// the outer track recovery calls Abort.
 	func() {
 		defer wg.Wait()
-		runWorker(0, 0, end0)
+		runWorker(0, start0, end0)
 	}()
 
 	anyIrregular := false
@@ -805,12 +819,24 @@ func (w *flacStreamWriter) writeWave(ctx context.Context, packets [][]byte, base
 		}
 	}
 
-	// Worker zero fed the meter in place. Append later slices in sample
-	// order, including any short/irregular packets, exactly once before
-	// either the normal merge or the sequential re-encode.
+	// Stitch overlap-warmed ReplayGain slices in sample order, falling back to
+	// sequential feeding if irregular mid-wave short packets shifted 100 ms
+	// boundaries or left insufficient warmup samples.
 	if w.loudness != nil {
-		for _, worker := range w.workers[1:numWorkers] {
-			w.loudness.WritePlanar(worker.planar[:], len(worker.planar[0]))
+		if w.loudness.canMergeSlices(numWorkers, func(i int) *loudnessSliceMeter { return &w.workers[i].rgSlice }) {
+			for i := range numWorkers {
+				w.loudness.mergeSlice(&w.workers[i].rgSlice, i == numWorkers-1)
+			}
+		} else {
+			for i := range numWorkers {
+				res := w.workers[i]
+				if len(res.md5Bufs[slot]) > 0 {
+					w.loudness.WriteInterleavedLE(res.md5Bufs[slot])
+				}
+				if res.tailLen > 0 {
+					w.loudness.WritePlanar(res.tailPlanar, res.tailLen)
+				}
+			}
 		}
 	}
 	if anyIrregular {
@@ -876,6 +902,7 @@ func (w *flacStreamWriter) encodeWorkerSlice(
 	start, end int,
 	isLastWorker bool,
 	baseFrameNum uint64,
+	warmupPkts int,
 ) {
 	dec := res.dec
 	var (
@@ -891,15 +918,28 @@ func (w *flacStreamWriter) encodeWorkerSlice(
 	if size := pktCount * (blockBytes + 64); cap(res.frameBuf) < size {
 		res.frameBuf = make([]byte, 0, size)
 	}
-	if w.loudness != nil && start != 0 {
-		for ch := range w.channels {
-			if size := pktCount * flacEncoderBlockSize; cap(res.planar[ch]) < size {
-				res.planar[ch] = make([]int32, 0, size)
-			}
-		}
-	}
 	if cap(res.frames) < pktCount {
 		res.frames = make([]flacEncodedFrame, 0, pktCount)
+	}
+
+	if w.loudness != nil && start > 0 && warmupPkts > 0 {
+		wStart := max(0, start-warmupPkts)
+		for i := wStart; i < start; i++ {
+			if ctx != nil {
+				if err := ctx.Err(); err != nil {
+					res.err = err
+					res.failedIndex = i
+					return
+				}
+			}
+			chans, n, err := decodeALACPacketWithFallback(dec, w.alacParams, packets[i])
+			if err != nil {
+				res.err = err
+				res.failedIndex = i
+				return
+			}
+			res.rgSlice.WarmupPlanar(chans, n)
+		}
 	}
 
 	for i := start; i < end; i++ {
@@ -917,14 +957,7 @@ func (w *flacStreamWriter) encodeWorkerSlice(
 			return
 		}
 		if w.loudness != nil {
-			if start == 0 {
-				w.loudness.WritePlanar(chans, n)
-			} else {
-				// DecodePacket reuses its channel views on the next packet.
-				for ch := range w.channels {
-					res.planar[ch] = append(res.planar[ch], chans[ch][:n]...)
-				}
-			}
+			res.rgSlice.WritePlanar(chans, n)
 		}
 
 		for dstCh, srcCh := range w.chanOrder {
@@ -1051,9 +1084,10 @@ func (w *flacStreamWriter) Finalize() (flacTranscodeResult, error) {
 	}
 	var measured *trackLoudness
 	if w.loudness != nil {
-		if l, ok := w.loudness.Result(); ok {
+		if l, ok := w.loudness.takeResult(); ok {
 			measured = &l
 		}
+		w.loudness = nil
 	}
 	return flacTranscodeResult{
 		SampleRate:       w.sampleRate,

@@ -1,10 +1,16 @@
 package media
 
 import (
+	"bytes"
+	"context"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"testing"
 	"unsafe"
+
+	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
 // scalarDFIITBiquad is the pre-SIMD Direct Form II Transposed reference filter
@@ -411,5 +417,320 @@ func assertTrackLoudnessClose(t *testing.T, label string, got, want trackLoudnes
 		if gotOK != wantOK || math.Abs(gotLUFS-wantLUFS) > maxLUFSDelta {
 			t.Fatalf("%s Hist integrated LUFS = (%.9f,%v), want (%.9f,%v)", label, gotLUFS, gotOK, wantLUFS, wantOK)
 		}
+	}
+}
+
+// buildDynamicALACEscapePackets constructs uncompressed stereo ALAC packets
+// with arbitrary per-packet sample counts containing loud bass/mid/high
+// content, an interior digital silence segment, and abrupt dynamic jumps
+// across worker and wave boundaries.
+func buildDynamicALACEscapePackets(sampleRate, bitDepth int, pktLens []int) [][]byte {
+	total := 0
+	for _, n := range pktLens {
+		total += n
+	}
+	maxPos := float64((int64(1) << (bitDepth - 1)) - 1)
+	mask := uint32((uint64(1) << uint(bitDepth)) - 1)
+	fs := float64(sampleRate)
+	pkts := make([][]byte, len(pktLens))
+
+	globalIdx := 0
+	for p, sampleCount := range pktLens {
+		hasSize := sampleCount != flacEncoderBlockSize
+		headerBits := 23
+		if hasSize {
+			headerBits += 32
+		}
+		totalBits := headerBits + sampleCount*2*bitDepth + 3
+		pkt := make([]byte, (totalBits+7)/8)
+		writeBits := func(bitPos int, val uint32, n int) {
+			for i := range n {
+				if (val>>uint(n-1-i))&1 != 0 {
+					pos := bitPos + i
+					pkt[pos>>3] |= 1 << uint(7-(pos&7))
+				}
+			}
+		}
+		hdr := uint32(1<<20) | 1
+		if hasSize {
+			hdr |= 1 << 3
+		}
+		writeBits(0, hdr, 23)
+		pos := 23
+		if hasSize {
+			writeBits(pos, uint32(sampleCount), 32)
+			pos += 32
+		}
+
+		for i := range sampleCount {
+			idx := globalIdx + i
+			frac := float64(idx) / float64(max(total, 1))
+			t := float64(idx) / fs
+			var amp float64
+			switch {
+			case frac < 0.28:
+				amp = 0.85 // loud opening with strong 38 Hz component
+			case frac < 0.44:
+				amp = 0.0 // interior digital silence across worker/wave boundary
+			case frac < 0.68:
+				amp = 0.06 // abrupt jump to quiet passage (-24 dB)
+			default:
+				amp = 0.92 // abrupt jump to loud finale
+			}
+			var lv, rv int32
+			if amp > 0 {
+				l := amp * (0.45*math.Sin(2*math.Pi*1000*t) + 0.35*math.Sin(2*math.Pi*38*t) + 0.20*math.Cos(2*math.Pi*4200*t))
+				r := amp * (0.40*math.Cos(2*math.Pi*640*t) + 0.35*math.Sin(2*math.Pi*44*t) - 0.25*math.Sin(2*math.Pi*5500*t))
+				lv = int32(math.Round(math.Max(-1, math.Min(1, l)) * maxPos))
+				rv = int32(math.Round(math.Max(-1, math.Min(1, r)) * maxPos))
+			}
+			writeBits(pos, uint32(lv)&mask, bitDepth)
+			pos += bitDepth
+			writeBits(pos, uint32(rv)&mask, bitDepth)
+			pos += bitDepth
+		}
+		writeBits(pos, 0b111, 3)
+		pkts[p] = pkt
+		globalIdx += sampleCount
+	}
+	return pkts
+}
+
+func TestOverlapWarmupParallelFLACMatchesSequential(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		sr       int
+		bitDepth int
+		pkts     int
+	}{
+		{44100, 16, 49},
+		{48000, 24, 53},
+		{96000, 24, 61},
+		{192000, 24, 73},
+	}
+
+	for _, tc := range cases {
+		t.Run(fmt.Sprintf("%dHz-%db", tc.sr, tc.bitDepth), func(t *testing.T) {
+			t.Parallel()
+			lens := make([]int, tc.pkts)
+			for i := range lens {
+				lens[i] = flacEncoderBlockSize
+			}
+			lens[len(lens)-1] = 1357 // trailing short packet
+			pkts := buildDynamicALACEscapePackets(tc.sr, tc.bitDepth, lens)
+
+			params := ammp4.ALACParams{
+				MaxSamplesPerFrame: flacEncoderBlockSize,
+				SampleSize:         uint8(tc.bitDepth),
+				RiceHistoryMult:    40,
+				RiceInitialHistory: 10,
+				RiceLimit:          14,
+				Channels:           2,
+				SampleRate:         uint32(tc.sr),
+			}
+
+			// Split into 2 waves whose boundary is NOT a multiple of 100 ms.
+			waveSplit := tc.pkts/2 + 3
+			runFLAC := func(workers int) ([]byte, trackLoudness) {
+				t.Helper()
+				dst := filepath.Join(t.TempDir(), fmt.Sprintf("w%d.flac", workers))
+				w, err := newFLACStreamWriter(flacStreamConfig{
+					dstPath:           dst,
+					alacParams:        params,
+					sampleRate:        tc.sr,
+					compressionLevel:  5,
+					estSeconds:        10,
+					measureReplayGain: true,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer w.Abort()
+				w.constrained = false
+				// Force active=1 so concurrent tests cannot throttle workers down to 1.
+				if err := w.writeWave(context.Background(), pkts[:waveSplit], 0, func() int32 { return 1 }, workers); err != nil {
+					t.Fatalf("wave 1 (workers=%d): %v", workers, err)
+				}
+				if err := w.writeWave(context.Background(), pkts[waveSplit:], waveSplit, func() int32 { return 1 }, workers); err != nil {
+					t.Fatalf("wave 2 (workers=%d): %v", workers, err)
+				}
+				res, err := w.Finalize()
+				if err != nil || res.Loudness == nil {
+					t.Fatalf("Finalize (workers=%d): res=%+v err=%v", workers, res, err)
+				}
+				raw, err := os.ReadFile(dst)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return raw, *res.Loudness
+			}
+
+			seqBytes, seqLoud := runFLAC(1)
+			for _, workers := range []int{2, 4, 8} {
+				parBytes, parLoud := runFLAC(workers)
+				if !bytes.Equal(parBytes, seqBytes) {
+					t.Fatalf("workers=%d FLAC output bytes differ from sequential", workers)
+				}
+				assertTrackLoudnessClose(t, fmt.Sprintf("flac workers=%d", workers), parLoud, seqLoud, 0.002)
+
+				// Album gain consistency when merged with a second quiet reference track.
+				seqAlbG, seqAlbP, seqOK := computeAlbumReplayGain([]trackLoudness{seqLoud, {LUFS: -24.0, Peak: 0.25, DurationSec: 2.0, Hist: seqLoud.Hist}})
+				parAlbG, parAlbP, parOK := computeAlbumReplayGain([]trackLoudness{parLoud, {LUFS: -24.0, Peak: 0.25, DurationSec: 2.0, Hist: parLoud.Hist}})
+				if !seqOK || !parOK || formatReplayGainDB(parAlbG) != formatReplayGainDB(seqAlbG) || formatReplayGainPeak(parAlbP) != formatReplayGainPeak(seqAlbP) {
+					t.Fatalf("workers=%d album ReplayGain diverged: got=(%.6f,%.6f) want=(%.6f,%.6f)", workers, parAlbG, parAlbP, seqAlbG, seqAlbP)
+				}
+			}
+		})
+	}
+}
+
+func TestOverlapWarmupParallelALACLoudnessAnalyzerMatchesSequential(t *testing.T) {
+	t.Parallel()
+
+	for _, sr := range []int{44100, 48000, 96000, 192000} {
+		t.Run(fmt.Sprintf("%dHz-24b", sr), func(t *testing.T) {
+			t.Parallel()
+			lens := make([]int, 67)
+			for i := range lens {
+				lens[i] = flacEncoderBlockSize
+			}
+			lens[len(lens)-1] = 1777
+			pkts := buildDynamicALACEscapePackets(sr, 24, lens)
+			params := ammp4.ALACParams{
+				MaxSamplesPerFrame: flacEncoderBlockSize,
+				SampleSize:         24,
+				RiceHistoryMult:    40,
+				RiceInitialHistory: 10,
+				RiceLimit:          14,
+				Channels:           2,
+				SampleRate:         uint32(sr),
+			}
+
+			run := func(workers int) trackLoudness {
+				t.Helper()
+				a, err := newALACLoudnessAnalyzer(params, sr, workers)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Feed in two non-100ms-aligned batches.
+				if err := a.WritePackets(context.Background(), pkts[:37]); err != nil {
+					t.Fatal(err)
+				}
+				if err := a.WritePackets(context.Background(), pkts[37:]); err != nil {
+					t.Fatal(err)
+				}
+				res, ok := a.Result()
+				if !ok {
+					t.Fatalf("workers=%d Result ok=false", workers)
+				}
+				return res
+			}
+
+			seqRes := run(1)
+			for _, workers := range []int{2, 4, 8} {
+				got := run(workers)
+				assertTrackLoudnessClose(t, fmt.Sprintf("alacAnalyzer workers=%d", workers), got, seqRes, 0.002)
+			}
+		})
+	}
+}
+
+func TestOverlapWarmupParallelIrregularMidStreamPackets(t *testing.T) {
+	t.Parallel()
+
+	// Exercise both (a) early+mid irregular packets (md5Fed == 0) and
+	// (b) late-worker-only irregular packets (md5Fed > 0 regular prefix emit
+	// followed by sequential re-encode of the irregular suffix).
+	patterns := []struct {
+		name      string
+		overrides map[int]int
+	}{
+		{"early_and_mid", map[int]int{3: 2048, 15: 1111, 27: 777, 39: 999}},
+		{"late_only_prefix_md5", map[int]int{25: 1111, 39: 999}},
+	}
+
+	const sr = 48000
+	params := ammp4.ALACParams{
+		MaxSamplesPerFrame: flacEncoderBlockSize,
+		SampleSize:         24,
+		RiceHistoryMult:    40,
+		RiceInitialHistory: 10,
+		RiceLimit:          14,
+		Channels:           2,
+		SampleRate:         sr,
+	}
+
+	for _, pat := range patterns {
+		t.Run(pat.name, func(t *testing.T) {
+			t.Parallel()
+			lens := make([]int, 40)
+			for i := range lens {
+				lens[i] = flacEncoderBlockSize
+			}
+			for idx, n := range pat.overrides {
+				lens[idx] = n
+			}
+			pkts := buildDynamicALACEscapePackets(sr, 24, lens)
+
+			runFLAC := func(workers int) ([]byte, trackLoudness) {
+				t.Helper()
+				dst := filepath.Join(t.TempDir(), fmt.Sprintf("irr-%d.flac", workers))
+				w, err := newFLACStreamWriter(flacStreamConfig{
+					dstPath:           dst,
+					alacParams:        params,
+					sampleRate:        sr,
+					compressionLevel:  5,
+					estSeconds:        6,
+					measureReplayGain: true,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer w.Abort()
+				w.constrained = false
+				if err := w.writeWave(context.Background(), pkts, 0, func() int32 { return 1 }, workers); err != nil {
+					t.Fatalf("irregular writeWave(workers=%d): %v", workers, err)
+				}
+				res, err := w.Finalize()
+				if err != nil || res.Loudness == nil {
+					t.Fatalf("Finalize(workers=%d): %+v %v", workers, res, err)
+				}
+				raw, err := os.ReadFile(dst)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return raw, *res.Loudness
+			}
+
+			seqFLAC, seqFLACLoud := runFLAC(1)
+			for _, workers := range []int{2, 4, 8} {
+				parFLAC, parFLACLoud := runFLAC(workers)
+				if !bytes.Equal(parFLAC, seqFLAC) {
+					t.Fatalf("irregular FLAC output (workers=%d) differs from sequential", workers)
+				}
+				assertTrackLoudnessClose(t, fmt.Sprintf("irregular flac workers=%d", workers), parFLACLoud, seqFLACLoud, 1e-6)
+			}
+
+			runALAC := func(workers int) trackLoudness {
+				t.Helper()
+				a, err := newALACLoudnessAnalyzer(params, sr, workers)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := a.WritePackets(context.Background(), pkts); err != nil {
+					t.Fatal(err)
+				}
+				res, ok := a.Result()
+				if !ok {
+					t.Fatalf("irregular alacAnalyzer(workers=%d) ok=false", workers)
+				}
+				return res
+			}
+			seqALAC := runALAC(1)
+			for _, workers := range []int{2, 4, 8} {
+				assertTrackLoudnessClose(t, fmt.Sprintf("irregular alacAnalyzer workers=%d", workers), runALAC(workers), seqALAC, 1e-6)
+			}
+		})
 	}
 }

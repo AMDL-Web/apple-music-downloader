@@ -9,10 +9,20 @@ import (
 	"sync"
 	"testing"
 
+	"amdl/internal/flacenc"
+
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
 func BenchmarkTranscodeALACToFLAC24Bit48k(b *testing.B) {
+	benchmarkTranscodeALACToFLAC24Bit48k(b, false)
+}
+
+func BenchmarkTranscodeALACToFLAC24Bit48kWithReplayGain(b *testing.B) {
+	benchmarkTranscodeALACToFLAC24Bit48k(b, true)
+}
+
+func benchmarkTranscodeALACToFLAC24Bit48k(b *testing.B, measureRG bool) {
 	ffmpegPath, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		b.Skip("ffmpeg not found on PATH")
@@ -44,10 +54,12 @@ func BenchmarkTranscodeALACToFLAC24Bit48k(b *testing.B) {
 	dstPath := filepath.Join(dir, "out.flac")
 	tags := []flacTag{{Key: "TITLE", Value: "Bench Track"}, {Key: "ARTIST", Value: "Bench Artist"}}
 	b.SetBytes(st.Size())
+	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		if _, err := transcodeALACToFLAC(context.Background(), alacPath, dstPath, 5, tags, nil); err != nil {
-			b.Fatal(err)
+		res, err := transcodeALACToFLACWithOptions(context.Background(), alacPath, nil, dstPath, 5, tags, nil, measureRG)
+		if err != nil || (measureRG && res.Loudness == nil) {
+			b.Fatalf("transcode failed or missing loudness: %v", err)
 		}
 	}
 }
@@ -91,6 +103,14 @@ func BenchmarkFLACStreamReplayGain(b *testing.B) {
 // Four tracks share immutable input, but own their output files and encoders.
 // Repeat full waves so the scheduler sees both overlap and the last track.
 func BenchmarkConcurrentFLACStreams(b *testing.B) {
+	benchmarkConcurrentFLACStreams(b, true)
+}
+
+func BenchmarkConcurrentFLACStreamsNoReplayGain(b *testing.B) {
+	benchmarkConcurrentFLACStreams(b, false)
+}
+
+func benchmarkConcurrentFLACStreams(b *testing.B, measureRG bool) {
 	packets := make([][]byte, flacBatchChunkPackets)
 	for i := range packets {
 		packets[i] = buildTestALACEscapePacket(flacEncoderBlockSize, 24, i*flacEncoderBlockSize, false)
@@ -99,9 +119,12 @@ func BenchmarkConcurrentFLACStreams(b *testing.B) {
 	var tracks [4]flacStreamConfig
 	for i := range tracks {
 		tracks[i] = flacStreamConfig{
-			dstPath:    filepath.Join(dir, fmt.Sprintf("track-%d.flac", i)),
-			alacParams: ammp4.ALACParams{MaxSamplesPerFrame: flacEncoderBlockSize, Channels: 2, SampleSize: 24, SampleRate: 48000},
-			sampleRate: 48000, compressionLevel: 5, measureReplayGain: true, estSeconds: 33,
+			dstPath:           filepath.Join(dir, fmt.Sprintf("track-%d.flac", i)),
+			alacParams:        ammp4.ALACParams{MaxSamplesPerFrame: flacEncoderBlockSize, Channels: 2, SampleSize: 24, SampleRate: 48000},
+			sampleRate:        48000,
+			compressionLevel:  5,
+			measureReplayGain: measureRG,
+			estSeconds:        33,
 		}
 	}
 	b.ReportAllocs()
@@ -121,7 +144,7 @@ func BenchmarkConcurrentFLACStreams(b *testing.B) {
 						return
 					}
 				}
-				if res, err := w.Finalize(); err != nil || res.Loudness == nil {
+				if res, err := w.Finalize(); err != nil || (measureRG && res.Loudness == nil) {
 					b.Errorf("missing loudness or failed encode: %v", err)
 				}
 			})
@@ -133,7 +156,7 @@ func BenchmarkConcurrentFLACStreams(b *testing.B) {
 func BenchmarkFLACLoudnessInput(b *testing.B) {
 	samples := synthFLACTestPCM(flacEncoderBlockSize, 2, 24)
 	pcm := make([]byte, flacEncoderBlockSize*6)
-	packInterleavedLE(pcm, samples, []int{0, 1}, flacEncoderBlockSize, 3)
+	flacenc.PackInterleavedLE(pcm, samples, flacEncoderBlockSize, 3)
 	for _, mode := range []string{"interleaved", "planar"} {
 		b.Run(mode, func(b *testing.B) {
 			m, err := newLoudnessMeter(48000, 2, 24)

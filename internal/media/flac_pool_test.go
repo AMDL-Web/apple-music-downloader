@@ -247,10 +247,10 @@ func TestFLACWorkerReuseAndRetirement(t *testing.T) {
 	r.md5Bufs[0] = make([]byte, maxFLACWorkerBuffer+1)
 	r.md5Bufs[1] = make([]byte, maxFLACWorkerBuffer+1)
 	r.frameBuf = make([]byte, maxFLACWorkerBuffer+1)
-	r.planar[0] = make([]int32, maxFLACWorkerBuffer/8+1)
+	r.rgSlice.fullSubEnergies = make([]float64, flacBatchChunkPackets*2+1)
 	r.err = errors.New("output failed")
 	r.recycle()
-	if r.enc != nil || r.dec != nil || r.md5Bufs[0] != nil || r.md5Bufs[1] != nil || r.frameBuf != nil || r.planar[0] != nil {
+	if r.enc != nil || r.dec != nil || r.md5Bufs[0] != nil || r.md5Bufs[1] != nil || r.frameBuf != nil || r.rgSlice.fullSubEnergies != nil {
 		t.Fatal("failed worker retained codecs or oversized storage")
 	}
 }

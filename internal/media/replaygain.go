@@ -533,9 +533,30 @@ func (m *loudnessMeter) Result() (trackLoudness, bool) {
 	}
 	return trackLoudness{
 		LUFS:        lufs,
-		Peak:        float64(m.peakAbs) * m.invFullScale,
+		Peak:        m.peakAbs * m.invFullScale,
 		DurationSec: float64(m.totalSamples) / float64(m.sampleRate),
 		Hist:        &histCopy,
+	}, true
+}
+
+// takeResult finalizes the meter and transfers ownership of its histogram
+// without copying (~16 KiB saved on stream finalize). Callers must not write
+// to m afterwards.
+func (m *loudnessMeter) takeResult() (trackLoudness, bool) {
+	if m == nil || m.totalSamples == 0 {
+		return trackLoudness{}, false
+	}
+	m.hist.fallbackEnergy = m.totalEnergy
+	m.hist.fallbackSamples = m.totalSamples
+	lufs, ok := m.hist.integratedLUFS()
+	if !ok {
+		return trackLoudness{}, false
+	}
+	return trackLoudness{
+		LUFS:        lufs,
+		Peak:        m.peakAbs * m.invFullScale,
+		DurationSec: float64(m.totalSamples) / float64(m.sampleRate),
+		Hist:        &m.hist,
 	}, true
 }
 
@@ -654,17 +675,17 @@ const (
 var activeALACLoudnessCompute atomic.Int32
 
 type alacLoudnessWorker struct {
-	dec    *ammp4.ALACDecoder
-	chans  [][]int32
-	err    error
-	errIdx int
+	dec     *ammp4.ALACDecoder
+	rgSlice loudnessSliceMeter
+	err     error
+	errIdx  int
 }
 
-// alacLoudnessAnalyzer decodes ALAC packet batches into planar PCM and feeds
-// them in exact chronological order into a BS.1770-4 loudnessMeter. Large
-// batches decode ALAC packets in parallel across available CPU cores while
-// bounding peak scratch memory per chunk and keeping results bit-identical to
-// sequential decoding.
+// alacLoudnessAnalyzer decodes ALAC packet batches into planar PCM and runs
+// BS.1770-4 K-weighting loudness measurement. Large batches run parallel
+// overlap-warmed decode + SIMD filtering across CPU cores without buffering
+// whole-chunk planar PCM, falling back to sequential metering on irregular
+// mid-stream packet sizes.
 type alacLoudnessAnalyzer struct {
 	params   ammp4.ALACParams
 	channels int
@@ -709,6 +730,26 @@ func (a *alacLoudnessAnalyzer) writeChunk(ctx context.Context, packets [][]byte,
 	if len(packets) == 0 {
 		return nil
 	}
+	hasEmpty := false
+	for _, pkt := range packets {
+		if len(pkt) == 0 {
+			hasEmpty = true
+			break
+		}
+	}
+	if hasEmpty {
+		compact := make([][]byte, 0, len(packets))
+		for _, pkt := range packets {
+			if len(pkt) > 0 {
+				compact = append(compact, pkt)
+			}
+		}
+		packets = compact
+		if len(packets) == 0 {
+			return nil
+		}
+	}
+
 	active := int(activeALACLoudnessCompute.Add(1))
 	defer activeALACLoudnessCompute.Add(-1)
 
@@ -725,15 +766,12 @@ func (a *alacLoudnessAnalyzer) writeChunk(ctx context.Context, packets [][]byte,
 		}
 	}
 
-	if numWorkers <= 1 {
+	runSequential := func() error {
 		for i, pkt := range packets {
 			if i&31 == 0 && ctx != nil {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-			}
-			if len(pkt) == 0 {
-				continue
 			}
 			chans, n, err := decodeALACPacketWithFallback(a.seqDec, a.params, pkt)
 			if err != nil {
@@ -742,6 +780,10 @@ func (a *alacLoudnessAnalyzer) writeChunk(ctx context.Context, packets [][]byte,
 			a.meter.WritePlanar(chans, n)
 		}
 		return nil
+	}
+
+	if numWorkers <= 1 {
+		return runSequential()
 	}
 
 	if len(a.pool) < numWorkers {
@@ -753,23 +795,50 @@ func (a *alacLoudnessAnalyzer) writeChunk(ctx context.Context, packets [][]byte,
 			if err != nil {
 				return fmt.Errorf("init ALAC worker decoder: %w", err)
 			}
-			grown[i] = alacLoudnessWorker{
-				dec:   dec,
-				chans: make([][]int32, a.channels),
-			}
+			grown[i] = alacLoudnessWorker{dec: dec}
 		}
 		a.pool = grown
 	}
 
+	expectedPktSamples := int(a.params.MaxSamplesPerFrame)
+	if expectedPktSamples <= 0 {
+		expectedPktSamples = flacEncoderBlockSize
+	}
+	warmupPkts := loudnessWarmupPackets(a.meter.sampleRate, expectedPktSamples)
+	baseCurSubFrames := a.meter.curSubFrames
+	step := a.meter.stepSamples
+
 	base := len(packets) / numWorkers
 	rem := len(packets) % numWorkers
+	for worker := range numWorkers {
+		start := worker*base + min(worker, rem)
+		expOffset := (baseCurSubFrames + start*expectedPktSamples) % step
+		a.pool[worker].rgSlice.prepare(a.meter, expOffset, worker == 0)
+	}
+
 	runWorker := func(workerIdx, start, end int) {
 		w := &a.pool[workerIdx]
-		for c := range a.channels {
-			w.chans[c] = w.chans[c][:0]
-		}
 		w.err = nil
 		w.errIdx = 0
+		if workerIdx > 0 && warmupPkts > 0 {
+			wStart := max(0, start-warmupPkts)
+			for i := wStart; i < start; i++ {
+				if ctx != nil {
+					if err := ctx.Err(); err != nil {
+						w.err = err
+						w.errIdx = baseIdx + i
+						return
+					}
+				}
+				chans, n, err := decodeALACPacketWithFallback(w.dec, a.params, packets[i])
+				if err != nil {
+					w.err = err
+					w.errIdx = baseIdx + i
+					return
+				}
+				w.rgSlice.WarmupPlanar(chans, n)
+			}
+		}
 		for i := start; i < end; i++ {
 			if (i-start)&15 == 0 && ctx != nil {
 				if err := ctx.Err(); err != nil {
@@ -778,21 +847,14 @@ func (a *alacLoudnessAnalyzer) writeChunk(ctx context.Context, packets [][]byte,
 					return
 				}
 			}
-			pkt := packets[i]
-			if len(pkt) == 0 {
-				continue
-			}
-			chans, n, err := decodeALACPacketWithFallback(w.dec, a.params, pkt)
+			chans, n, err := decodeALACPacketWithFallback(w.dec, a.params, packets[i])
 			if err != nil {
 				w.err = err
 				w.errIdx = baseIdx + i
 				return
 			}
-			if n <= 0 {
-				continue
-			}
-			for c := range a.channels {
-				w.chans[c] = append(w.chans[c], chans[c][:n]...)
+			if n > 0 {
+				w.rgSlice.WritePlanar(chans, n)
 			}
 		}
 	}
@@ -826,11 +888,15 @@ func (a *alacLoudnessAnalyzer) writeChunk(ctx context.Context, packets [][]byte,
 			}
 			return fmt.Errorf("decode ALAC packet %d: %w", w.errIdx, w.err)
 		}
-		if len(w.chans[0]) > 0 {
-			a.meter.WritePlanar(w.chans, len(w.chans[0]))
-		}
 	}
-	return nil
+
+	if a.meter.canMergeSlices(numWorkers, func(i int) *loudnessSliceMeter { return &a.pool[i].rgSlice }) {
+		for worker := range numWorkers {
+			a.meter.mergeSlice(&a.pool[worker].rgSlice, worker == numWorkers-1)
+		}
+		return nil
+	}
+	return runSequential()
 }
 
 func (a *alacLoudnessAnalyzer) Result() (trackLoudness, bool) {

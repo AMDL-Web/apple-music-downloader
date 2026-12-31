@@ -121,9 +121,7 @@ func (r *flacWorkerResult) prepare(params ammp4.ALACParams, key flacEncoderKey) 
 }
 
 func (r *flacWorkerResult) resetWave(slot int) {
-	for ch := range r.planar {
-		r.planar[ch] = r.planar[ch][:0]
-	}
+	r.rgSlice.resetWave()
 	r.md5Bufs[slot] = r.md5Bufs[slot][:0]
 	r.frameBuf = r.frameBuf[:0]
 	r.frames = r.frames[:0]
@@ -141,11 +139,9 @@ func (r *flacWorkerResult) recycle() {
 	if r.err != nil || (r.dec != nil && r.dec.Params().MaxSamplesPerFrame > flacEncoderBlockSize) {
 		r.dec = nil
 	}
-	for ch := range r.planar {
-		r.planar[ch] = r.planar[ch][:0]
-		if cap(r.planar[ch]) > maxFLACWorkerBuffer/8 {
-			r.planar[ch] = nil
-		}
+	r.rgSlice.resetWave()
+	if cap(r.rgSlice.fullSubEnergies) > flacBatchChunkPackets*2 {
+		r.rgSlice.fullSubEnergies = nil
 	}
 	for s := range r.md5Bufs {
 		r.md5Bufs[s] = r.md5Bufs[s][:0]

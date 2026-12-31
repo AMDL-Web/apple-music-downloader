@@ -13,8 +13,8 @@ import (
 func TestKWeightStereoAMD64SSE2AndAVX2FMAMatchGeneric(t *testing.T) {
 	t.Parallel()
 	type paddedState struct {
-		pad uint64 // force 8-byte (non-16-byte) alignment for st
-		st  kWeightingStereoState
+		_  uint64 // force 8-byte (non-16-byte) alignment for st
+		st kWeightingStereoState
 	}
 	lengths := []int{0, 1, 2, 3, 7, 13, 4095, 4096, 4097}
 	for _, sr := range []int{44100, 48000, 96000, 192000} {
