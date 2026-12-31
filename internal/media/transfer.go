@@ -300,7 +300,8 @@ func downloadToCheckpointWithStats(ctx context.Context, client *http.Client, uri
 	if segments != nil {
 		if gate := segments.pool.controller(); gate != nil {
 			gate.begin()
-			dlOpts.TryParallel = segments.pool.tryParallel
+			dlOpts.TryParallel = segments.pool.rangeAdmission()
+			dlOpts.AllowEarlyTailHedge = segments.pool.allowEarlyTailHedge
 			defer func() {
 				retries := res.ChunkRetries
 				stalled := errors.Is(err, errTransferStalled)
