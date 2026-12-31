@@ -1736,15 +1736,74 @@ func TestHLSSegmentRetrySingleFileAndCoverInPlace(t *testing.T) {
 		t.Fatalf("single-file decrypted output (%d bytes) differs from multi-segment output (%d bytes)", len(singleBytes), len(multiBytes))
 	}
 
-	// 3) Mux with cover-sized HeadPadding so WriteTags commits a 180 KiB cover in-place
-	//    without moving mdat (zero full-file mdat copy).
-	muxedPath := filepath.Join(tmpDir, "muxed.mp4")
+	// 3) Streaming decrypt-while-muxing skips writing an intermediate plaintext
+	//    video file and produces byte-identical output to two-step decrypt + mux.
+	deferredDst := filepath.Join(tmpDir, "deferred-video.mp4")
+	deferredResume := hlsResumeSpec{dir: tmpDir, owner: "owner-c5", key: "single-c5"}
+	deferredSrc, err := d.downloadSingleFileHLSForMux(t.Context(), spec, videoCK, nil, deferredDst, deferredResume, true, nil)
+	if err != nil {
+		t.Fatalf("downloadSingleFileHLSForMux(deferDecrypt): %v", err)
+	}
+	if !deferredSrc.encrypted {
+		t.Fatal("expected deferred single-file source to remain encrypted")
+	}
+	if _, statErr := os.Stat(deferredDst); !os.IsNotExist(statErr) {
+		t.Fatalf("deferred decrypt unexpectedly created plaintext %s (err=%v)", deferredDst, statErr)
+	}
+	oneStepMuxedPath := filepath.Join(tmpDir, "muxed-onestep.mp4")
 	bigCover := bytes.Repeat([]byte{0xFF, 0xD8, 0xFF, 0xE0}, 45<<10) // 180 KiB
-	if _, err := ammp4.MuxInterleavedMP4File(t.Context(), singleVideoPath, audioPath, muxedPath, ammp4.InterleavedMuxOptions{
+	muxOpts := ammp4.InterleavedMuxOptions{
 		MajorBrand:  "mp42",
 		HeadPadding: hlsMuxHeadPadding(true, len(bigCover)),
-	}); err != nil {
+	}
+	if _, err := muxInterleavedHLSTracks(t.Context(), deferredSrc, hlsMuxTrackSource{path: audioPath}, oneStepMuxedPath, muxOpts); err != nil {
+		t.Fatalf("muxInterleavedHLSTracks(oneStep): %v", err)
+	}
+
+	// 4) Two-step mux with cover-sized HeadPadding must match OneStep byte-for-byte
+	//    and let WriteTags commit a 180 KiB cover in-place without moving mdat.
+	muxedPath := filepath.Join(tmpDir, "muxed.mp4")
+	if _, err := ammp4.MuxInterleavedMP4File(t.Context(), singleVideoPath, audioPath, muxedPath, muxOpts); err != nil {
 		t.Fatalf("MuxInterleavedMP4File: %v", err)
+	}
+	oneStepBytes, err := os.ReadFile(oneStepMuxedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	twoStepBytes, err := os.ReadFile(muxedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(oneStepBytes, twoStepBytes) {
+		t.Fatalf("streaming decrypt-while-muxing output (%d bytes) differs from two-step output (%d bytes)", len(oneStepBytes), len(twoStepBytes))
+	}
+	// Also verify bounded SectionReader path when raw file has trailing bytes past spec.TotalSize.
+	boundedRaw := filepath.Join(tmpDir, "bounded-video.raw")
+	origRaw, err := os.ReadFile(deferredSrc.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(boundedRaw, append(origRaw, bytes.Repeat([]byte{0xEE}, 1024)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	boundedSrc := deferredSrc
+	boundedSrc.path = boundedRaw
+	boundedMuxed := filepath.Join(tmpDir, "muxed-bounded.mp4")
+	if _, err := muxInterleavedHLSTracks(t.Context(), boundedSrc, hlsMuxTrackSource{path: audioPath}, boundedMuxed, muxOpts); err != nil {
+		t.Fatalf("muxInterleavedHLSTracks(bounded): %v", err)
+	}
+	boundedBytes, err := os.ReadFile(boundedMuxed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(boundedBytes, twoStepBytes) {
+		t.Fatalf("bounded streaming decrypt-while-muxing output (%d bytes) differs from two-step output (%d bytes)", len(boundedBytes), len(twoStepBytes))
+	}
+	// Truncated single-file HLS (shorter than playlist TotalSize) must fail with io.ErrUnexpectedEOF.
+	truncSpec := spec
+	truncSpec.TotalSize = int64(len(origRaw)) + 4096
+	if _, err := d.downloadSingleFileHLSForMux(t.Context(), truncSpec, videoCK, nil, filepath.Join(tmpDir, "trunc.mp4"), hlsResumeSpec{dir: tmpDir, owner: "owner-c5", key: "trunc-c5"}, true, nil); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("downloadSingleFileHLSForMux(truncated) err = %v, want io.ErrUnexpectedEOF", err)
 	}
 	beforeSize := mustStatSize(t, muxedPath)
 	if err := ammp4.WriteTags(t.Context(), muxedPath, ammp4.TrackTags{

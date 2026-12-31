@@ -12,20 +12,28 @@ import (
 
 const maxDirectFragmentMdatBytes = uint64(maxInMemoryMediaBytes)
 
+// errOptimisticFLACNeedsM4A signals that optimistic progressive ALAC-to-FLAC
+// streaming detected at least one upstream-damaged ALAC escape frame while
+// remote exact repair is active. Callers discard the staged FLAC and fall back
+// to decrypting rawPath into a flat M4A so remote exact repair can run before
+// transcoding to FLAC.
+var errOptimisticFLACNeedsM4A = errors.New("progressive flac: damaged ALAC escape frame requires M4A for remote repair")
+
 type decryptToFlatOptions struct {
-	verifyInline         bool
-	skipALACRepair       bool
-	concealALACEscape    bool
-	forceCo64            bool
-	headReserve          uint64
-	headReserveHint      *headReserveHint
-	disableHeadReserve   bool
-	outputFLAC           bool
-	flacCompressionLevel int
-	measureReplayGain    bool
-	workers              int
-	onProgress           func(consumed uint64)
-	afterInput           func()
+	verifyInline            bool
+	skipALACRepair          bool
+	concealALACEscape       bool
+	abortOnALACEscapeDamage bool
+	forceCo64               bool
+	headReserve             uint64
+	headReserveHint         *headReserveHint
+	disableHeadReserve      bool
+	outputFLAC              bool
+	flacCompressionLevel    int
+	measureReplayGain       bool
+	workers                 int
+	onProgress              func(consumed uint64)
+	afterInput              func()
 }
 
 // decryptToFlatAudioFile streams an encrypted (or clear) fragmented MP4 through
@@ -65,7 +73,11 @@ func (p *MP4Processor) decryptToFlatAudioFile(
 	var sampleObserver ammp4.SampleStreamHandler
 	if opts.measureReplayGain {
 		rgObserver = newALACLoudnessObserver(opts.workers)
-		sampleObserver = rgObserver
+		if opts.verifyInline {
+			sampleObserver = rgObserver
+		} else {
+			sampleObserver = sampleOnlyObserver{o: rgObserver}
+		}
 	}
 
 	dst := download.File{Path: outPath, Overwrite: true}
@@ -198,16 +210,28 @@ func decryptToProgressiveFLAC(
 		}
 	}()
 
+	afterInput := opts.afterInput
+	if opts.abortOnALACEscapeDamage {
+		// Defer the remuxing stage transition until after we know no damaged
+		// escape frame will trigger a fallback to M4A.
+		afterInput = nil
+	}
 	res, err := ammp4.DecryptAudioSamples(ctx, r, keyOf, ammp4.ProgressiveDecryptOptions{
 		MaxMdatBytes: maxDirectFragmentMdatBytes,
 		VerifyInline: opts.verifyInline,
 		ALACRepair:   repairMode,
 		Workers:      opts.workers,
 		OnProgress:   opts.onProgress,
-		AfterInput:   opts.afterInput,
+		AfterInput:   afterInput,
 	}, handler)
 	if err != nil {
 		return progressiveMuxResult{}, err
+	}
+	if opts.abortOnALACEscapeDamage && res.InlineVerify.ALACReport != nil && res.InlineVerify.ALACReport.DamagedEscapeFrames > 0 {
+		return progressiveMuxResult{}, errOptimisticFLACNeedsM4A
+	}
+	if opts.abortOnALACEscapeDamage && opts.afterInput != nil {
+		opts.afterInput()
 	}
 	if handler.writer == nil {
 		return progressiveMuxResult{}, errors.New("progressive flac: stream ended before init moov")

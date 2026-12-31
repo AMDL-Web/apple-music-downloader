@@ -9,8 +9,6 @@ import (
 	"image/png"
 	"reflect"
 	"testing"
-
-	flacpcm "github.com/tphakala/go-flac/pcm"
 )
 
 func FuzzVorbisCommentRoundTrip(f *testing.F) {
@@ -164,106 +162,6 @@ func FuzzEncodeFLACPicturePayload(f *testing.F) {
 		}
 		if !bytes.Equal(payload[off:], cover) {
 			t.Fatal("embedded picture bytes do not match input cover")
-		}
-	})
-}
-
-func FuzzRewriteFLACFrameNumber(f *testing.F) {
-	// Generate real FLAC frames at 44.1 kHz (coded sr=9) and 96 kHz (coded sr=11)
-	// plus an uncommon rate 32 kHz (coded sr=7) and 11025 Hz (extended sr code).
-	buildRealFrame := func(sr, ch, bd int) []byte {
-		enc, err := flacpcm.NewFrameEncoder(flacpcm.Config{
-			SampleRate: sr, BitDepth: bd, Channels: ch, CompressionLevel: 0, SkipMD5: true,
-		})
-		if err != nil {
-			f.Fatal(err)
-		}
-		pcm := make([]byte, 4096*ch*(bd/8))
-		var out []byte
-		if err := enc.EncodeInterleaved(pcm, func(frame []byte, _ int) error {
-			out = append([]byte(nil), frame...)
-			return nil
-		}); err != nil {
-			f.Fatal(err)
-		}
-		return out
-	}
-	f.Add(buildRealFrame(44100, 2, 16), uint64(0), uint64(127))
-	f.Add(buildRealFrame(44100, 2, 16), uint64(0), uint64(128))
-	f.Add(buildRealFrame(96000, 2, 24), uint64(0), uint64(0x1FFFFF))
-	f.Add(buildRealFrame(48000, 1, 16), uint64(0), uint64(0x7FFFFFFF))
-	f.Add([]byte{0xFF, 0xF8, 0x6C, 0x18, 0x00, 0x10, 0x20, 0x00, 0x00, 0x00}, uint64(0), uint64(500))
-	f.Add([]byte{0xFF, 0xF9, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, uint64(0), uint64(1))
-
-	f.Fuzz(func(t *testing.T, frame []byte, oldNum, newNum uint64) {
-		// RFC 9639 §9.1.5 fixed-blocksize frame numbers are 31-bit unsigned integers.
-		oldNum &= 0x7FFFFFFF
-		newNum &= 0x7FFFFFFF
-
-		rewritten, err := rewriteFLACFrameNumber(frame, oldNum, newNum, nil)
-		if err != nil {
-			return
-		}
-		if oldNum == newNum {
-			if !bytes.Equal(rewritten, frame) {
-				t.Fatal("rewriteFLACFrameNumber(old==new) mutated frame")
-			}
-			return
-		}
-		// Production input comes directly from go-flac. For arbitrary fuzz
-		// input, an invalid footer must keep the same checksum error instead
-		// of silently blessing damaged payload bytes.
-		if len(rewritten) < 8 {
-			t.Fatalf("rewritten frame too short: %d", len(rewritten))
-		}
-		footerError := binary.BigEndian.Uint16(frame[len(frame)-2:]) ^ flacCRC16(frame[:len(frame)-2])
-		wantCRC16 := flacCRC16(rewritten[:len(rewritten)-2]) ^ footerError
-		gotCRC16 := binary.BigEndian.Uint16(rewritten[len(rewritten)-2:])
-		if gotCRC16 != wantCRC16 {
-			t.Fatalf("rewritten CRC-16 = %04x, want %04x", gotCRC16, wantCRC16)
-		}
-
-		// Verify header CRC-8 at the new header boundary.
-		bsCode := rewritten[2] >> 4
-		srCode := rewritten[2] & 0x0F
-		var extLen int
-		switch bsCode {
-		case 6:
-			extLen++
-		case 7:
-			extLen += 2
-		}
-		switch srCode {
-		case 12:
-			extLen++
-		case 13, 14:
-			extLen += 2
-		}
-		crc8Pos := 4 + flacUTF8Len(newNum) + extLen
-		if crc8Pos >= len(rewritten)-2 {
-			t.Fatalf("invalid crc8Pos %d for frame len %d", crc8Pos, len(rewritten))
-		}
-		if got, want := rewritten[crc8Pos], flacCRC8(rewritten[:crc8Pos]); got != want {
-			t.Fatalf("rewritten CRC-8 = %02x, want %02x", got, want)
-		}
-
-		// Rewriting back newNum -> oldNum must restore an identical frame
-		// (when the original frame's header CRC-8 and frame CRC-16 were valid).
-		origExtEnd := 4 + flacUTF8Len(oldNum) + extLen
-		if origExtEnd+3 <= len(frame) &&
-			frame[origExtEnd] == flacCRC8(frame[:origExtEnd]) &&
-			footerError == 0 {
-			var encodedOld [7]byte
-			oldLen := encodeFLACUTF8(encodedOld[:], oldNum)
-			if bytes.Equal(frame[4:4+oldLen], encodedOld[:oldLen]) {
-				restored, err := rewriteFLACFrameNumber(rewritten, newNum, oldNum, nil)
-				if err != nil {
-					t.Fatalf("reverse rewrite failed: %v", err)
-				}
-				if !bytes.Equal(restored, frame) {
-					t.Fatal("rewriteFLACFrameNumber roundtrip did not restore exact original frame")
-				}
-			}
 		}
 	})
 }

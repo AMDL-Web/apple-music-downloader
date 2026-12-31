@@ -482,6 +482,7 @@ func (d *Downloader) downloadEnhancedCodecWithBackend(ctx context.Context, backe
 	if backend == nil {
 		backend = d.backend()
 	}
+	forceM4A := false
 	if live := selected.takeLiveDecrypt(); live != nil {
 		if !live.awaitStart(ctx) {
 			if err := ctx.Err(); err != nil {
@@ -537,31 +538,13 @@ func (d *Downloader) downloadEnhancedCodecWithBackend(ctx context.Context, backe
 				}, set)
 			}
 			cleanupStaged()
-			if !errors.Is(decErr, errCheckpointReadShort) {
+			if errors.Is(decErr, errOptimisticFLACNeedsM4A) {
+				logging.FromContext(ctx, d.logger).Debug("damaged ALAC escape frame detected during live optimistic progressive FLAC; falling back to M4A for remote repair",
+					"item_id", item.ID, "adam_id", item.AdamID)
+				forceM4A = true
+			} else if !errors.Is(decErr, errCheckpointReadShort) {
 				return decErr
 			}
-		}
-	}
-
-	input, inputSize, closeInput, err := selected.open()
-	if err != nil {
-		return fmt.Errorf("open downloaded media: %w", err)
-	}
-	defer closeInput()
-
-	staged, cleanupStaged, err := backend.stage(selected.encryptedMedia)
-	if err != nil {
-		return fmt.Errorf("create flatten output: %w", err)
-	}
-	defer cleanupStaged()
-	if selected.info.Classic != nil {
-		staged.isVideo = selected.info.Classic.isVideo
-		// Only trim oversized Apple leading free boxes on small audio files.
-		// Classic .m4v music videos are 100–300+ MiB, so rewriting the entire
-		// mdat just to reclaim ~300 KiB of leading free padding would double
-		// disk I/O during tagging for <0.2% size savings.
-		if !selected.info.Classic.isVideo {
-			staged.maxFreePadding = 24 << 10
 		}
 	}
 
@@ -594,65 +577,126 @@ func (d *Downloader) downloadEnhancedCodecWithBackend(ctx context.Context, backe
 			return err
 		}
 	}
-	releaseDecrypt, err := acquirePermitSpan(ctx, d.logger, d.decryptLimit, "wait_decrypt", func() {
-		set(domain.ItemWaitingDecrypt, "waiting for decrypt slot", nil)
-	})
-	if err != nil {
-		return err
-	}
-	set(domain.ItemDecrypting, "opening decrypt session", startDecrypt)
-	stopDecWatch := d.watchSlowStage(ctx, d.slowThresholds().Decrypt, domain.WaitDecryptSlow, "decrypt", "decrypting and remuxing audio")
-	decStart := time.Now()
-	decSpan := logging.BeginPerfSpan(ctx, d.logger, "decrypt_mux", "codec", codec)
-	err = func() error {
-		defer stopDecWatch()
-		defer releaseDecrypt()
-		return backend.decrypt(ctx, decryptRequest{
-			codec: codec, songID: song.ID, input: input, size: inputSize, staged: staged, keys: selected.info.Keys,
-			reserve: selected.reserve, classic: selected.info.Classic,
-		}, decryptHooks{
-			ready: func() { set(domain.ItemDecrypting, "decrypting", nil) },
-			// The decrypt meter tracks encrypted bytes consumed; the total
-			// sample count isn't known until the last fragment is read.
-			progress: func(p float64) {
-				set(domain.ItemDecrypting, fmt.Sprintf("decrypting %.0f%%", clampFrac(p)*100), decryptFrac(p))
-			},
-			// The decrypted input has reached EOF and the remuxer is now flushing the
-			// progressive MP4 trailer. Publish remuxing inside that real window.
-			// Decrypt is done by definition here, whether or not the meter got
-			// to say so.
-			afterInput: func() { set(domain.ItemRemuxing, "remuxing", decryptFrac(1)) },
-			inlineChecked: func(check inlineAudioCheck) {
-				c := check
-				staged.inlineCheck = &c
-			},
-			outputCodec: func(c string) {
-				staged.codec = c
-			},
-			sampleRate: func(sr int) {
-				staged.sampleRate = sr
-			},
-			headFaststart: func(ok bool) {
-				staged.headFaststart = ok
-			},
-			loudness: func(apple *ammp4.Loudness, pcm *trackLoudness) {
-				staged.appleLoudness = apple
-				staged.pcmLoudness = pcm
-			},
-		})
+
+	var (
+		staged        stagedFile
+		cleanupStaged func()
+	)
+	defer func() {
+		if cleanupStaged != nil {
+			cleanupStaged()
+		}
 	}()
-	if err != nil {
-		decSpan.End("err", err.Error())
-	} else {
+
+	runDecryptAttempt := func(attemptForceM4A bool) (stagedFile, func(), error) {
+		input, inputSize, closeInput, err := selected.open()
+		if err != nil {
+			return stagedFile{}, nil, fmt.Errorf("open downloaded media: %w", err)
+		}
+		defer closeInput()
+
+		stageMedia := selected.encryptedMedia
+		stageMedia.forceM4A = attemptForceM4A
+		curStaged, curCleanup, err := backend.stage(stageMedia)
+		if err != nil {
+			return stagedFile{}, nil, fmt.Errorf("create flatten output: %w", err)
+		}
+		transferred := false
+		defer func() {
+			if !transferred && curCleanup != nil {
+				curCleanup()
+			}
+		}()
+		if selected.info.Classic != nil {
+			curStaged.isVideo = selected.info.Classic.isVideo
+			// Only trim oversized Apple leading free boxes on small audio files.
+			// Classic .m4v music videos are 100–300+ MiB, so rewriting the entire
+			// mdat just to reclaim ~300 KiB of leading free padding would double
+			// disk I/O during tagging for <0.2% size savings.
+			if !selected.info.Classic.isVideo {
+				curStaged.maxFreePadding = 24 << 10
+			}
+		}
+
+		releaseDecrypt, err := acquirePermitSpan(ctx, d.logger, d.decryptLimit, "wait_decrypt", func() {
+			set(domain.ItemWaitingDecrypt, "waiting for decrypt slot", nil)
+		})
+		if err != nil {
+			return stagedFile{}, nil, err
+		}
+		set(domain.ItemDecrypting, "opening decrypt session", startDecrypt)
+		stopDecWatch := d.watchSlowStage(ctx, d.slowThresholds().Decrypt, domain.WaitDecryptSlow, "decrypt", "decrypting and remuxing audio")
+		decStart := time.Now()
+		decSpan := logging.BeginPerfSpan(ctx, d.logger, "decrypt_mux", "codec", codec)
+		err = func() error {
+			defer stopDecWatch()
+			defer releaseDecrypt()
+			return backend.decrypt(ctx, decryptRequest{
+				codec: codec, songID: song.ID, input: input, size: inputSize, staged: curStaged, keys: selected.info.Keys,
+				reserve: selected.reserve, classic: selected.info.Classic, forceM4A: attemptForceM4A,
+			}, decryptHooks{
+				ready: func() { set(domain.ItemDecrypting, "decrypting", nil) },
+				// The decrypt meter tracks encrypted bytes consumed; the total
+				// sample count isn't known until the last fragment is read.
+				progress: func(p float64) {
+					set(domain.ItemDecrypting, fmt.Sprintf("decrypting %.0f%%", clampFrac(p)*100), decryptFrac(p))
+				},
+				// The decrypted input has reached EOF and the remuxer is now flushing the
+				// progressive MP4 trailer. Publish remuxing inside that real window.
+				// Decrypt is done by definition here, whether or not the meter got
+				// to say so.
+				afterInput: func() { set(domain.ItemRemuxing, "remuxing", decryptFrac(1)) },
+				inlineChecked: func(check inlineAudioCheck) {
+					c := check
+					curStaged.inlineCheck = &c
+				},
+				outputCodec: func(c string) {
+					curStaged.codec = c
+				},
+				sampleRate: func(sr int) {
+					curStaged.sampleRate = sr
+				},
+				headFaststart: func(ok bool) {
+					curStaged.headFaststart = ok
+				},
+				loudness: func(apple *ammp4.Loudness, pcm *trackLoudness) {
+					curStaged.appleLoudness = apple
+					curStaged.pcmLoudness = pcm
+				},
+			})
+		}()
+		if timings != nil {
+			decDur := time.Since(decStart)
+			timings.decrypt += decDur
+			timings.decryptWork += decDur
+		}
+		if err != nil {
+			if !attemptForceM4A && errors.Is(err, errOptimisticFLACNeedsM4A) {
+				decSpan.End("fallback", "m4a_remote_alac_repair")
+			} else {
+				decSpan.End("err", err.Error())
+			}
+			return stagedFile{}, nil, err
+		}
 		decSpan.End()
+		transferred = true
+		return curStaged, curCleanup, nil
 	}
-	if timings != nil {
-		decDur := time.Since(decStart)
-		timings.decrypt += decDur
-		timings.decryptWork += decDur
-	}
-	if err != nil {
-		return err
+
+	for {
+		curStaged, curCleanup, err := runDecryptAttempt(forceM4A)
+		if err != nil && !forceM4A && errors.Is(err, errOptimisticFLACNeedsM4A) {
+			logging.FromContext(ctx, d.logger).Debug("damaged ALAC escape frame detected during optimistic progressive FLAC; falling back to M4A for remote repair",
+				"item_id", item.ID, "adam_id", item.AdamID)
+			forceM4A = true
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		staged = curStaged
+		cleanupStaged = curCleanup
+		break
 	}
 	set(domain.ItemRemuxing, "remuxed", markRemuxed)
 	if selected.remuxed != nil {

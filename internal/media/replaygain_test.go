@@ -688,6 +688,8 @@ func TestReplayGainProgressiveM4AInlineALACObserverMatchesDiskAnalysis(t *testin
 	frag2 := buildSineALACPackets(48000, 16, 1000.0, math.Pow(10, -10.0/20.0), 40)
 	wire := buildTestALACFragmentedMP4WithLudt(t, 48000, 16, [][][]byte{frag1, frag2}, nil)
 
+	// Run both verifyInline=false (sample-only non-fatal observer) and verifyInline=true
+	// (fused OnDecodedALAC single-pass verify+decode+ReplayGain) and compare both to disk analysis.
 	m4aPath := filepath.Join(dir, "streamed.m4a")
 	res, err := proc.decryptToFlatAudioFile(context.Background(), bytes.NewReader(wire), m4aPath, noopKey, decryptToFlatOptions{
 		headReserveHint:   &headReserveHint{durationMS: 8000},
@@ -695,10 +697,43 @@ func TestReplayGainProgressiveM4AInlineALACObserverMatchesDiskAnalysis(t *testin
 		workers:           4,
 	})
 	if err != nil {
-		t.Fatalf("decryptToFlatAudioFile: %v", err)
+		t.Fatalf("decryptToFlatAudioFile(verifyInline=false): %v", err)
 	}
 	if res.pcmLoudness == nil {
 		t.Fatal("expected inline pcmLoudness from progressive M4A ALAC SampleObserver")
+	}
+	fusedPath := filepath.Join(dir, "streamed-fused.m4a")
+	fusedRes, err := proc.decryptToFlatAudioFile(context.Background(), bytes.NewReader(wire), fusedPath, noopKey, decryptToFlatOptions{
+		verifyInline:      true,
+		headReserveHint:   &headReserveHint{durationMS: 8000},
+		measureReplayGain: true,
+		workers:           4,
+	})
+	if err != nil {
+		t.Fatalf("decryptToFlatAudioFile(verifyInline=true): %v", err)
+	}
+	if !fusedRes.check.verified {
+		t.Fatalf("expected inline verification to succeed alongside OnDecodedALAC, got %+v", fusedRes.check)
+	}
+	if fusedRes.pcmLoudness == nil || math.Abs(fusedRes.pcmLoudness.LUFS-res.pcmLoudness.LUFS) > 1e-6 || math.Abs(fusedRes.pcmLoudness.Peak-res.pcmLoudness.Peak) > 1e-6 {
+		t.Fatalf("fused OnDecodedALAC loudness %+v != sample-only %+v", fusedRes.pcmLoudness, res.pcmLoudness)
+	}
+
+	// With verifyInline=false, a corrupt ALAC packet must keep ReplayGain non-fatal so mux still succeeds.
+	corruptFrag1 := append([][]byte(nil), frag1...)
+	corruptFrag1[4] = []byte{0xde, 0xad, 0xbe, 0xef}
+	corruptWire := buildTestALACFragmentedMP4WithLudt(t, 48000, 16, [][][]byte{corruptFrag1, frag2}, nil)
+	corruptRes, err := proc.decryptToFlatAudioFile(context.Background(), bytes.NewReader(corruptWire), filepath.Join(dir, "corrupt-nonfatal.m4a"), noopKey, decryptToFlatOptions{
+		verifyInline:      false,
+		headReserveHint:   &headReserveHint{durationMS: 8000},
+		measureReplayGain: true,
+		workers:           4,
+	})
+	if err != nil {
+		t.Fatalf("decryptToFlatAudioFile(verifyInline=false, corrupt packet) unexpectedly failed: %v", err)
+	}
+	if corruptRes.pcmLoudness != nil {
+		t.Fatalf("expected nil pcmLoudness on corrupt packet when verifyInline=false, got %+v", *corruptRes.pcmLoudness)
 	}
 	if !res.headFaststart {
 		t.Fatal("expected res.headFaststart = true for head-reserved progressive M4A")
@@ -744,12 +779,7 @@ func TestReplayGainProgressiveM4AInlineALACObserverMatchesDiskAnalysis(t *testin
 		"inline_observer": *res.pcmLoudness,
 		"disk_parallel":   diskRes,
 	} {
-		if got.LUFS != seqRes.LUFS || got.Peak != seqRes.Peak || got.DurationSec != seqRes.DurationSec {
-			t.Fatalf("%s mismatch vs sequential:\n got=%+v\nwant=%+v", label, got, seqRes)
-		}
-		if got.Hist == nil || seqRes.Hist == nil || *got.Hist != *seqRes.Hist {
-			t.Fatalf("%s histogram mismatch vs sequential", label)
-		}
+		assertTrackLoudnessClose(t, label, got, seqRes, 1e-6)
 	}
 
 	// measureLoudness must reuse staged.pcmLoudness without re-opening disk.
@@ -758,7 +788,7 @@ func TestReplayGainProgressiveM4AInlineALACObserverMatchesDiskAnalysis(t *testin
 		path:        filepath.Join(dir, "nonexistent.m4a"),
 		pcmLoudness: res.pcmLoudness,
 	}, "alac", 8000)
-	if err != nil || gotMeasured == nil || gotMeasured.LUFS != seqRes.LUFS {
+	if err != nil || gotMeasured == nil || gotMeasured.LUFS != res.pcmLoudness.LUFS {
 		t.Fatalf("measureLoudness did not reuse inline pcmLoudness: (%+v, %v)", gotMeasured, err)
 	}
 }

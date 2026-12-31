@@ -468,17 +468,70 @@ func writeFLACBlockHeader(w io.Writer, blockType byte, isLast bool, payloadLen i
 
 // transcodeALACToFLAC decodes all ALAC packets from srcM4APath in pure Go
 // (via amcore-hiro-go's ALACDecoder), encodes them into a single-pass native
-// FLAC file at dstFLACPath (via go-flac/pcm.FrameEncoder) with SEEKTABLE,
-// optional METADATA_BLOCK_PICTURE, VORBIS_COMMENT, and 16 KiB trailing PADDING,
-// then back-patches the finalized STREAMINFO (exact TotalSamples + MD5) and
-// SEEKTABLE in place.
+// FLAC file at dstFLACPath (via internal/flacenc's planar FrameEncoder) with
+// SEEKTABLE, optional METADATA_BLOCK_PICTURE, VORBIS_COMMENT, and 16 KiB
+// trailing PADDING, then back-patches the finalized STREAMINFO (exact
+// TotalSamples + MD5) and SEEKTABLE in place.
 const alacSeqReadBufSize = 512 << 10
+const maxPooledALACBatchBytes = 8 << 20
 
 var alacReadBufPool = sync.Pool{
 	New: func() any {
 		b := make([]byte, alacSeqReadBufSize)
 		return &b
 	},
+}
+
+type alacBatchScratch struct {
+	pktBuf []byte
+	data   []byte
+	pkts   [][]byte
+	starts []int
+	lens   []int
+}
+
+var alacBatchScratchPool = sync.Pool{
+	New: func() any {
+		return &alacBatchScratch{
+			pkts:   make([][]byte, 0, flacBatchChunkPackets),
+			starts: make([]int, 0, flacBatchChunkPackets),
+			lens:   make([]int, 0, flacBatchChunkPackets),
+		}
+	},
+}
+
+func acquireALACBatchScratch() *alacBatchScratch {
+	s := alacBatchScratchPool.Get().(*alacBatchScratch)
+	s.data = s.data[:0]
+	s.pkts = s.pkts[:0]
+	s.starts = s.starts[:0]
+	s.lens = s.lens[:0]
+	return s
+}
+
+func (s *alacBatchScratch) reset() {
+	clear(s.pkts[:cap(s.pkts)])
+	s.pkts = s.pkts[:0]
+	s.starts = s.starts[:0]
+	s.lens = s.lens[:0]
+	if cap(s.data) > maxPooledALACBatchBytes {
+		s.data = nil
+	} else {
+		s.data = s.data[:0]
+	}
+	if cap(s.pktBuf) > maxPooledALACBatchBytes {
+		s.pktBuf = nil
+	} else {
+		s.pktBuf = s.pktBuf[:0]
+	}
+}
+
+func releaseALACBatchScratch(s *alacBatchScratch) {
+	if s == nil {
+		return
+	}
+	s.reset()
+	alacBatchScratchPool.Put(s)
 }
 
 // seqWindowReader batches sequential sample reads over an io.ReaderAt so
@@ -620,27 +673,23 @@ func transcodeALACToFLACWithOptions(
 	defer alacReadBufPool.Put(readBufPtr)
 	seqReader := seqWindowReader{r: srcFile, buf: *readBufPtr}
 
-	var (
-		pktBuf      []byte
-		batchData   []byte
-		batchPkts   = make([][]byte, 0, flacBatchChunkPackets)
-		batchStarts = make([]int, 0, flacBatchChunkPackets)
-		batchLens   = make([]int, 0, flacBatchChunkPackets)
-		batchBase   int
-	)
+	batch := acquireALACBatchScratch()
+	defer releaseALACBatchScratch(batch)
+	var batchBase int
+
 	flushBatch := func() error {
-		if len(batchLens) == 0 {
+		if len(batch.lens) == 0 {
 			return nil
 		}
-		batchPkts = batchPkts[:0]
-		for j, sz := range batchLens {
-			start := batchStarts[j]
-			batchPkts = append(batchPkts, batchData[start:start+sz])
+		batch.pkts = batch.pkts[:0]
+		for j, sz := range batch.lens {
+			start := batch.starts[j]
+			batch.pkts = append(batch.pkts, batch.data[start:start+sz])
 		}
-		err := writer.WriteALACPackets(ctx, batchPkts, batchBase, 0)
-		batchData = batchData[:0]
-		batchStarts = batchStarts[:0]
-		batchLens = batchLens[:0]
+		err := writer.WriteALACPackets(ctx, batch.pkts, batchBase, 0)
+		batch.data = batch.data[:0]
+		batch.starts = batch.starts[:0]
+		batch.lens = batch.lens[:0]
 		return err
 	}
 
@@ -653,18 +702,18 @@ func transcodeALACToFLACWithOptions(
 		if loc.Size <= 0 {
 			continue
 		}
-		pkt, err := seqReader.readPacket(loc.Offset, loc.Size, &pktBuf)
+		pkt, err := seqReader.readPacket(loc.Offset, loc.Size, &batch.pktBuf)
 		if err != nil {
 			return flacTranscodeResult{}, fmt.Errorf("read ALAC sample %d: %w", i, err)
 		}
-		if len(batchLens) == 0 {
+		if len(batch.lens) == 0 {
 			batchBase = i
 		}
-		off := len(batchData)
-		batchData = append(batchData, pkt...)
-		batchStarts = append(batchStarts, off)
-		batchLens = append(batchLens, len(pkt))
-		if len(batchLens) >= flacBatchChunkPackets {
+		off := len(batch.data)
+		batch.data = append(batch.data, pkt...)
+		batch.starts = append(batch.starts, off)
+		batch.lens = append(batch.lens, len(pkt))
+		if len(batch.lens) >= flacBatchChunkPackets {
 			if err := flushBatch(); err != nil {
 				return flacTranscodeResult{}, err
 			}

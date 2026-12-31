@@ -149,24 +149,16 @@ func isReplayGainStereoCodec(codec string) bool {
 	}
 }
 
-// biquad is a Direct Form II Transposed second-order IIR filter.
-type biquad struct {
+// biquadCoeffs holds second-order IIR filter coefficients.
+type biquadCoeffs struct {
 	b0, b1, b2 float64
 	a1, a2     float64
-	z1, z2     float64
-}
-
-func (f *biquad) process(x float64) float64 {
-	y := f.b0*x + f.z1
-	f.z1 = f.b1*x - f.a1*y + f.z2
-	f.z2 = f.b2*x - f.a2*y
-	return y
 }
 
 // kWeightingFilters builds the ITU-R BS.1770-4 two-stage K-weighting filters
 // (high-shelf acoustic head model + RLB high-pass) using exact bilinear
 // transform coefficients for sampleRate Hz (matching libebur128).
-func kWeightingFilters(sampleRate int) (stage1, stage2 biquad) {
+func kWeightingFilters(sampleRate int) (stage1, stage2 biquadCoeffs) {
 	fs := float64(sampleRate)
 
 	// Stage 1: pre-filter high-shelf.
@@ -179,7 +171,7 @@ func kWeightingFilters(sampleRate int) (stage1, stage2 biquad) {
 	vh := math.Pow(10.0, gStage1/20.0)
 	vb := math.Pow(vh, 0.4996667741545416)
 	a0Stage1 := 1.0 + k1/qStage1 + k1*k1
-	stage1 = biquad{
+	stage1 = biquadCoeffs{
 		b0: (vh + vb*k1/qStage1 + k1*k1) / a0Stage1,
 		b1: 2.0 * (k1*k1 - vh) / a0Stage1,
 		b2: (vh - vb*k1/qStage1 + k1*k1) / a0Stage1,
@@ -194,7 +186,7 @@ func kWeightingFilters(sampleRate int) (stage1, stage2 biquad) {
 	)
 	k2 := math.Tan(math.Pi * f0Stage2 / fs)
 	a0Stage2 := 1.0 + k2/qStage2 + k2*k2
-	stage2 = biquad{
+	stage2 = biquadCoeffs{
 		b0: 1.0,
 		b1: -2.0,
 		b2: 1.0,
@@ -305,8 +297,7 @@ type loudnessMeter struct {
 	invFullScale   float64
 	stepSamples    int
 
-	s1 [2]biquad
-	s2 [2]biquad
+	kw kWeightingStereoState
 
 	subEnergy    [4]float64
 	subPos       int
@@ -316,7 +307,7 @@ type loudnessMeter struct {
 
 	totalSamples uint64
 	totalEnergy  float64
-	peakAbs      int32
+	peakAbs      float64
 	hist         loudnessHistogram
 }
 
@@ -334,20 +325,29 @@ func newLoudnessMeter(sampleRate, channels, bitDepth int) (*loudnessMeter, error
 	if stepSamples < 1 {
 		stepSamples = 1
 	}
-	f1, f2 := kWeightingFilters(sampleRate)
-	m := &loudnessMeter{
+	invFullScale := 1.0 / float64(uint64(1)<<(bitDepth-1))
+	return &loudnessMeter{
 		sampleRate:     sampleRate,
 		channels:       channels,
 		bitDepth:       bitDepth,
 		bytesPerSample: bitDepth / 8,
-		invFullScale:   1.0 / float64(uint64(1)<<(bitDepth-1)),
+		invFullScale:   invFullScale,
 		stepSamples:    stepSamples,
+		kw:             newKWeightingStereoState(sampleRate, invFullScale),
+	}, nil
+}
+
+func (m *loudnessMeter) commitSubBlock() {
+	m.subEnergy[m.subPos] = m.curSubEnergy
+	m.subPos = (m.subPos + 1) & 3
+	m.subCount++
+	if m.subCount >= 4 {
+		blockE := m.subEnergy[0] + m.subEnergy[1] + m.subEnergy[2] + m.subEnergy[3]
+		m.hist.addBlock(blockE / float64(m.stepSamples*4))
 	}
-	for ch := range channels {
-		m.s1[ch] = f1
-		m.s2[ch] = f2
-	}
-	return m, nil
+	m.curSubEnergy = 0
+	m.curSubFrames = 0
+	m.kw.flushSubnormals()
 }
 
 // WriteInterleavedLE ingests packed signed little-endian PCM bytes matching
@@ -356,128 +356,98 @@ func (m *loudnessMeter) WriteInterleavedLE(pcm []byte) {
 	if m == nil || len(pcm) == 0 {
 		return
 	}
-	inv := m.invFullScale
-	peak := m.peakAbs
-	curE := m.curSubEnergy
-	curN := m.curSubFrames
-	step := m.stepSamples
-
-	commitSubBlock := func() {
-		m.subEnergy[m.subPos] = curE
-		m.subPos = (m.subPos + 1) & 3
-		m.subCount++
-		if m.subCount >= 4 {
-			blockE := m.subEnergy[0] + m.subEnergy[1] + m.subEnergy[2] + m.subEnergy[3]
-			m.hist.addBlock(blockE / float64(step*4))
-		}
-		curE = 0
-		curN = 0
+	frameBytes := m.channels * m.bytesPerSample
+	frames := len(pcm) / frameBytes
+	if frames == 0 {
+		return
 	}
+	step := m.stepSamples
+	peak := m.peakAbs
+	totalE := m.totalEnergy
 
-	if m.channels == 2 && m.bytesPerSample == 2 {
-		s1L, s2L := m.s1[0], m.s2[0]
-		s1R, s2R := m.s1[1], m.s2[1]
-		frames := len(pcm) / 4
-		for off := 0; off < frames*4; off += 4 {
-			il := int32(int16(uint16(pcm[off]) | uint16(pcm[off+1])<<8))
-			ir := int32(int16(uint16(pcm[off+2]) | uint16(pcm[off+3])<<8))
-			al := il
-			if al < 0 {
-				al = -al
+	var lbuf, rbuf [interleavedUnpackChunk]int32
+	if m.channels == 2 {
+		if m.bytesPerSample == 2 {
+			for off := 0; off < frames; {
+				chunk := min(interleavedUnpackChunk, min(frames-off, step-m.curSubFrames))
+				byteBase := off * 4
+				src := pcm[byteBase : byteBase+chunk*4]
+				_ = src[chunk*4-1]
+				for i := range chunk {
+					b := i * 4
+					lbuf[i] = int32(int16(uint16(src[b]) | uint16(src[b+1])<<8))
+					rbuf[i] = int32(int16(uint16(src[b+2]) | uint16(src[b+3])<<8))
+				}
+				e, p := kWeightStereoPlanar(&m.kw, &lbuf[0], &rbuf[0], chunk)
+				if p > peak {
+					peak = p
+				}
+				m.curSubEnergy += e
+				totalE += e
+				m.curSubFrames += chunk
+				off += chunk
+				if m.curSubFrames == step {
+					m.commitSubBlock()
+				}
 			}
-			if al > peak {
-				peak = al
-			}
-			ar := ir
-			if ar < 0 {
-				ar = -ar
-			}
-			if ar > peak {
-				peak = ar
-			}
-			yl := s2L.process(s1L.process(float64(il) * inv))
-			yr := s2R.process(s1R.process(float64(ir) * inv))
-			e := yl*yl + yr*yr
-			curE += e
-			m.totalEnergy += e
-			curN++
-			if curN == step {
-				commitSubBlock()
-			}
-		}
-		m.s1[0], m.s2[0] = s1L, s2L
-		m.s1[1], m.s2[1] = s1R, s2R
-		m.totalSamples += uint64(frames)
-	} else if m.channels == 2 && m.bytesPerSample == 3 {
-		s1L, s2L := m.s1[0], m.s2[0]
-		s1R, s2R := m.s1[1], m.s2[1]
-		frames := len(pcm) / 6
-		for off := 0; off < frames*6; off += 6 {
-			il := int32(pcm[off]) | int32(pcm[off+1])<<8 | int32(int8(pcm[off+2]))<<16
-			ir := int32(pcm[off+3]) | int32(pcm[off+4])<<8 | int32(int8(pcm[off+5]))<<16
-			al := il
-			if al < 0 {
-				al = -al
-			}
-			if al > peak {
-				peak = al
-			}
-			ar := ir
-			if ar < 0 {
-				ar = -ar
-			}
-			if ar > peak {
-				peak = ar
-			}
-			yl := s2L.process(s1L.process(float64(il) * inv))
-			yr := s2R.process(s1R.process(float64(ir) * inv))
-			e := yl*yl + yr*yr
-			curE += e
-			m.totalEnergy += e
-			curN++
-			if curN == step {
-				commitSubBlock()
+		} else {
+			for off := 0; off < frames; {
+				chunk := min(interleavedUnpackChunk, min(frames-off, step-m.curSubFrames))
+				byteBase := off * 6
+				src := pcm[byteBase : byteBase+chunk*6]
+				_ = src[chunk*6-1]
+				for i := range chunk {
+					b := i * 6
+					lbuf[i] = int32(src[b]) | int32(src[b+1])<<8 | int32(int8(src[b+2]))<<16
+					rbuf[i] = int32(src[b+3]) | int32(src[b+4])<<8 | int32(int8(src[b+5]))<<16
+				}
+				e, p := kWeightStereoPlanar(&m.kw, &lbuf[0], &rbuf[0], chunk)
+				if p > peak {
+					peak = p
+				}
+				m.curSubEnergy += e
+				totalE += e
+				m.curSubFrames += chunk
+				off += chunk
+				if m.curSubFrames == step {
+					m.commitSubBlock()
+				}
 			}
 		}
-		m.s1[0], m.s2[0] = s1L, s2L
-		m.s1[1], m.s2[1] = s1R, s2R
-		m.totalSamples += uint64(frames)
 	} else {
-		// Generic mono 16-bit / 24-bit path.
-		s1 := m.s1[0]
-		s2 := m.s2[0]
 		bps := m.bytesPerSample
-		frames := len(pcm) / bps
-		for off := 0; off < frames*bps; off += bps {
-			var iv int32
+		for off := 0; off < frames; {
+			chunk := min(interleavedUnpackChunk, min(frames-off, step-m.curSubFrames))
+			byteBase := off * bps
+			src := pcm[byteBase : byteBase+chunk*bps]
 			if bps == 2 {
-				iv = int32(int16(uint16(pcm[off]) | uint16(pcm[off+1])<<8))
+				for i := range chunk {
+					b := i * 2
+					lbuf[i] = int32(int16(uint16(src[b]) | uint16(src[b+1])<<8))
+				}
 			} else {
-				iv = int32(pcm[off]) | int32(pcm[off+1])<<8 | int32(int8(pcm[off+2]))<<16
+				for i := range chunk {
+					b := i * 3
+					lbuf[i] = int32(src[b]) | int32(src[b+1])<<8 | int32(int8(src[b+2]))<<16
+				}
 			}
-			av := iv
-			if av < 0 {
-				av = -av
+			e, p := kWeightMonoPlanar(&m.kw, &lbuf[0], chunk)
+			if p > peak {
+				peak = p
 			}
-			if av > peak {
-				peak = av
-			}
-			y := s2.process(s1.process(float64(iv) * inv))
-			e := y * y
-			curE += e
-			m.totalEnergy += e
-			curN++
-			if curN == step {
-				commitSubBlock()
+			m.curSubEnergy += e
+			totalE += e
+			m.curSubFrames += chunk
+			off += chunk
+			if m.curSubFrames == step {
+				m.commitSubBlock()
 			}
 		}
-		m.s1[0], m.s2[0] = s1, s2
-		m.totalSamples += uint64(frames)
 	}
 
 	m.peakAbs = peak
-	m.curSubEnergy = curE
-	m.curSubFrames = curN
+	m.totalEnergy = totalE
+	m.totalSamples += uint64(frames)
 }
 
 // WritePlanar ingests planar int32 PCM frames returned directly by ALACDecoder.
@@ -485,83 +455,46 @@ func (m *loudnessMeter) WritePlanar(chans [][]int32, n int) {
 	if m == nil || n <= 0 || len(chans) < m.channels {
 		return
 	}
-	inv := m.invFullScale
-	peak := m.peakAbs
-	curE := m.curSubEnergy
-	curN := m.curSubFrames
 	step := m.stepSamples
-
-	commitSubBlock := func() {
-		m.subEnergy[m.subPos] = curE
-		m.subPos = (m.subPos + 1) & 3
-		m.subCount++
-		if m.subCount >= 4 {
-			blockE := m.subEnergy[0] + m.subEnergy[1] + m.subEnergy[2] + m.subEnergy[3]
-			m.hist.addBlock(blockE / float64(step*4))
-		}
-		curE = 0
-		curN = 0
-	}
+	peak := m.peakAbs
+	totalE := m.totalEnergy
 
 	if m.channels == 2 {
 		left, right := chans[0][:n], chans[1][:n]
-		s1L, s2L := m.s1[0], m.s2[0]
-		s1R, s2R := m.s1[1], m.s2[1]
-		for i := range n {
-			il, ir := left[i], right[i]
-			al := il
-			if al < 0 {
-				al = -al
+		for off := 0; off < n; {
+			chunk := min(n-off, step-m.curSubFrames)
+			e, p := kWeightStereoPlanar(&m.kw, &left[off], &right[off], chunk)
+			if p > peak {
+				peak = p
 			}
-			if al > peak {
-				peak = al
-			}
-			ar := ir
-			if ar < 0 {
-				ar = -ar
-			}
-			if ar > peak {
-				peak = ar
-			}
-			yl := s2L.process(s1L.process(float64(il) * inv))
-			yr := s2R.process(s1R.process(float64(ir) * inv))
-			e := yl*yl + yr*yr
-			curE += e
-			m.totalEnergy += e
-			curN++
-			if curN == step {
-				commitSubBlock()
+			m.curSubEnergy += e
+			totalE += e
+			m.curSubFrames += chunk
+			off += chunk
+			if m.curSubFrames == step {
+				m.commitSubBlock()
 			}
 		}
-		m.s1[0], m.s2[0] = s1L, s2L
-		m.s1[1], m.s2[1] = s1R, s2R
 	} else {
 		ch0 := chans[0][:n]
-		s1, s2 := m.s1[0], m.s2[0]
-		for i := range n {
-			iv := ch0[i]
-			av := iv
-			if av < 0 {
-				av = -av
+		for off := 0; off < n; {
+			chunk := min(n-off, step-m.curSubFrames)
+			e, p := kWeightMonoPlanar(&m.kw, &ch0[off], chunk)
+			if p > peak {
+				peak = p
 			}
-			if av > peak {
-				peak = av
-			}
-			y := s2.process(s1.process(float64(iv) * inv))
-			e := y * y
-			curE += e
-			m.totalEnergy += e
-			curN++
-			if curN == step {
-				commitSubBlock()
+			m.curSubEnergy += e
+			totalE += e
+			m.curSubFrames += chunk
+			off += chunk
+			if m.curSubFrames == step {
+				m.commitSubBlock()
 			}
 		}
-		m.s1[0], m.s2[0] = s1, s2
 	}
 
 	m.peakAbs = peak
-	m.curSubEnergy = curE
-	m.curSubFrames = curN
+	m.totalEnergy = totalE
 	m.totalSamples += uint64(n)
 }
 
@@ -600,9 +533,30 @@ func (m *loudnessMeter) Result() (trackLoudness, bool) {
 	}
 	return trackLoudness{
 		LUFS:        lufs,
-		Peak:        float64(m.peakAbs) * m.invFullScale,
+		Peak:        m.peakAbs * m.invFullScale,
 		DurationSec: float64(m.totalSamples) / float64(m.sampleRate),
 		Hist:        &histCopy,
+	}, true
+}
+
+// takeResult finalizes the meter and transfers ownership of its histogram
+// without copying (~16 KiB saved on stream finalize). Callers must not write
+// to m afterwards.
+func (m *loudnessMeter) takeResult() (trackLoudness, bool) {
+	if m == nil || m.totalSamples == 0 {
+		return trackLoudness{}, false
+	}
+	m.hist.fallbackEnergy = m.totalEnergy
+	m.hist.fallbackSamples = m.totalSamples
+	lufs, ok := m.hist.integratedLUFS()
+	if !ok {
+		return trackLoudness{}, false
+	}
+	return trackLoudness{
+		LUFS:        lufs,
+		Peak:        m.peakAbs * m.invFullScale,
+		DurationSec: float64(m.totalSamples) / float64(m.sampleRate),
+		Hist:        &m.hist,
 	}, true
 }
 
@@ -721,17 +675,17 @@ const (
 var activeALACLoudnessCompute atomic.Int32
 
 type alacLoudnessWorker struct {
-	dec    *ammp4.ALACDecoder
-	chans  [][]int32
-	err    error
-	errIdx int
+	dec     *ammp4.ALACDecoder
+	rgSlice loudnessSliceMeter
+	err     error
+	errIdx  int
 }
 
-// alacLoudnessAnalyzer decodes ALAC packet batches into planar PCM and feeds
-// them in exact chronological order into a BS.1770-4 loudnessMeter. Large
-// batches decode ALAC packets in parallel across available CPU cores while
-// bounding peak scratch memory per chunk and keeping results bit-identical to
-// sequential decoding.
+// alacLoudnessAnalyzer decodes ALAC packet batches into planar PCM and runs
+// BS.1770-4 K-weighting loudness measurement. Large batches run parallel
+// overlap-warmed decode + SIMD filtering across CPU cores without buffering
+// whole-chunk planar PCM, falling back to sequential metering on irregular
+// mid-stream packet sizes.
 type alacLoudnessAnalyzer struct {
 	params   ammp4.ALACParams
 	channels int
@@ -776,6 +730,26 @@ func (a *alacLoudnessAnalyzer) writeChunk(ctx context.Context, packets [][]byte,
 	if len(packets) == 0 {
 		return nil
 	}
+	hasEmpty := false
+	for _, pkt := range packets {
+		if len(pkt) == 0 {
+			hasEmpty = true
+			break
+		}
+	}
+	if hasEmpty {
+		compact := make([][]byte, 0, len(packets))
+		for _, pkt := range packets {
+			if len(pkt) > 0 {
+				compact = append(compact, pkt)
+			}
+		}
+		packets = compact
+		if len(packets) == 0 {
+			return nil
+		}
+	}
+
 	active := int(activeALACLoudnessCompute.Add(1))
 	defer activeALACLoudnessCompute.Add(-1)
 
@@ -792,15 +766,12 @@ func (a *alacLoudnessAnalyzer) writeChunk(ctx context.Context, packets [][]byte,
 		}
 	}
 
-	if numWorkers <= 1 {
+	runSequential := func() error {
 		for i, pkt := range packets {
 			if i&31 == 0 && ctx != nil {
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-			}
-			if len(pkt) == 0 {
-				continue
 			}
 			chans, n, err := decodeALACPacketWithFallback(a.seqDec, a.params, pkt)
 			if err != nil {
@@ -809,6 +780,10 @@ func (a *alacLoudnessAnalyzer) writeChunk(ctx context.Context, packets [][]byte,
 			a.meter.WritePlanar(chans, n)
 		}
 		return nil
+	}
+
+	if numWorkers <= 1 {
+		return runSequential()
 	}
 
 	if len(a.pool) < numWorkers {
@@ -820,23 +795,50 @@ func (a *alacLoudnessAnalyzer) writeChunk(ctx context.Context, packets [][]byte,
 			if err != nil {
 				return fmt.Errorf("init ALAC worker decoder: %w", err)
 			}
-			grown[i] = alacLoudnessWorker{
-				dec:   dec,
-				chans: make([][]int32, a.channels),
-			}
+			grown[i] = alacLoudnessWorker{dec: dec}
 		}
 		a.pool = grown
 	}
 
+	expectedPktSamples := int(a.params.MaxSamplesPerFrame)
+	if expectedPktSamples <= 0 {
+		expectedPktSamples = flacEncoderBlockSize
+	}
+	warmupPkts := loudnessWarmupPackets(a.meter.sampleRate, expectedPktSamples)
+	baseCurSubFrames := a.meter.curSubFrames
+	step := a.meter.stepSamples
+
 	base := len(packets) / numWorkers
 	rem := len(packets) % numWorkers
+	for worker := range numWorkers {
+		start := worker*base + min(worker, rem)
+		expOffset := (baseCurSubFrames + start*expectedPktSamples) % step
+		a.pool[worker].rgSlice.prepare(a.meter, expOffset, worker == 0)
+	}
+
 	runWorker := func(workerIdx, start, end int) {
 		w := &a.pool[workerIdx]
-		for c := range a.channels {
-			w.chans[c] = w.chans[c][:0]
-		}
 		w.err = nil
 		w.errIdx = 0
+		if workerIdx > 0 && warmupPkts > 0 {
+			wStart := max(0, start-warmupPkts)
+			for i := wStart; i < start; i++ {
+				if ctx != nil {
+					if err := ctx.Err(); err != nil {
+						w.err = err
+						w.errIdx = baseIdx + i
+						return
+					}
+				}
+				chans, n, err := decodeALACPacketWithFallback(w.dec, a.params, packets[i])
+				if err != nil {
+					w.err = err
+					w.errIdx = baseIdx + i
+					return
+				}
+				w.rgSlice.WarmupPlanar(chans, n)
+			}
+		}
 		for i := start; i < end; i++ {
 			if (i-start)&15 == 0 && ctx != nil {
 				if err := ctx.Err(); err != nil {
@@ -845,21 +847,14 @@ func (a *alacLoudnessAnalyzer) writeChunk(ctx context.Context, packets [][]byte,
 					return
 				}
 			}
-			pkt := packets[i]
-			if len(pkt) == 0 {
-				continue
-			}
-			chans, n, err := decodeALACPacketWithFallback(w.dec, a.params, pkt)
+			chans, n, err := decodeALACPacketWithFallback(w.dec, a.params, packets[i])
 			if err != nil {
 				w.err = err
 				w.errIdx = baseIdx + i
 				return
 			}
-			if n <= 0 {
-				continue
-			}
-			for c := range a.channels {
-				w.chans[c] = append(w.chans[c], chans[c][:n]...)
+			if n > 0 {
+				w.rgSlice.WritePlanar(chans, n)
 			}
 		}
 	}
@@ -893,11 +888,15 @@ func (a *alacLoudnessAnalyzer) writeChunk(ctx context.Context, packets [][]byte,
 			}
 			return fmt.Errorf("decode ALAC packet %d: %w", w.errIdx, w.err)
 		}
-		if len(w.chans[0]) > 0 {
-			a.meter.WritePlanar(w.chans, len(w.chans[0]))
-		}
 	}
-	return nil
+
+	if a.meter.canMergeSlices(numWorkers, func(i int) *loudnessSliceMeter { return &a.pool[i].rgSlice }) {
+		for worker := range numWorkers {
+			a.meter.mergeSlice(&a.pool[worker].rgSlice, worker == numWorkers-1)
+		}
+		return nil
+	}
+	return runSequential()
 }
 
 func (a *alacLoudnessAnalyzer) Result() (trackLoudness, bool) {
@@ -907,13 +906,33 @@ func (a *alacLoudnessAnalyzer) Result() (trackLoudness, bool) {
 	return a.meter.Result()
 }
 
-// alacLoudnessObserver implements ammp4.SampleStreamHandler so progressive ALAC
-// M4A downloads measure ITU-R BS.1770-4 loudness inline while decrypting
-// fragments during network transfer, avoiding a post-download file re-read.
+// alacLoudnessObserver implements ammp4.DecodedALACSampleHandler (extending
+// ammp4.SampleStreamHandler) so progressive ALAC M4A downloads reuse the PCM
+// decoded during inline ALAC verification to measure ITU-R BS.1770-4 loudness
+// in a single pass, avoiding both a second ALAC decode and a post-download
+// file re-read.
 type alacLoudnessObserver struct {
 	workers  int
 	analyzer *alacLoudnessAnalyzer
 	failed   bool
+}
+
+var _ ammp4.DecodedALACSampleHandler = (*alacLoudnessObserver)(nil)
+
+// sampleOnlyObserver exposes only ammp4.SampleStreamHandler (hiding
+// DecodedALACSampleHandler) so callers with verifyInline=false keep ReplayGain
+// measurement non-fatal on corrupt ALAC packets instead of failing the mux
+// inside upstream's fused verify+decode path.
+type sampleOnlyObserver struct {
+	o *alacLoudnessObserver
+}
+
+func (s sampleOnlyObserver) OnInit(info ammp4.SampleStreamInfo) error {
+	return s.o.OnInit(info)
+}
+
+func (s sampleOnlyObserver) OnSamples(ctx context.Context, samples [][]byte, sampleIndex int) error {
+	return s.o.OnSamples(ctx, samples, sampleIndex)
 }
 
 func newALACLoudnessObserver(workers int) *alacLoudnessObserver {
@@ -945,6 +964,24 @@ func (o *alacLoudnessObserver) OnInit(info ammp4.SampleStreamInfo) error {
 		return nil
 	}
 	o.analyzer = a
+	return nil
+}
+
+func (o *alacLoudnessObserver) OnDecodedALAC(ctx context.Context, channels [][]int32, sampleCount int, sampleIndex int) error {
+	if o.failed || o.analyzer == nil || sampleCount <= 0 {
+		return nil
+	}
+	if sampleIndex&31 == 0 && ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if len(channels) < o.analyzer.meter.channels {
+		o.failed = true
+		o.analyzer = nil
+		return nil
+	}
+	o.analyzer.meter.WritePlanar(channels, sampleCount)
 	return nil
 }
 

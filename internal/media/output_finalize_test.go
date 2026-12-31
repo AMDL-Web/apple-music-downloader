@@ -21,6 +21,7 @@ import (
 	"amdl/internal/config"
 	"amdl/internal/domain"
 	"amdl/internal/jobs"
+	"amdl/internal/limits"
 )
 
 // On Windows os.Stat may look up the file ID lazily, after the path has
@@ -1344,4 +1345,226 @@ func TestRemoveSupersededOutputPathSerializesWithOutputLocksAndNoDeadlock(t *tes
 			t.Fatalf("oldM4A content = %q, want concurrent-fresh-m4a-payload", got)
 		}
 	})
+}
+
+func TestCommitToOutputCrossFSSkipsSourceSyncAndSameFSAdvisesAfterSync(t *testing.T) {
+	t.Parallel()
+
+	t.Run("confirmed cross-FS skips source sync and rename, syncs only destination", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		src := filepath.Join(dir, "flat-src.m4a")
+		dst := filepath.Join(dir, "01. CrossFS.m4a")
+		if err := os.WriteFile(src, []byte("cross-fs-audio"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		limit := limits.NewSemaphore(1)
+		var syncedPaths, fadvisePaths []string
+		renameCalled := false
+		ops := commitFileOps{
+			sameFS: func(srcDir, dstDir string) (bool, bool) {
+				return false, true
+			},
+			syncFile: func(f *os.File) error {
+				syncedPaths = append(syncedPaths, f.Name())
+				return f.Sync()
+			},
+			fadviseFile: func(f *os.File) {
+				fadvisePaths = append(fadvisePaths, f.Name())
+				fadviseDontNeed(f)
+			},
+		}
+		written, err := commitToOutputWithOps(t.Context(), src, dst, limit, func(string, string) error {
+			renameCalled = true
+			return os.Rename(src, dst)
+		}, nil, ops)
+		if err != nil {
+			t.Fatalf("commitToOutputWithOps: %v", err)
+		}
+		if written != int64(len("cross-fs-audio")) {
+			t.Fatalf("written = %d, want %d", written, len("cross-fs-audio"))
+		}
+		if renameCalled {
+			t.Fatal("confirmed cross-FS commit should skip doomed rename attempt")
+		}
+		if limit.Load() != 0 {
+			t.Fatalf("commitLimit leaked permit: load=%d", limit.Load())
+		}
+		if len(syncedPaths) != 1 {
+			t.Fatalf("syncedPaths = %v, want exactly 1 destination staging sync", syncedPaths)
+		}
+		if syncedPaths[0] == src {
+			t.Fatalf("confirmed cross-FS commit redundantly synced temp source %q", src)
+		}
+		if !isStagedPart(filepath.Base(syncedPaths[0]), filepath.Base(dst)) {
+			t.Fatalf("synced path %q is not dst staging part", syncedPaths[0])
+		}
+		if len(fadvisePaths) != 2 || fadvisePaths[0] != src || fadvisePaths[1] != syncedPaths[0] {
+			t.Fatalf("fadvisePaths = %v, want [%q %q]", fadvisePaths, src, syncedPaths[0])
+		}
+		got, err := os.ReadFile(dst)
+		if err != nil || string(got) != "cross-fs-audio" {
+			t.Fatalf("dst = (%q, %v), want cross-fs-audio", got, err)
+		}
+		assertMode0644(t, dst)
+		// Source stays on temp_dir for the caller's deferred cleanup.
+		if _, err := os.Stat(src); err != nil {
+			t.Fatalf("cross-FS commit unexpectedly removed src: %v", err)
+		}
+	})
+
+	t.Run("same-FS syncs then advises before rename, and skips advise on sync error", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		src := filepath.Join(dir, "flat-same.m4a")
+		dst := filepath.Join(dir, "02. SameFS.m4a")
+		if err := os.WriteFile(src, []byte("same-fs-audio"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var events []string
+		ops := commitFileOps{
+			sameFS: func(string, string) (bool, bool) { return true, true },
+			syncFile: func(f *os.File) error {
+				events = append(events, "sync:"+filepath.Base(f.Name()))
+				return f.Sync()
+			},
+			fadviseFile: func(f *os.File) {
+				events = append(events, "fadvise:"+filepath.Base(f.Name()))
+				fadviseDontNeed(f)
+			},
+		}
+		written, err := commitToOutputWithOps(t.Context(), src, dst, nil, func(oldPath, newPath string) error {
+			events = append(events, "rename")
+			return os.Rename(oldPath, newPath)
+		}, nil, ops)
+		if err != nil {
+			t.Fatalf("commitToOutputWithOps: %v", err)
+		}
+		if written != -1 {
+			t.Fatalf("same-FS written = %d, want -1", written)
+		}
+		want := []string{"sync:flat-same.m4a", "fadvise:flat-same.m4a", "rename"}
+		if !slices.Equal(events, want) {
+			t.Fatalf("events = %v, want %v", events, want)
+		}
+		assertMode0644(t, dst)
+
+		// Verify fadvise is NOT called when sync fails.
+		srcFail := filepath.Join(dir, "flat-fail.m4a")
+		dstFail := filepath.Join(dir, "03. Fail.m4a")
+		if err := os.WriteFile(srcFail, []byte("fail"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		advisedOnFail := false
+		failOps := commitFileOps{
+			sameFS:      func(string, string) (bool, bool) { return true, true },
+			syncFile:    func(*os.File) error { return syscall.EIO },
+			fadviseFile: func(*os.File) { advisedOnFail = true },
+		}
+		if _, err := commitToOutputWithOps(t.Context(), srcFail, dstFail, nil, os.Rename, nil, failOps); !errors.Is(err, syscall.EIO) {
+			t.Fatalf("sync failure err = %v, want EIO", err)
+		}
+		if advisedOnFail {
+			t.Fatal("fadvise ran despite sync failure")
+		}
+	})
+
+	t.Run("uncertain sameFilesystem falls back to prepare, rename, and EXDEV copy", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		src := filepath.Join(dir, "flat-uncertain.m4a")
+		dst := filepath.Join(dir, "04. Uncertain.m4a")
+		if err := os.WriteFile(src, []byte("fallback-audio"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var syncedPaths []string
+		renameCalled := false
+		ops := commitFileOps{
+			sameFS: func(string, string) (bool, bool) { return false, false },
+			syncFile: func(f *os.File) error {
+				syncedPaths = append(syncedPaths, f.Name())
+				return f.Sync()
+			},
+		}
+		written, err := commitToOutputWithOps(t.Context(), src, dst, nil, func(string, string) error {
+			renameCalled = true
+			return &os.LinkError{Op: "rename", Old: src, New: dst, Err: syscall.EXDEV}
+		}, nil, ops)
+		if err != nil {
+			t.Fatalf("commitToOutputWithOps: %v", err)
+		}
+		if !renameCalled {
+			t.Fatal("uncertain sameFS must fall back to rename with EXDEV handling")
+		}
+		if written != int64(len("fallback-audio")) {
+			t.Fatalf("written = %d, want %d", written, len("fallback-audio"))
+		}
+		if len(syncedPaths) != 2 || syncedPaths[0] != src {
+			t.Fatalf("syncedPaths = %v, want source prepare sync + destination copy sync", syncedPaths)
+		}
+	})
+
+	t.Run("confirmed cross-FS honors cancellation during destination sync", func(t *testing.T) {
+		t.Parallel()
+		f := newReplaceFixture(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		limit := limits.NewSemaphore(1)
+		ops := commitFileOps{
+			sameFS: func(string, string) (bool, bool) { return false, true },
+			syncFile: func(file *os.File) error {
+				if file.Name() == f.staged {
+					t.Errorf("confirmed cross-FS synced staged source %q", f.staged)
+				}
+				err := file.Sync()
+				cancel()
+				return err
+			},
+		}
+		if _, err := commitToOutputWithOps(ctx, f.staged, f.outPath, limit, nil, nil, ops); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled cross-FS commit err = %v, want context.Canceled", err)
+		}
+		if limit.Load() != 0 {
+			t.Fatalf("commitLimit leaked permit after cancel: load=%d", limit.Load())
+		}
+		f.assertFolder(t, f.old)
+	})
+}
+
+func TestSameFilesystemDetection(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	subA := filepath.Join(base, "temp")
+	subB := filepath.Join(base, "downloads")
+	if err := os.MkdirAll(subA, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(subB, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if same, known := sameFilesystem(subA, subB); !known || !same {
+		t.Fatalf("sameFilesystem(sibling dirs) = (%v, %v), want (true, true)", same, known)
+	}
+
+	// Non-existent directory must report known=false so callers safely fall back.
+	missing := filepath.Join(base, "does-not-exist")
+	if same, known := sameFilesystem(subA, missing); known || same {
+		t.Fatalf("sameFilesystem(missing dir) = (%v, %v), want (false, false)", same, known)
+	}
+
+	// Symlinked directory pointing to the same filesystem resolves via Stat.
+	if runtime.GOOS != "windows" {
+		link := filepath.Join(base, "link-downloads")
+		if err := os.Symlink(subB, link); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		if same, known := sameFilesystem(subA, link); !known || !same {
+			t.Fatalf("sameFilesystem(symlinked same-FS dir) = (%v, %v), want (true, true)", same, known)
+		}
+	}
 }

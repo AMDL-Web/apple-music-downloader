@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	mp4ff "github.com/Eyevinn/mp4ff/mp4"
 	"github.com/SyngUp/amcore-hiro-go/cdnhttp"
 	"github.com/SyngUp/amcore-hiro-go/hls"
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
@@ -22,29 +23,159 @@ import (
 	"amdl/internal/mvstream"
 )
 
+const maxSubtitleProbeMoovBytes = 32 << 20
+
+// variantDeclaresNoClosedCaptions reports whether the selected HLS variant
+// explicitly declares CLOSED-CAPTIONS=NONE (RFC 8216 §4.3.4.2). An omitted
+// attribute (""), non-uppercase value (e.g. "none"), or a quoted group ID that
+// matches an #EXT-X-MEDIA TYPE=CLOSED-CAPTIONS rendition in master returns
+// false so streams with valid closed-caption groups still undergo SEI/CC
+// inspection.
+func variantDeclaresNoClosedCaptions(master *hls.MasterPlaylist, variant hls.VideoVariant) bool {
+	cc := strings.TrimSpace(variant.ClosedCaptions)
+	if cc != "NONE" {
+		return false
+	}
+	if master != nil {
+		for _, m := range master.Media {
+			if strings.EqualFold(m.Type, "CLOSED-CAPTIONS") && m.GroupID == cc {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// mp4HasDedicatedSubtitleTrack scans only top-level MP4 box headers (skipping
+// mdat payloads via Seek) to locate moov and report whether it contains a
+// dedicated tx3g (sbtl/text) or clcp closed-caption track. ok is false when
+// moov cannot be located or decoded cleanly.
+func mp4HasDedicatedSubtitleTrack(r io.ReadSeeker) (hasTrack bool, ok bool) {
+	if r == nil {
+		return false, false
+	}
+	fileSize, err := r.Seek(0, io.SeekEnd)
+	if err != nil || fileSize < 8 {
+		return false, false
+	}
+	if _, err := r.Seek(0, io.SeekStart); err != nil {
+		return false, false
+	}
+	for {
+		boxStart, err := r.Seek(0, io.SeekCurrent)
+		if err != nil || boxStart < 0 || boxStart >= fileSize {
+			return false, false
+		}
+		hdr, err := mp4ff.DecodeHeader(r)
+		if err != nil || hdr.Size < uint64(hdr.Hdrlen) || hdr.Size > uint64(fileSize-boxStart) {
+			return false, false
+		}
+		boxEnd := boxStart + int64(hdr.Size)
+		if hdr.Name == "moov" {
+			if hdr.Size > maxSubtitleProbeMoovBytes {
+				return false, false
+			}
+			if _, err := r.Seek(boxStart, io.SeekStart); err != nil {
+				return false, false
+			}
+			box, err := mp4ff.DecodeBox(uint64(boxStart), r)
+			if err != nil {
+				return false, false
+			}
+			moov, isMoov := box.(*mp4ff.MoovBox)
+			if !isMoov || moov == nil {
+				return false, false
+			}
+			return moovHasDedicatedSubtitleTrack(moov), true
+		}
+		if _, err := r.Seek(boxEnd, io.SeekStart); err != nil {
+			return false, false
+		}
+	}
+}
+
+func moovHasDedicatedSubtitleTrack(moov *mp4ff.MoovBox) bool {
+	if moov == nil {
+		return false
+	}
+	for _, trak := range moov.Traks {
+		if trak == nil || trak.Mdia == nil || trak.Mdia.Hdlr == nil {
+			continue
+		}
+		switch trak.Mdia.Hdlr.HandlerType {
+		case "clcp":
+			return true
+		case "sbtl", "text":
+			if trak.Mdia.Minf != nil && trak.Mdia.Minf.Stbl != nil && trak.Mdia.Minf.Stbl.Stsd != nil {
+				for _, child := range trak.Mdia.Minf.Stbl.Stsd.Children {
+					if child.Type() == "tx3g" {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
 // extractMVSubtitles collects subtitle/closed-caption tracks for a downloaded
 // HLS music video: first from in-stream clcp/c608 or H.264/HEVC SEI captions
 // inside the decrypted video file (zero extra network), then from any external
 // #EXT-X-MEDIA TYPE=SUBTITLES WebVTT renditions declared in master.
+//
+// When the selected variant explicitly declares CLOSED-CAPTIONS=NONE and moov
+// carries no dedicated tx3g/clcp track, full-file video SEI scanning is
+// skipped to avoid re-reading hundreds of MiB of mdat payload.
 func (d *Downloader) extractMVSubtitles(
 	ctx context.Context,
 	master *hls.MasterPlaylist,
 	variant hls.VideoVariant,
 	videoDecPath string,
 ) []subtitles.Track {
+	var r io.ReadSeeker
+	if videoDecPath != "" {
+		if f, err := os.Open(videoDecPath); err == nil {
+			defer f.Close()
+			r = f
+		}
+	}
+	return d.extractMVSubtitlesFromReader(ctx, master, variant, r)
+}
+
+func (d *Downloader) extractMVSubtitlesFromReader(
+	ctx context.Context,
+	master *hls.MasterPlaylist,
+	variant hls.VideoVariant,
+	videoReader io.ReadSeeker,
+) []subtitles.Track {
 	var (
 		tracks      []subtitles.Track
 		mediaOrigin *time.Duration
+		subs        []hls.MediaRendition
 	)
 
-	if videoDecPath != "" {
-		if f, err := os.Open(videoDecPath); err == nil {
-			if orig, ok := subtitles.MP4PresentationOrigin(f); ok {
+	if master != nil {
+		subs = master.SubtitleRenditions(variant.Subtitles)
+		if len(subs) == 0 {
+			subs = master.SubtitleRenditions("")
+		}
+	}
+
+	if videoReader != nil {
+		if len(subs) > 0 {
+			if orig, ok := subtitles.MP4PresentationOrigin(videoReader); ok {
 				o := orig
 				mediaOrigin = &o
 			}
-			extracted, exErr := subtitles.ExtractFromMP4(f)
-			_ = f.Close()
+		}
+		needContainerExtract := true
+		if variantDeclaresNoClosedCaptions(master, variant) {
+			if hasDedicated, ok := mp4HasDedicatedSubtitleTrack(videoReader); ok && !hasDedicated {
+				needContainerExtract = false
+			}
+		}
+		if needContainerExtract {
+			extracted, exErr := subtitles.ExtractFromMP4(videoReader)
 			if exErr != nil {
 				logging.FromContext(ctx, d.logger).Warn("extract MV in-stream captions failed", "error", exErr)
 			} else if len(extracted) > 0 {
@@ -53,31 +184,25 @@ func (d *Downloader) extractMVSubtitles(
 		}
 	}
 
-	if master != nil {
-		subs := master.SubtitleRenditions(variant.Subtitles)
-		if len(subs) == 0 {
-			subs = master.SubtitleRenditions("")
+	for _, rend := range subs {
+		if ctx.Err() != nil {
+			break
 		}
-		for _, rend := range subs {
-			if ctx.Err() != nil {
-				break
-			}
-			cues, err := d.fetchHLSWebVTTTrack(ctx, rend.URI, mediaOrigin)
-			if err != nil {
-				logging.FromContext(ctx, d.logger).Warn("fetch MV WebVTT subtitle rendition failed", "uri", rend.URI, "error", err)
-				continue
-			}
-			if len(cues) == 0 {
-				continue
-			}
-			tracks = append(tracks, subtitles.Track{
-				Language: rend.Language,
-				Name:     rend.Name,
-				Kind:     subtitles.KindWebVTT,
-				Forced:   rend.Forced,
-				Cues:     cues,
-			})
+		cues, err := d.fetchHLSWebVTTTrack(ctx, rend.URI, mediaOrigin)
+		if err != nil {
+			logging.FromContext(ctx, d.logger).Warn("fetch MV WebVTT subtitle rendition failed", "uri", rend.URI, "error", err)
+			continue
 		}
+		if len(cues) == 0 {
+			continue
+		}
+		tracks = append(tracks, subtitles.Track{
+			Language: rend.Language,
+			Name:     rend.Name,
+			Kind:     subtitles.KindWebVTT,
+			Forced:   rend.Forced,
+			Cues:     cues,
+		})
 	}
 
 	return tracks

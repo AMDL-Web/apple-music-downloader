@@ -8,9 +8,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// fadviseDontNeed hints the Linux kernel to drop cached file pages after a
-// large sequential copy completes so container cgroup page cache does not grow
-// unboundedly toward a tight memory limit (e.g. 512 MiB without swap).
+// fadviseDontNeed hints the Linux kernel to drop clean cached file pages after
+// a committed write or sequential copy completes (following Sync) so container
+// cgroup page cache does not grow unboundedly toward a tight memory limit
+// (e.g. 512 MiB without swap).
 func fadviseDontNeed(f *os.File) {
 	if f == nil {
 		return

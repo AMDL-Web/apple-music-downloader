@@ -326,6 +326,10 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 				pendingDamage = nil
 				out.staged.pcmLoudness = nil
 			} else {
+				if errors.Is(rErr, errALACLocalRepairFatal) {
+					remoteSpan.End("outcome", "error", "status", outcome.Status, "err", rErr.Error())
+					return rErr
+				}
 				errMsg := ""
 				if rErr != nil {
 					errMsg = rErr.Error()
@@ -953,9 +957,11 @@ func finalizeToOutput(ctx context.Context, src, dst string, commitLimit *limits.
 }
 
 type commitFileOps struct {
-	chmodFile func(*os.File, os.FileMode) error
-	chmodPath func(string, os.FileMode) error
-	syncFile  func(*os.File) error
+	chmodFile   func(*os.File, os.FileMode) error
+	chmodPath   func(string, os.FileMode) error
+	syncFile    func(*os.File) error
+	fadviseFile func(*os.File)
+	sameFS      func(srcDir, dstDir string) (same, known bool)
 }
 
 func (o commitFileOps) fchmod(f *os.File, mode os.FileMode) error {
@@ -979,10 +985,27 @@ func (o commitFileOps) sync(f *os.File) error {
 	return f.Sync()
 }
 
+func (o commitFileOps) fadvise(f *os.File) {
+	if o.fadviseFile != nil {
+		o.fadviseFile(f)
+		return
+	}
+	fadviseDontNeed(f)
+}
+
+func (o commitFileOps) isSameFS(srcDir, dstDir string) (bool, bool) {
+	if o.sameFS != nil {
+		return o.sameFS(srcDir, dstDir)
+	}
+	return sameFilesystem(srcDir, dstDir)
+}
+
 // prepareStagedFileForRename sets mode 0644 (best-effort, ignoring non-fatal
-// filesystem chmod rejections on SMB/exFAT/FAT mounts) and fsyncs src before
-// same-FS rename so dst is never exposed un-fsynced or at 0600 and no
-// post-rename chmod can fail after dst is already committed.
+// filesystem chmod rejections on SMB/exFAT/FAT mounts), fsyncs src, and hints
+// Linux to drop the now-clean pages from page cache before same-FS rename so
+// dst is never exposed un-fsynced or at 0600, no post-rename chmod can fail
+// after dst is already committed, and committed outputs do not pin container
+// page cache.
 func prepareStagedFileForRename(src string, ops commitFileOps) error {
 	f, err := os.OpenFile(src, os.O_RDWR, 0)
 	if err != nil {
@@ -1001,7 +1024,11 @@ func prepareStagedFileForRename(src string, ops commitFileOps) error {
 		if ops.fchmod(ro, 0o644) != nil {
 			_ = ops.chmod(src, 0o644)
 		}
-		return ops.sync(ro)
+		if syncErr := ops.sync(ro); syncErr != nil {
+			return syncErr
+		}
+		ops.fadvise(ro)
+		return nil
 	}
 	info, statErr := f.Stat()
 	if statErr != nil {
@@ -1015,6 +1042,9 @@ func prepareStagedFileForRename(src string, ops commitFileOps) error {
 		_ = ops.chmod(src, 0o644)
 	}
 	syncErr := ops.sync(f)
+	if syncErr == nil {
+		ops.fadvise(f)
+	}
 	closeErr := f.Close()
 	if syncErr != nil {
 		return syncErr
@@ -1043,15 +1073,7 @@ func commitToOutputWithOps(ctx context.Context, src, dst string, commitLimit *li
 			}
 		}()
 	}
-	if err := prepareStagedFileForRename(src, ops); err != nil {
-		return -1, err
-	}
-	// Recheck cancellation after sync and before each OS attempt. Once a
-	// rename succeeds the file is visible and the commit must stand.
-	if err := renameReplaceWith(ctx, src, dst, rename); err != nil {
-		if !isCrossDeviceRenameError(err) {
-			return -1, err
-		}
+	copyCrossFS := func() (int64, error) {
 		if commitLimit != nil {
 			queued := time.Now()
 			release, acqErr := commitLimit.Acquire(ctx)
@@ -1070,6 +1092,28 @@ func commitToOutputWithOps(ctx context.Context, src, dst string, commitLimit *li
 			return -1, err
 		}
 		return written, nil
+	}
+	// When src and dst are confirmed to live on different filesystems, skip
+	// preparing src (fchmod + fsync on temp_dir) and the doomed os.Rename,
+	// going straight to the dst-side copy + fchmod + fsync + atomic rename.
+	// When sameFilesystem is true or uncertain (e.g. stat failure, non-POSIX
+	// volume, or bind mount without mount ID), fall through to prepare +
+	// rename with EXDEV fallback so crash-safety invariants always hold.
+	if ops.sameFS != nil || rename == nil {
+		if same, known := ops.isSameFS(filepath.Dir(src), filepath.Dir(dst)); known && !same {
+			return copyCrossFS()
+		}
+	}
+	if err := prepareStagedFileForRename(src, ops); err != nil {
+		return -1, err
+	}
+	// Recheck cancellation after sync and before each OS attempt. Once a
+	// rename succeeds the file is visible and the commit must stand.
+	if err := renameReplaceWith(ctx, src, dst, rename); err != nil {
+		if !isCrossDeviceRenameError(err) {
+			return -1, err
+		}
+		return copyCrossFS()
 	}
 	recordCommit = true
 	return -1, nil
@@ -1176,8 +1220,8 @@ func copyFileToHandleOps(src string, out *os.File, ops commitFileOps) (written i
 		_ = out.Close()
 		return 0, false, err
 	}
-	fadviseDontNeed(in)
-	fadviseDontNeed(out)
+	ops.fadvise(in)
+	ops.fadvise(out)
 	if err := out.Close(); err != nil {
 		return 0, false, err
 	}

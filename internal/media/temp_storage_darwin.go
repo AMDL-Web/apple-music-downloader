@@ -32,3 +32,11 @@ func tempDirIsFastLocal(dir string) bool {
 		return true
 	}
 }
+
+func sameFilesystem(dirA, dirB string) (same, known bool) {
+	var stA, stB unix.Stat_t
+	if unix.Stat(dirA, &stA) != nil || unix.Stat(dirB, &stB) != nil {
+		return false, false
+	}
+	return stA.Dev == stB.Dev, true
+}
