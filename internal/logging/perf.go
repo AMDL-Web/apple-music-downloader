@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"math"
 	"time"
+
+	"github.com/SyngUp/amcore-hiro-go/ampapi"
 )
 
 // PerfMeta carries correlation IDs attached to a context so nested debug
@@ -68,6 +70,32 @@ func BeginPerfSpan(ctx context.Context, fallback *slog.Logger, stage string, att
 		start: time.Now(),
 		base:  attrs,
 	}
+}
+
+// TraceCatalog adds a breakdown to the enclosing span, without emitting
+// additional time intervals that would double count the same work.
+func (s *PerfSpan) TraceCatalog(ctx context.Context) (context.Context, func()) {
+	if s.log == nil {
+		return ctx, func() {}
+	}
+	start := time.Now()
+	ctx, snapshot := ampapi.WithRequestTimings(ctx)
+	return ctx, func() {
+		t := snapshot()
+		s.base = append(s.base, "catalog_read_ms", RoundMS(time.Since(start)),
+			"amp_ready_ms", RoundMS(t.Ready), "amp_gate_ms", RoundMS(t.GateWait),
+			"amp_headers_ms", RoundMS(t.Request), "amp_attempts", t.Attempts, "amp_429", t.RateLimited)
+	}
+}
+
+// Measure records a synchronous step in this span. Call the returned
+// function before End, on the goroutine that owns the span.
+func (s *PerfSpan) Measure(field string) func() {
+	if s.log == nil {
+		return func() {}
+	}
+	start := time.Now()
+	return func() { s.base = append(s.base, field, RoundMS(time.Since(start))) }
 }
 
 // End finishes the span and emits a structured "perf span" debug log record.

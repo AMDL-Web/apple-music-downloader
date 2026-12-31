@@ -922,3 +922,269 @@ func TestPressureFailedSegmentedChunkRetriesSuppressGate(t *testing.T) {
 		t.Fatalf("canceled transfer counted as congestion: %+v", s)
 	}
 }
+
+func TestPressureRangeAdmissionAndTailRecovery(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const chunk = cdnhttp.DefaultSegmentChunkBytes
+		pool := newSegmentPoolFor(6, true)
+		g := pool.controller()
+		for range 6 {
+			g.begin()
+		}
+		admit := func() func() { return pool.tryParallel(4*chunk, chunk, 3, 0) }
+		first := admit()
+		if first == nil || admit() != nil {
+			t.Fatal("constrained cold start must concentrate the first Range group")
+		}
+		time.Sleep(bandwidthWindow)
+		g.add(8 << 20)
+		held, ok := pool.memBudget.TryAcquire(2 * chunk)
+		if !ok {
+			t.Fatal("expected full buffer capacity")
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		for range 2 {
+			go func() {
+				if n, err := pool.memBudget.Acquire(ctx, chunk); err == nil {
+					pool.memBudget.Release(n)
+				}
+			}()
+		}
+		synctest.Wait()
+		if pool.memBudget.Waiting() != 2 || admit() != nil {
+			t.Fatal("admitted another group behind queued buffer requests")
+		}
+		cancel()
+		synctest.Wait()
+		pool.memBudget.Release(held)
+		late := admit()
+		if late == nil || pool.tryParallel(2*chunk, chunk, 1, 0) != nil {
+			t.Fatal("a strong sample should help a lagging track, leaving short tails alone")
+		}
+		late()
+		first()
+		g.end(1, false)
+		if admit() != nil {
+			t.Fatal("admission overrode retry backoff")
+		}
+		for range 4 {
+			g.end(0, false)
+		}
+		tail := pool.tryParallel(2*chunk, chunk, 1, 0)
+		if tail == nil {
+			t.Fatal("last primary failed to recover parallelism")
+		}
+		tail()
+		g.end(0, false)
+		if g.assignedWorkers != 0 || g.assignedBytes != 0 || g.sem.Load() != 0 {
+			t.Fatal("Range group accounting leaked")
+		}
+	})
+}
+
+func TestRangeAdmissionWithRoomForEveryTrack(t *testing.T) {
+	t.Parallel()
+	pool := newSegmentPoolFor(16, false)
+	g := pool.controller()
+	for range 6 {
+		g.begin()
+		defer g.end(0, false)
+	}
+	for range 6 {
+		release := pool.tryParallel(40<<20, 8<<20, 3, 0)
+		if release == nil {
+			t.Fatal("delayed a primary even though every file fits a parallel chunk")
+		}
+		defer release()
+	}
+}
+
+func TestEarlyTailHedgeRequiresHealthyOverlap(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		p := newSegmentPoolFor(6, true)
+		g := p.controller()
+		sample := func() {
+			time.Sleep(bandwidthWindow)
+			g.add(8 << 20)
+		}
+		check := func(want bool) {
+			t.Helper()
+			if got := p.allowEarlyTailHedge(); got != want {
+				t.Fatalf("early hedge allowed = %t, want %t, gate %+v", got, want, g.snapshot())
+			}
+		}
+		g.begin()
+		sample()
+		check(false) // A standalone file never opts in.
+		g.begin()
+		check(false)
+		sample()
+		check(true)
+		one, _ := p.extraConns.TryAcquire()
+		two, _ := p.extraConns.TryAcquire()
+		check(false)
+		one()
+		two()
+		held, _ := p.memBudget.TryAcquire(p.memBudget.Capacity())
+		go func() {
+			n, err := p.memBudget.Acquire(t.Context(), 1)
+			if err == nil {
+				p.memBudget.Release(n)
+			}
+		}()
+		synctest.Wait()
+		check(false)
+		p.memBudget.Release(held)
+		synctest.Wait()
+		g.begin()
+		g.begin()
+		check(false) // Still a full batch.
+		g.end(1, false)
+		check(false)
+		g.end(0, false)
+		g.end(0, false)
+		check(false) // Re-opening the last primary must not erase backpressure.
+		g.end(0, false)
+		g.begin()
+		g.begin()
+		sample()
+		g.end(0, false)
+		check(true)
+		g.end(0, false)
+		g.begin()
+		check(false) // A subsequent download cannot borrow an old sample.
+		g.end(0, false)
+	})
+}
+
+func TestRangeAdmissionUnderSustainedBufferPressure(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const chunk = cdnhttp.DefaultSegmentChunkBytes
+		p := newSegmentPoolFor(16, false)
+		g := p.controller()
+		for range 16 {
+			g.begin()
+			defer g.end(0, false)
+		}
+		time.Sleep(bandwidthWindow)
+		g.add(8 << 20)
+		admit := func(chunks int64) func() {
+			t.Helper()
+			release := p.tryParallel(chunks*chunk, chunk, 3, 0)
+			if release == nil {
+				t.Fatalf("expected parallel download for %d chunks", chunks)
+			}
+			return release
+		}
+		for range 8 {
+			defer admit(8)()
+		}
+		admit(5)() // Planning alone does not imply a queue.
+		held, _ := p.memBudget.TryAcquire(p.memBudget.Capacity())
+		go func() {
+			n, err := p.memBudget.Acquire(t.Context(), chunk)
+			if err == nil {
+				p.memBudget.Release(n)
+			}
+		}()
+		synctest.Wait()
+		slow := p.rangeAdmission()
+		if release := slow(5*chunk, chunk, 3); release != nil {
+			release()
+			t.Fatal("short file joined a saturated buffer queue")
+		}
+		admit(8)()
+		time.Sleep(2 * time.Second)
+		if release := slow(5*chunk, chunk, 3); release == nil {
+			t.Fatal("a slow primary could not recover under sustained pressure")
+		} else {
+			release()
+		}
+		if release := p.rangeAdmission()(5*chunk, chunk, 3); release != nil {
+			release()
+			t.Fatal("a fresh transfer inherited another primary's deferral")
+		}
+		p.memBudget.Release(held)
+		synctest.Wait()
+		admit(5)()
+	})
+}
+
+func TestRangeAdmissionReusesIdleTailCapacity(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const chunk = cdnhttp.SmallSegmentChunkBytes
+		p := newSegmentPoolFor(16, false)
+		g := p.controller()
+		for range 16 {
+			g.begin()
+			defer g.end(0, false)
+		}
+		tail := p.rangeAdmission()
+		check := func(chunks int, want bool) {
+			t.Helper()
+			release := tail(int64(chunks)*chunk, chunk, chunks-1)
+			if release != nil {
+				release()
+			}
+			if (release != nil) != want {
+				t.Fatalf("admitted %d-chunk tail = %t, want %t (load %d, available %d, waiting %d)", chunks, release != nil, want, p.extraConns.Load(), p.memBudget.Available(), p.memBudget.Waiting())
+			}
+		}
+		// Other groups still own their plans while draining buffered data.
+		plan := func() {
+			release := p.tryParallel(6*chunk, chunk, 3, 0)
+			if release == nil {
+				t.Fatal("could not plan worker group")
+			}
+			t.Cleanup(release)
+		}
+		plan()
+		plan()
+		check(3, false)
+		time.Sleep(bandwidthWindow)
+		g.add(8 << 20)
+		plan()
+		plan()
+		// Leave one free connection. A two-worker split must still wait.
+		var permits []func()
+		for range g.Extra {
+			free, ok := p.extraConns.TryAcquire()
+			if !ok {
+				t.Fatal("expected connection")
+			}
+			permits = append(permits, free)
+		}
+		check(2, false)
+		permits[0]()
+		check(3, false)
+		check(2, true)
+		for _, free := range permits[1:] {
+			free()
+		}
+		held, ok := p.memBudget.TryAcquire(p.memBudget.Capacity() - chunk)
+		if !ok {
+			t.Fatal("expected buffer space")
+		}
+		check(3, false)
+		check(2, true)
+		go func() {
+			n, err := p.memBudget.Acquire(t.Context(), 2*chunk)
+			if err == nil {
+				p.memBudget.Release(n)
+			}
+		}()
+		synctest.Wait()
+		check(2, false)
+		p.memBudget.Release(held)
+		synctest.Wait()
+		check(3, true)
+		g.end(1, false)
+		g.begin()
+		check(2, false)
+	})
+}

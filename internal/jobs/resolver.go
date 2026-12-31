@@ -95,61 +95,93 @@ func (m *Manager) resolvePending(ctx context.Context) {
 		return
 	}
 	for page := range slices.Chunk(rows, resolveLookahead) {
-		m.prefetchPendingSongAlbums(ctx, page)
-		for _, row := range page {
+		// Keep unpinned rows separate. Discovering their account here would
+		// block earlier pinned songs before their resolution spans even start.
+		groups := make(map[string]pendingSongBatch)
+		for i := range page {
+			row := &page[i]
+			if needsSongAlbum(row) {
+				groups[row.Storefront] = append(groups[row.Storefront], row)
+			}
+		}
+		for i := range page {
 			if ctx.Err() != nil {
 				return
 			}
-			m.resolveOne(ctx, row)
+			row := &page[i]
+			var batch pendingSongBatch
+			if needsSongAlbum(row) {
+				batch = groups[row.Storefront]
+				delete(groups, row.Storefront)
+			}
+			m.resolveOne(ctx, row, batch)
 		}
 	}
 }
 
-func (m *Manager) prefetchPendingSongAlbums(ctx context.Context, rows []domain.PendingAdd) {
-	catalog := m.catalogReads()
+func needsSongAlbum(row *domain.PendingAdd) bool {
+	return row.Kind == domain.PendingSong && row.AlbumHint == "" && row.CatalogID != ""
+}
+
+type pendingSongBatch []*domain.PendingAdd
+
+// The first song in this group pays for its lookup. A failed or incomplete
+// batch leaves missing entries for the existing per-song retry path.
+func (rows pendingSongBatch) lookup(ctx context.Context, catalog Catalog, sf string) {
 	batch, ok := catalog.(SongAlbumBatchCatalog)
-	if !ok {
+	if !ok || len(rows) < 2 {
 		return
 	}
-	var defaultSF string
-	var defaultLoaded bool
-	byStorefront := make(map[string][]int)
+	ids := make([]string, len(rows))
 	for i, row := range rows {
-		if row.Kind != domain.PendingSong || row.AlbumHint != "" || row.CatalogID == "" {
-			continue
-		}
-		sf := row.Storefront
-		if sf == "" {
-			if !defaultLoaded {
-				var err error
-				defaultSF, err = catalog.AccountStorefront(ctx)
-				defaultLoaded = true
-				if err != nil {
-					return
-				}
-			}
-			sf = defaultSF
-		}
-		byStorefront[sf] = append(byStorefront[sf], i)
+		ids[i] = row.CatalogID
 	}
-	for sf, idxs := range byStorefront {
-		if len(idxs) <= 1 || ctx.Err() != nil {
-			continue
-		}
-		songIDs := make([]string, 0, len(idxs))
-		for _, idx := range idxs {
-			songIDs = append(songIDs, rows[idx].CatalogID)
-		}
-		albumIDs, err := batch.SongAlbumIDs(ctx, sf, songIDs)
-		if err != nil || len(albumIDs) == 0 {
-			continue
-		}
-		for _, idx := range idxs {
-			if albumID := albumIDs[rows[idx].CatalogID]; albumID != "" {
-				rows[idx].AlbumHint = albumID
-			}
+	albumIDs, err := batch.SongAlbumIDs(ctx, sf, ids)
+	if err != nil {
+		return
+	}
+	for _, row := range rows {
+		if id := albumIDs[row.CatalogID]; id != "" {
+			row.AlbumHint = id
 		}
 	}
+}
+
+func pendingStorefront(ctx context.Context, catalog Catalog, pinned string, span *logging.PerfSpan) (string, error) {
+	if pinned != "" {
+		return pinned, nil
+	}
+	defer span.Measure("storefront_ms")()
+	sf, err := catalog.AccountStorefront(ctx)
+	if err != nil {
+		return "", fmt.Errorf("read the account storefront: %w", err)
+	}
+	return sf, nil
+}
+
+func (m *Manager) pendingSongAlbum(ctx context.Context, row *domain.PendingAdd, batch pendingSongBatch, span *logging.PerfSpan) (string, error) {
+	catalog := m.catalogReads()
+	if catalog == nil {
+		return "", errNoCatalog
+	}
+	sf, err := pendingStorefront(ctx, catalog, row.Storefront, span)
+	if err != nil {
+		return "", err
+	}
+	readCtx, done := span.TraceCatalog(ctx)
+	defer done()
+	batch.lookup(readCtx, catalog, sf)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if row.AlbumHint != "" {
+		return row.AlbumHint, nil
+	}
+	id, err := catalog.SongAlbumID(readCtx, sf, row.CatalogID)
+	if err != nil {
+		return "", fmt.Errorf("read song %s in storefront %s: %w", row.CatalogID, sf, err)
+	}
+	return id, nil
 }
 
 // errNoCatalog is why an add that needs a catalog read waits.
@@ -159,14 +191,16 @@ var errNoCatalog = errors.New("no catalog reader")
 // non-retryable error once. Success
 // turns it into records and deletes it; the last failure moves it to failed,
 // where it waits for the user to retry or remove it.
-func (m *Manager) resolveOne(ctx context.Context, row domain.PendingAdd) {
+func (m *Manager) resolveOne(ctx context.Context, row *domain.PendingAdd, batch pendingSongBatch) {
 	// Batch upserts and restarts can reach the resolver without AddPending.
-	m.pendingTrack.markPending(row)
+	m.pendingTrack.markPending(*row)
 	logger := m.logger.With("pending_id", row.ID, "kind", row.Kind, "catalog_id", row.CatalogID)
 	attempts := max(m.config().Download.MaxAttempts, 1)
 	var backoff time.Duration
 	for attempt := 1; ; attempt++ {
-		res, err := m.resolveRow(ctx, row)
+		res, err := m.resolveRow(ctx, row, batch)
+		// A failed batch falls back to the normal per-song retry budget.
+		batch = nil
 		if errors.Is(err, errPendingRemoved) {
 			return
 		}
@@ -176,11 +210,11 @@ func (m *Manager) resolveOne(ctx context.Context, row domain.PendingAdd) {
 				m.coordMu.Unlock()
 				return
 			}
-			remaining, cerr := m.store.CompletePending(ctx, row)
+			remaining, cerr := m.store.CompletePending(ctx, *row)
 			if cerr != nil {
 				logger.Error("complete a resolved pending add", "error", cerr)
 			}
-			m.pendingTrack.finishResolve(row, res, remaining)
+			m.pendingTrack.finishResolve(*row, res, remaining)
 			m.coordMu.Unlock()
 			if remaining {
 				m.resolveWake.broadcast()
@@ -203,7 +237,7 @@ func (m *Manager) resolveOne(ctx context.Context, row domain.PendingAdd) {
 		}
 		recordErr := m.store.RecordPendingFailure(ctx, row.ID, err.Error(), giveUp)
 		if recordErr == nil && giveUp {
-			m.pendingTrack.markFailed(row, err.Error())
+			m.pendingTrack.markFailed(*row, err.Error())
 		}
 		m.coordMu.Unlock()
 		if recordErr != nil {
@@ -229,7 +263,7 @@ func (m *Manager) resolveOne(ctx context.Context, row domain.PendingAdd) {
 
 // resolveRow makes the records of one pending add and queues their runs. An
 // album or playlist row (the 1.x import's stopped jobs) needs no read.
-func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) (res pendingResolveResult, retErr error) {
+func (m *Manager) resolveRow(ctx context.Context, row *domain.PendingAdd, batch pendingSongBatch) (res pendingResolveResult, retErr error) {
 	span := logging.BeginPerfSpan(ctx, m.logger, "pending_resolve", "detail", string(row.Kind))
 	defer func() {
 		var extra []any
@@ -280,18 +314,9 @@ func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) (res pe
 		}
 		return nil
 	}
-	storefront := func(catalog Catalog) (string, error) {
-		if row.Storefront != "" {
-			return row.Storefront, nil
-		}
-		sf, err := catalog.AccountStorefront(ctx)
-		if err != nil {
-			return "", fmt.Errorf("read the account storefront: %w", err)
-		}
-		return sf, nil
-	}
 	switch row.Kind {
 	case domain.PendingAlbum:
+		defer span.Measure("record_write_ms")()
 		return res, album(row.CatalogID, true, nil, row.Source)
 	case domain.PendingPlaylist:
 		m.coordMu.Lock()
@@ -320,25 +345,20 @@ func (m *Manager) resolveRow(ctx context.Context, row domain.PendingAdd) (res pe
 	case domain.PendingSong:
 		albumID := row.AlbumHint
 		if albumID == "" {
-			catalog := m.catalogReads()
-			if catalog == nil {
-				return res, errNoCatalog
-			}
-			sf, err := storefront(catalog)
+			id, err := m.pendingSongAlbum(ctx, row, batch, &span)
 			if err != nil {
 				return res, err
 			}
-			if albumID, err = catalog.SongAlbumID(ctx, sf, row.CatalogID); err != nil {
-				return res, fmt.Errorf("read song %s in storefront %s: %w", row.CatalogID, sf, err)
-			}
+			albumID = id
 		}
+		defer span.Measure("record_write_ms")()
 		return res, album(albumID, false, []string{row.CatalogID}, row.Source)
 	case domain.PendingArtist:
 		catalog := m.catalogReads()
 		if catalog == nil {
 			return res, errNoCatalog
 		}
-		sf, err := storefront(catalog)
+		sf, err := pendingStorefront(ctx, catalog, row.Storefront, &span)
 		if err != nil {
 			return res, err
 		}

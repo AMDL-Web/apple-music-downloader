@@ -19,11 +19,16 @@ type bandwidthGate struct {
 	held   atomic.Int32
 	closed bool
 
+	// Planned parallel work, independent of the actual per-chunk permits.
+	assignedWorkers int
+	assignedBytes   int64
+
 	bandwidthStats
 	origin, start time.Time
 	next, bytes   atomic.Int64
 	probe         bandwidthSample
 	provenPerFlow float64
+	lastProven    bool // carry a clean bandwidth sample only into the last active transfer
 	probeAfter    time.Time
 	backoff       time.Duration
 }
@@ -154,6 +159,7 @@ func (g *bandwidthGate) end(retries int, stalled bool) {
 		g.Stalls++
 	}
 	g.Primary--
+	g.lastProven = g.Primary == 1 && g.provenPerFlow > 0 && retries == 0 && !stalled
 	now := time.Now()
 	switch {
 	case g.Primary <= 1:

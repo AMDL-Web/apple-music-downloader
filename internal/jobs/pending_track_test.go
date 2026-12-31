@@ -876,7 +876,7 @@ func TestPendingTrackAddPendingSerializedWithResolveCompletion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first AddPending: %v", err)
 	}
-	res, err := m.resolveRow(ctx, firstRow)
+	res, err := m.resolveRow(ctx, &firstRow, nil)
 	if err != nil {
 		t.Fatalf("resolveRow: %v", err)
 	}
@@ -1128,7 +1128,7 @@ func TestResolvePendingArtistMultiShelfWithMusicVideos(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddPending: %v", err)
 	}
-	if _, err := m.resolveRow(ctx, row); err != nil {
+	if _, err := m.resolveRow(ctx, &row, nil); err != nil {
 		t.Fatalf("resolveRow: %v", err)
 	}
 	if cat.gotInclude != "albums,singles" {

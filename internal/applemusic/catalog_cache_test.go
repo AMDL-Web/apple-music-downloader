@@ -326,3 +326,133 @@ func TestLibraryAlbumsCatalogURLsBatchesAndHandlesMissing(t *testing.T) {
 		t.Fatalf("failed chunk id should be absent for single fallback: %v", got2)
 	}
 }
+
+func TestAlbumsBatchReadyPublishesPagedAndCachedAlbumsBeforeFailure(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		page, tail := make(chan struct{}), make(chan struct{})
+		var requests []string
+		client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
+			if req.URL.Path == "/v1/catalog/us/albums/A/tracks" {
+				<-page
+				return jsonResponse(http.StatusOK, `{"data":[{"id":"s2","type":"songs"}]}`)
+			}
+			ids := req.URL.Query().Get("ids")
+			requests = append(requests, ids)
+			switch ids {
+			case "A,B,C,D,E,F,G,H,I,J,K,L":
+				return jsonResponse(http.StatusOK, `{"data":[{"id":"A","type":"albums","relationships":{"tracks":{"data":[{"id":"s1","type":"songs"}],"next":"/v1/catalog/us/albums/A/tracks?offset=1"}}}]}`)
+			case "M":
+				<-tail
+				return jsonResponse(http.StatusUnprocessableEntity, `{"errors":[{"title":"private detail"}]}`)
+			default:
+				t.Errorf("unexpected lookup %s", req.URL)
+				return jsonResponse(http.StatusNotFound, "{}")
+			}
+		})
+		client.cache.Put(client.catalogKey("album", "us", "Z"), Collection{ID: "Z"}, 1, albumCacheTTL)
+		var ready []string
+		done := make(chan error, 1)
+		go func() {
+			done <- client.AlbumsBatchReady(t.Context(), "us", strings.Split("AZBCDEFGHIJKLMZA", ""), func(id string, col Collection) {
+				ready = append(ready, id)
+				if id == "A" {
+					if len(col.Tracks) != 2 || col.Tracks[1].ID != "s2" {
+						t.Errorf("incomplete album: %v", col.Tracks)
+						return
+					}
+					col.Tracks[1].ID = "mutated"
+				}
+			})
+		}()
+		synctest.Wait()
+		if !slices.Equal(ready, []string{"Z"}) {
+			t.Errorf("during paging: %v", ready)
+		}
+		close(page)
+		synctest.Wait()
+		if !slices.Equal(ready, []string{"Z", "A"}) {
+			t.Errorf("before tail: %v", ready)
+		}
+		if got, ok := client.CachedAlbum("us", "A"); !ok || len(got.Tracks) != 2 || got.Tracks[1].ID != "s2" {
+			t.Errorf("early cached album = %v, %v", got, ok)
+		}
+		close(tail)
+		if err := <-done; err == nil || strings.Contains(err.Error(), "private detail") {
+			t.Errorf("expected sanitized partial failure, got %v", err)
+		}
+		if !slices.Equal(requests, []string{"A,B,C,D,E,F,G,H,I,J,K,L", "M"}) || !slices.Equal(ready, []string{"Z", "A"}) {
+			t.Errorf("requests %v, deliveries %v", requests, ready)
+		}
+	})
+}
+
+func TestCatalogBatchKeepsOnlyJoinedTailAfterCancel(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"albums", "songs", "music-videos"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				size := 64
+				if kind == "albums" {
+					size = 12
+				}
+				ids := make([]string, 2*size+1)
+				for i := range ids {
+					ids[i] = fmt.Sprint(i + 1)
+				}
+				last := ids[len(ids)-1]
+				first := strings.Join(ids[:size], ",")
+				release := make(chan struct{})
+				var requests []string
+				c := newTestClient(t, enUS, func(req *http.Request) *http.Response {
+					group := req.URL.Query().Get("ids")
+					requests = append(requests, group)
+					switch group {
+					case first:
+						<-release
+						return jsonResponse(http.StatusOK, `{"data":[]}`)
+					case last:
+						return jsonResponse(http.StatusOK, fmt.Sprintf(`{"data":[{"id":%q,"type":%q}]}`, last, kind))
+					default:
+						return jsonResponse(http.StatusUnprocessableEntity, "{}")
+					}
+				})
+				read := func(ctx context.Context, keys []string) (string, error) {
+					switch kind {
+					case "albums":
+						got, err := c.AlbumsBatch(ctx, "us", keys)
+						return got[last].ID, err
+					case "songs":
+						got, err := c.SongsBatch(ctx, "us", keys)
+						return got[last].ID, err
+					default:
+						got, err := c.MusicVideosBatch(ctx, "us", keys)
+						return got[last].ID, err
+					}
+				}
+				owner, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				go func() {
+					if _, err := read(owner, ids); err != context.Canceled {
+						t.Errorf("owner: %v", err)
+					}
+				}()
+				synctest.Wait()
+				go func() {
+					if got, err := read(t.Context(), []string{last}); err != nil || got != last {
+						t.Errorf("shared tail %q, %v", got, err)
+					}
+				}()
+				synctest.Wait()
+				cancel()
+				synctest.Wait()
+				close(release)
+				synctest.Wait()
+				if !slices.Equal(requests, []string{first, last}) {
+					t.Errorf("unexpected requests: %v", requests)
+				}
+			})
+		})
+	}
+}

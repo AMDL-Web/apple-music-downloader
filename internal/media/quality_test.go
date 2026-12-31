@@ -118,8 +118,8 @@ atmos/media.m3u8
 	if selected.CodecID != got["alac"].CodecID || selected.BitDepth != got["alac"].BitDepth || selected.SampleRate != got["alac"].SampleRate || selected.Bandwidth != got["alac"].Bitrate {
 		t.Fatalf("download selection = %+v, quality variant = %+v", selected, got["alac"])
 	}
-	if masterHits != 2 || mediaHits != 1 {
-		t.Fatalf("combined playlist requests = master:%d media:%d, want master:2 media:1", masterHits, mediaHits)
+	if masterHits != 1 || mediaHits != 1 {
+		t.Fatalf("combined playlist requests = master:%d media:%d, want master:1 media:1", masterHits, mediaHits)
 	}
 }
 
@@ -566,6 +566,9 @@ func TestQualityQuerySupportsCollectionURLTypes(t *testing.T) {
 
 	manifestMu.Lock()
 	defer manifestMu.Unlock()
+	// The missing HE rendition triggers a device lookup for each occurrence.
+	// A previous catalog inventory cannot stand in for the device response,
+	// even though this fixture returns the same URL for both.
 	if manifestHits["/s2.m3u8"] != 4 {
 		t.Fatalf("s2 manifest hits = %d, want one inventory for each track occurrence", manifestHits["/s2.m3u8"])
 	}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	amcore "github.com/SyngUp/amcore-hiro-go"
+	"github.com/SyngUp/amcore-hiro-go/playback"
 
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
@@ -181,6 +182,7 @@ type trackTimings struct {
 	startedAt     time.Time
 	resolve       time.Duration
 	selectStream  time.Duration
+	selection     playback.EnhancedTimings
 	enrich        time.Duration
 	enrichWait    time.Duration
 	cover         time.Duration
@@ -189,6 +191,9 @@ type trackTimings struct {
 	coverCacheHit bool
 	keyWait       time.Duration
 	download      time.Duration
+	waitInFlight  time.Duration
+	waitDownload  time.Duration
+	cdnDownload   time.Duration
 	decrypt       time.Duration
 	decryptWork   time.Duration
 	verify        time.Duration

@@ -1,9 +1,6 @@
 package applemusic
 
-import (
-	"context"
-	"slices"
-)
+import "context"
 
 // CachedMusicVideo returns a cloned music video if it is already warm in the
 // process-wide cache, without performing any network I/O.
@@ -47,33 +44,5 @@ func (c *CatalogClient) MusicVideo(ctx context.Context, storefront, id string) (
 // (64 IDs per request), serving already-cached entries from the process-wide
 // catalog cache and populating the cache for every returned music video.
 func (c *CatalogClient) MusicVideosBatch(ctx context.Context, storefront string, ids []string) (map[string]Song, error) {
-	keys := c.batchKeys("music-video", storefront, ids)
-	var chunkErr error
-	values, err := c.cache.DoBatch(ctx, keys, songCacheTTL, songCacheBytes, func(fetchCtx context.Context, missing []catalogCacheKey) (map[catalogCacheKey]any, error) {
-		fetched := make(map[catalogCacheKey]any, len(missing))
-		for chunk := range slices.Chunk(catalogIDs(missing), maxCatalogSongBatchSize) {
-			videos, err := c.api.MusicVideosBatch(fetchCtx, storefront, chunk)
-			if IsNotFound(err) {
-				continue
-			}
-			if err != nil {
-				chunkErr = cleanAMPAPIError(err)
-				return fetched, wrapBatchError(chunkErr)
-			}
-			for _, mv := range videos {
-				fetched[c.catalogKey("music-video", storefront, mv.ID)] = mv
-			}
-		}
-		return fetched, nil
-	})
-	if raw, fromBatch := unwrapBatchError(err); fromBatch {
-		err = raw
-	} else if IsNotFound(err) {
-		err = chunkErr
-	}
-	out := make(map[string]Song, len(values))
-	for key, value := range values {
-		out[key.id] = cloneSong(value.(Song))
-	}
-	return out, err
+	return c.catalogTracksBatch(ctx, storefront, "music-video", ids, c.api.MusicVideosBatch)
 }

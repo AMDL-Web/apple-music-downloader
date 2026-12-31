@@ -319,6 +319,16 @@ func Run(ctx context.Context, opts Options) (err error) {
 		applemusic.WithProxy(proxyFn),
 		applemusic.WithPlaybackHints(hints),
 	)
+	// The watcher and the token refresher get their own context so they keep
+	// running while HTTP drains, and stop in their own step.
+	backgroundCtx, stopBackground := context.WithCancel(context.Background())
+	defer stopBackground()
+	var background sync.WaitGroup
+	// Overlap the existing cold catalog warmup with opening the native
+	// engine and recovering jobs. Never hold readiness on network I/O.
+	if !cfg.Simulate.Enabled && !testing.Testing() {
+		background.Go(func() { catalog.WarmWebToken(backgroundCtx) })
+	}
 	maxNative := max(cfg.Catalog.MaxParallelRequests, 16)
 	nativeHTTP := appleurl.NewGuardedProxyHTTPClient(maxNative, proxyFn, browsernet.ControlTransport(maxNative))
 	sharedAMP := ampapi.NewClient(ampapi.Config{
@@ -389,10 +399,6 @@ func Run(ctx context.Context, opts Options) (err error) {
 	// The library watcher adds album records through the same manager as the
 	// REST API, so their runs are ordinary runs (same picker, same hooks).
 	libraryWatcher := librarysync.New(cfgStore, tokens, accountService, catalog, store, manager, logSystem.Logger.With("component", "librarysync"))
-	// The watcher and the token refresher get their own context so they keep
-	// running while HTTP drains, and stop in their own step.
-	backgroundCtx, stopBackground := context.WithCancel(context.Background())
-	defer stopBackground()
 	// The Apple library cache never submits anything; it only reads.
 	appleLibrary := applelibrary.NewSet(cfgStore, tokens, catalog, store, accountService, logSystem.Logger.With("component", "applelibrary"))
 	accountService.OnChange(func() {
@@ -660,7 +666,6 @@ func Run(ctx context.Context, opts Options) (err error) {
 	// Workers live until shutdownSteps stops them with jobs.ErrShutdown, not
 	// until the signal: cancelling Start's context would read as a user cancel.
 	manager.Start(context.Background())
-	var background sync.WaitGroup
 	cloud.Start(backgroundCtx)
 	background.Go(func() { <-backgroundCtx.Done(); closeLogged(logger, "close cloud library", cloud.Close) })
 	// Keeps the scraped music.apple.com web token warm, so requests never pay
@@ -742,13 +747,6 @@ func Run(ctx context.Context, opts Options) (err error) {
 	serveErr := make(chan error, 1)
 	if listener != nil {
 		go func() { serveErr <- httpServer.Serve(listener) }()
-	}
-	// Warm the scraped web-player JWT asynchronously after the HTTP listener is
-	// serving, so the first catalog/search request does not block on scraping
-	// music.apple.com. Skip in simulate mode and `go test` binaries so offline
-	// runs and unit tests stay isolated.
-	if !cfg.Simulate.Enabled && !testing.Testing() {
-		background.Go(func() { catalog.WarmWebToken(backgroundCtx) })
 	}
 	if listener == nil {
 		logger.Info("amdl backend serving in-process only")

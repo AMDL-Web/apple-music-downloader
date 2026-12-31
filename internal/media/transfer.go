@@ -296,9 +296,12 @@ func downloadToCheckpointWithStats(ctx context.Context, client *http.Client, uri
 	dl := cdnhttp.NewSegmentedDownloader(segments.toSegmentedOptions(safeClient, stall))
 
 	var res cdnhttp.DownloadResult
+	dlOpts := cdnhttp.DownloadOptions{MetaPath: metadataPath}
 	if segments != nil {
 		if gate := segments.pool.controller(); gate != nil {
 			gate.begin()
+			dlOpts.TryParallel = segments.pool.rangeAdmission()
+			dlOpts.AllowEarlyTailHedge = segments.pool.allowEarlyTailHedge
 			defer func() {
 				retries := res.ChunkRetries
 				stalled := errors.Is(err, errTransferStalled)
@@ -313,10 +316,7 @@ func downloadToCheckpointWithStats(ctx context.Context, client *http.Client, uri
 	}
 
 	var currentLive *liveDecryptSession
-	dlOpts := cdnhttp.DownloadOptions{
-		MetaPath:   metadataPath,
-		OnProgress: cdnhttp.ProgressFunc(onProgress),
-	}
+	dlOpts.OnProgress = cdnhttp.ProgressFunc(onProgress)
 	if onStreamReady != nil {
 		dlOpts.OnStreamReady = func(stream *cdnhttp.CheckpointStream) {
 			if currentLive != nil {

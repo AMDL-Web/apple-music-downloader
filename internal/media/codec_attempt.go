@@ -204,6 +204,15 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 			"total_ms", totalDur.Milliseconds(),
 			"resolve_ms", r.timings.resolve.Milliseconds(),
 			"select_ms", r.timings.selectStream.Milliseconds(),
+			"catalog_master_ms", r.timings.selection.CatalogMaster.Milliseconds(),
+			"catalog_master_hits", r.timings.selection.CatalogHits,
+			"device_manifest_ms", r.timings.selection.DeviceManifest.Milliseconds(),
+			"store_gate_ms", r.timings.selection.StoreWait.Milliseconds(),
+			"store_request_ms", r.timings.selection.StoreRequest.Milliseconds(),
+			"store_attempts", r.timings.selection.StoreAttempts,
+			"store_429", r.timings.selection.Store429,
+			"device_master_ms", r.timings.selection.DeviceMaster.Milliseconds(),
+			"media_playlist_ms", r.timings.selection.MediaPlaylist.Milliseconds(),
 			"enrich_ms", r.timings.enrich.Milliseconds(),
 			"enrich_wait_ms", r.timings.enrichWait.Milliseconds(),
 			"cover_ms", r.timings.cover.Milliseconds(),
@@ -212,6 +221,9 @@ func (r *trackRun) runCodec(ctx context.Context, codecs []string, index int, las
 			"cover_cache_hit", r.timings.coverCacheHit,
 			"key_wait_ms", r.timings.keyWait.Milliseconds(),
 			"download_ms", r.timings.download.Milliseconds(),
+			"wait_inflight_ms", r.timings.waitInFlight.Milliseconds(),
+			"wait_download_ms", r.timings.waitDownload.Milliseconds(),
+			"cdn_download_ms", r.timings.cdnDownload.Milliseconds(),
 			"decrypt_ms", r.timings.decrypt.Milliseconds(),
 			"decrypt_work_ms", r.timings.decryptWork.Milliseconds(),
 			"verify_ms", r.timings.verify.Milliseconds(),
@@ -272,7 +284,10 @@ func (r *trackRun) fetch(ctx context.Context, attempt *codecAttempt, n, attempts
 	d.setItemAttempt(ctx, r.reporter, item, "download", n, attempts, fmt.Sprintf("Selecting %s (%d/%d)", codecName, n, attempts))
 	selectStart := time.Now()
 	selectSpan := logging.BeginPerfSpan(ctx, d.logger, "select_stream", "codec", attempt.codec)
-	selected, err := d.selectEnhancedMedia(selectCtx, r.job, item, r.song, attempt.codec, r.reporter, set)
+	if n > 1 {
+		d.catalogMasters.Forget(r.job.Storefront, r.song.ID, r.song.EnhancedHLS)
+	}
+	selected, err := d.selectEnhancedMedia(selectCtx, r.job, item, r.song, attempt.codec, r.reporter, set, &r.timings)
 	r.timings.selectStream += time.Since(selectStart)
 	if err != nil {
 		selectSpan.End("err", err.Error())

@@ -12,6 +12,7 @@ import (
 	"amdl/internal/applemusic"
 	"amdl/internal/config"
 	"amdl/internal/domain"
+	"amdl/internal/limits"
 	"amdl/internal/logging"
 	"amdl/internal/wrapper"
 )
@@ -185,6 +186,28 @@ func TestEnrichSubstageTimingsCacheHitAndSlowLyricsDiagnostic(t *testing.T) {
 		errText, _ := entries[2].Attributes["err"].(string)
 		if strings.Contains(errText, "supersecret") || strings.Contains(errText, "token=abc") {
 			t.Fatalf("lyrics diagnostic leaked URL query secret: %q", errText)
+		}
+	})
+}
+
+func TestTransferTimingsExcludeBothPermitWaits(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		d := newTestDownloader(&Downloader{cfg: simulateConfig(t),
+			inFlightLimit: limits.NewSemaphore(1), downloadLimit: limits.NewSemaphore(1)})
+		freeInFlight := takePermit(t, d.inFlightLimit)
+		freeDownload := takePermit(t, d.downloadLimit)
+		time.AfterFunc(200*time.Millisecond, freeInFlight)
+		time.AfterFunc(500*time.Millisecond, freeDownload)
+		var timing trackTimings
+		m, err := d.downloadSelectedEnhancedMediaWithBackend(t.Context(), slowProgressBackend{},
+			selectedDownloadMedia{timings: &timing}, "alac", "job", "out", &keyPrefetch{}, noStage, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer m.release()
+		if timing.waitInFlight != 200*time.Millisecond || timing.waitDownload != 300*time.Millisecond || timing.cdnDownload != 5900*time.Millisecond {
+			t.Fatalf("wait inflight=%v download=%v transfer=%v", timing.waitInFlight, timing.waitDownload, timing.cdnDownload)
 		}
 	})
 }

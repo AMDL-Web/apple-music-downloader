@@ -12,9 +12,33 @@ import (
 	"time"
 )
 
+// AlbumPrefetchProgress is present only for background album batches.
+// FirstReadyMS is zero for an immediate hit and negative if none arrived.
+type AlbumPrefetchProgress struct {
+	Albums       int     `json:"albums"`
+	FirstReadyMS float64 `json:"first_ready_ms"`
+	Missing      int     `json:"missing"`
+	Failed       bool    `json:"failed"`
+}
+
+// ResolveTimings describes work within a resolution span. These values
+// overlap the enclosing span and must not be added to job wall time.
+type ResolveTimings struct {
+	*AlbumPrefetchProgress
+	StorefrontMS  float64 `json:"storefront_ms,omitempty"`
+	CatalogReadMS float64 `json:"catalog_read_ms,omitempty"`
+	RecordWriteMS float64 `json:"record_write_ms,omitempty"`
+	AMPReadyMS    float64 `json:"amp_ready_ms,omitempty"`
+	AMPGateMS     float64 `json:"amp_gate_ms,omitempty"`
+	AMPHeadersMS  float64 `json:"amp_headers_ms,omitempty"`
+	AMPAttempts   int64   `json:"amp_attempts,omitempty"`
+	AMP429        int64   `json:"amp_429,omitempty"`
+}
+
 // RawSpan is one "perf span" debug log record parsed from slog text output,
 // GET /api/v1/logs JSON, or NDJSON.
 type RawSpan struct {
+	ResolveTimings
 	Time    time.Time `json:"time,omitempty"`
 	Stage   string    `json:"stage"`
 	StartNS int64     `json:"start_ns"`
@@ -66,6 +90,19 @@ type TrackTiming struct {
 	VerifyMS      int64     `json:"verify_ms"`
 	TagMS         int64     `json:"tag_ms"`
 	CommitMS      int64     `json:"commit_ms"`
+
+	CatalogMasterMS   int64  `json:"catalog_master_ms,omitempty"`
+	CatalogMasterHits int64  `json:"catalog_master_hits,omitempty"`
+	DeviceManifestMS  int64  `json:"device_manifest_ms,omitempty"`
+	StoreGateMS       int64  `json:"store_gate_ms,omitempty"`
+	StoreRequestMS    int64  `json:"store_request_ms,omitempty"`
+	StoreAttempts     int64  `json:"store_attempts,omitempty"`
+	Store429          int64  `json:"store_429,omitempty"`
+	DeviceMasterMS    int64  `json:"device_master_ms,omitempty"`
+	MediaPlaylistMS   int64  `json:"media_playlist_ms,omitempty"`
+	WaitInFlightMS    int64  `json:"wait_inflight_ms,omitempty"`
+	WaitDownloadMS    int64  `json:"wait_download_ms,omitempty"`
+	CDNDownloadMS     *int64 `json:"cdn_download_ms,omitempty"`
 }
 
 // ParsedLog holds all perf spans and track timing summaries extracted from an
@@ -167,6 +204,16 @@ func (p *ParsedLog) ingestAPIEntry(e apiLogEntry) {
 	switch e.Message {
 	case "perf span":
 		span := RawSpan{
+			ResolveTimings: ResolveTimings{
+				StorefrontMS:  attrFloat64(e.Attributes, "storefront_ms"),
+				CatalogReadMS: attrFloat64(e.Attributes, "catalog_read_ms"),
+				RecordWriteMS: attrFloat64(e.Attributes, "record_write_ms"),
+				AMPReadyMS:    attrFloat64(e.Attributes, "amp_ready_ms"),
+				AMPGateMS:     attrFloat64(e.Attributes, "amp_gate_ms"),
+				AMPHeadersMS:  attrFloat64(e.Attributes, "amp_headers_ms"),
+				AMPAttempts:   attrInt64(e.Attributes, "amp_attempts"),
+				AMP429:        attrInt64(e.Attributes, "amp_429"),
+			},
 			Time:    e.Time,
 			Stage:   attrString(e.Attributes, "stage"),
 			StartNS: attrInt64(e.Attributes, "start_ns"),
@@ -183,6 +230,14 @@ func (p *ParsedLog) ingestAPIEntry(e apiLogEntry) {
 			AddedNS: attrInt64(e.Attributes, "added_ns"),
 			Detail:  attrString(e.Attributes, "detail"),
 			Err:     attrString(e.Attributes, "err"),
+		}
+		if span.Stage == "prefetch_albums" {
+			span.AlbumPrefetchProgress = &AlbumPrefetchProgress{
+				Albums:       attrInt(e.Attributes, "albums"),
+				FirstReadyMS: attrFloat64(e.Attributes, "first_ready_ms"),
+				Missing:      attrInt(e.Attributes, "missing"),
+				Failed:       attrBool(e.Attributes, "failed"),
+			}
 		}
 		if span.Stage != "" {
 			if span.DurMS == 0 && span.EndNS > span.StartNS {
@@ -222,6 +277,22 @@ func (p *ParsedLog) ingestAPIEntry(e apiLogEntry) {
 			VerifyMS:      attrInt64(e.Attributes, "verify_ms"),
 			TagMS:         attrInt64(e.Attributes, "tag_ms"),
 			CommitMS:      attrInt64(e.Attributes, "commit_ms"),
+
+			CatalogMasterMS:   attrInt64(e.Attributes, "catalog_master_ms"),
+			CatalogMasterHits: attrInt64(e.Attributes, "catalog_master_hits"),
+			DeviceManifestMS:  attrInt64(e.Attributes, "device_manifest_ms"),
+			StoreGateMS:       attrInt64(e.Attributes, "store_gate_ms"),
+			StoreRequestMS:    attrInt64(e.Attributes, "store_request_ms"),
+			StoreAttempts:     attrInt64(e.Attributes, "store_attempts"),
+			Store429:          attrInt64(e.Attributes, "store_429"),
+			DeviceMasterMS:    attrInt64(e.Attributes, "device_master_ms"),
+			MediaPlaylistMS:   attrInt64(e.Attributes, "media_playlist_ms"),
+			WaitInFlightMS:    attrInt64(e.Attributes, "wait_inflight_ms"),
+			WaitDownloadMS:    attrInt64(e.Attributes, "wait_download_ms"),
+		}
+		if _, ok := e.Attributes["cdn_download_ms"]; ok {
+			ms := attrInt64(e.Attributes, "cdn_download_ms")
+			tt.CDNDownloadMS = &ms
 		}
 		if tt.JobID != "" || tt.ItemID != "" || tt.AdamID != "" {
 			p.Timings = append(p.Timings, tt)

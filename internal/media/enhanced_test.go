@@ -142,6 +142,7 @@ func TestSelectEnhancedMediaDoesNotDownloadEncryptedMedia(t *testing.T) {
 		"alac",
 		reporter,
 		func(domain.ItemStatus, string, func(*domain.ItemProgress)) {},
+		&trackTimings{},
 	)
 	if err != nil {
 		t.Fatal(err)

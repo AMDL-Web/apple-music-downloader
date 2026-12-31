@@ -557,7 +557,7 @@ func TestPendingTrackArtistCancelledDuringResolution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := m.resolveRow(ctx, row)
+	result, err := m.resolveRow(ctx, &row, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

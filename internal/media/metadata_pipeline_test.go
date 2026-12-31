@@ -1231,3 +1231,247 @@ func TestPlaylistMetadataPipelineBackgroundPanicPropagatesToCaller(t *testing.T)
 		})
 	})
 }
+
+// progressivePipelineCatalog holds back the last album of each wave. The
+// regular batch path sees the same delay but cannot report partial progress.
+type progressivePipelineCatalog struct {
+	*pipelineFakeCatalog
+	tail func(context.Context, string) error
+}
+
+func (c *progressivePipelineCatalog) AlbumsBatch(ctx context.Context, sf string, ids []string) (map[string]applemusic.Collection, error) {
+	albums, err := c.pipelineFakeCatalog.AlbumsBatch(ctx, sf, ids)
+	if err == nil {
+		err = c.tail(ctx, ids[len(ids)-1])
+	}
+	return albums, err
+}
+
+func (c *progressivePipelineCatalog) AlbumsBatchReady(ctx context.Context, sf string, ids []string, ready func(string, applemusic.Collection)) error {
+	albums, err := c.pipelineFakeCatalog.AlbumsBatch(ctx, sf, ids)
+	if err != nil {
+		return err
+	}
+	for i, id := range ids {
+		if i == len(ids)-1 {
+			if err := c.tail(ctx, id); err != nil {
+				return err
+			}
+		}
+		if album, ok := albums[id]; ok {
+			ready(id, album)
+		}
+	}
+	return nil
+}
+
+func TestPlaylistMetadataPipelineReleasesReadyAlbums(t *testing.T) {
+	t.Parallel()
+	for _, entry := range []string{"process_job", "record_run"} {
+		t.Run(entry, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				playlist, songs, albums := buildLargePlaylistFixture(77, 1)
+				calls := &callLog{}
+				base := &pipelineFakeCatalog{fakeDownloaderCatalog: fakeDownloaderCatalog{
+					calls: calls, playlist: playlist, songs: songs, albums: albums,
+				}}
+				d := newPipelineDownloader(t, base, 2)
+				entered, release := make(chan string, 1), make(chan struct{})
+				defer close(release)
+				d.catalog = &progressivePipelineCatalog{base, func(ctx context.Context, id string) error {
+					entered <- id
+					select {
+					case <-release:
+						return nil
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}}
+				job := domain.Job{ID: "run-albums", Input: "https://music.apple.com/us/playlist/large/pl.large-160"}
+				rec := &recordingReporter{}
+				done := make(chan error, 1)
+				if entry == "record_run" {
+					job.ResourceKind, job.ResourceID, job.Storefront = domain.ResourcePlaylist, playlist.ID, "us"
+					rep := newPipelineRecordReporter(job.ID, playlist.Tracks, jobs.ScopeAudio, "")
+					rec = rep.recordingReporter
+					go func() { done <- d.ProcessJob(t.Context(), job, rep) }()
+				} else {
+					job.CanonicalKey = "playlist:us:pl.large-160"
+					go func() { done <- d.ProcessJob(t.Context(), job, rec) }()
+				}
+				for _, last := range []int{63, 76} {
+					if id := <-entered; id != fmt.Sprintf("album-%02d", last) {
+						t.Fatalf("unexpected tail %q", id)
+					}
+					waitForReporter(t, rec, "all tracks preceding the blocked album", func(r *recordingReporter) bool {
+						return countCompletedInRange(r.snapshot(), 0, last) == last
+					})
+					if meta, alb := idCounts(calls); len(meta)+len(alb) != 0 {
+						t.Fatalf("duplicate single reads: songs %v, albums %v", meta, alb)
+					}
+					release <- struct{}{}
+				}
+				if err := <-done; err != nil {
+					t.Fatal(err)
+				}
+			})
+		})
+	}
+}
+
+func TestMixedAlbumStartsResolvedTrackDuringSongBatch(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		album, songs, _ := buildLargePlaylistFixture(3, 3)
+		album.Tracks[0] = songs["song-000"]
+		calls := &callLog{}
+		release := make(chan struct{})
+		cat := &pipelineFakeCatalog{
+			fakeDownloaderCatalog: fakeDownloaderCatalog{calls: calls, songs: songs},
+			songsBatchHook: func(_ context.Context, _ int, ids []string) error {
+				if !slices.Equal(ids, []string{"song-001", "song-002"}) {
+					t.Errorf("batch ids = %v", ids)
+				}
+				<-release
+				return nil
+			},
+		}
+		res := newTrackMetadataResolver(newPipelineDownloader(t, cat, 1), "us")
+		done := make(chan struct{})
+		var got [3]applemusic.Song
+		go func() {
+			defer close(done)
+			stop := res.startPrefetchPipeline(t.Context(), album.Tracks, applemusic.TypeAlbum, false, 8)
+			defer stop()
+			for i, stub := range album.Tracks {
+				var err error
+				got[i], err = res.song(t.Context(), stub, applemusic.TypeAlbum)
+				if err != nil {
+					t.Error(err)
+				}
+			}
+		}()
+		synctest.Wait()
+		if got[0].ID == "" || got[1].ID != "" {
+			t.Errorf("expected only resolved track before batch, got %q and %q", got[0].ID, got[1].ID)
+		}
+		close(release)
+		<-done
+		if meta, _ := idCounts(calls); len(meta) != 0 || got[2].EnhancedHLS == "" {
+			t.Fatalf("unresolved tracks bypassed the batch: %v, %v", meta, got[2])
+		}
+	})
+}
+
+func TestPlaylistProgressiveAlbumTailCleanup(t *testing.T) {
+	t.Parallel()
+	for _, fail := range []string{"partial", "stop", "panic"} {
+		t.Run(fail, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				playlist, songs, albums := buildLargePlaylistFixture(4, 2)
+				calls := &callLog{}
+				base := &pipelineFakeCatalog{fakeDownloaderCatalog: fakeDownloaderCatalog{
+					calls: calls, songs: songs, albums: albums,
+				}}
+				release := make(chan struct{})
+				cat := &progressivePipelineCatalog{base, func(ctx context.Context, _ string) error {
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-release:
+						if fail == "panic" {
+							panic("album tail")
+						}
+						return errors.New("partial batch")
+					}
+				}}
+				res := newTrackMetadataResolver(newPipelineDownloader(t, cat, 1), "us")
+				stop := res.startPrefetchPipeline(t.Context(), playlist.Tracks, applemusic.TypePlaylist, true, 8)
+				defer stop()
+				synctest.Wait()
+				res.mu.Lock()
+				prefix, pending := res.albums["album-00"], res.albums["album-01"]
+				res.mu.Unlock()
+				if prefix == nil || pending == nil {
+					t.Fatal("missing batch reservations")
+				}
+				select {
+				case <-prefix.done:
+				default:
+					t.Fatal("first album not released")
+				}
+				if fail != "stop" {
+					close(release)
+					synctest.Wait()
+				}
+				var recovered any
+				func() {
+					defer func() { recovered = recover() }()
+					stop()
+				}()
+				if fail == "panic" {
+					if !strings.Contains(fmt.Sprint(recovered), "album tail") {
+						t.Fatalf("panic lost: %v", recovered)
+					}
+				} else if recovered != nil {
+					t.Fatalf("unexpected panic %v", recovered)
+				}
+				select {
+				case <-pending.done:
+				default:
+					t.Fatal("pending album left blocked")
+				}
+				if !pending.retryOnMiss || res.albums["album-01"] != nil || res.albums["album-00"] != prefix || prefix.album.ID != "album-00" {
+					t.Fatal("incomplete cleanup or lost completed prefix")
+				}
+				if fail == "partial" {
+					for _, stub := range playlist.Tracks {
+						got, err := res.song(t.Context(), stub, applemusic.TypePlaylist)
+						if err != nil || got.AlbumArtist == "" {
+							t.Fatalf("missing album for %s: %v", stub.ID, err)
+						}
+					}
+					if _, got := idCounts(calls); len(got) != 1 || got["album-01"] != 1 {
+						t.Fatalf("single reads: %v", got)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestProgressiveAlbumPanicStopsPendingTrack(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		playlist, songs, albums := buildLargePlaylistFixture(4, 2)
+		calls := &callLog{}
+		base := &pipelineFakeCatalog{fakeDownloaderCatalog: fakeDownloaderCatalog{
+			calls: calls, songs: songs, albums: albums,
+		}}
+		release := make(chan struct{})
+		cat := &progressivePipelineCatalog{base, func(context.Context, string) error {
+			<-release
+			panic("broken album group")
+		}}
+		res := newTrackMetadataResolver(newPipelineDownloader(t, cat, 1), "us")
+		stop := res.startPrefetchPipeline(t.Context(), playlist.Tracks, applemusic.TypePlaylist, true, 8)
+		waiter := make(chan any, 1)
+		go func() {
+			defer func() { waiter <- recover() }()
+			_, _ = res.song(t.Context(), playlist.Tracks[2], applemusic.TypePlaylist)
+		}()
+		synctest.Wait()
+		close(release)
+		p := <-waiter
+		var stopped any
+		func() {
+			defer func() { stopped = recover() }()
+			stop()
+		}()
+		if _, single := idCounts(calls); len(single) != 0 || !strings.Contains(fmt.Sprint(p), "broken album group") || !strings.Contains(fmt.Sprint(stopped), "broken album group") {
+			t.Fatalf("waiter %v, single reads %v, stop panic %t", p, single, stopped != nil)
+		}
+	})
+}

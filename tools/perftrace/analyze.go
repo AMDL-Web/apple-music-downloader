@@ -82,6 +82,7 @@ type TrackReport struct {
 // RelSpan is a RawSpan normalized to milliseconds relative to its job's
 // OriginNS, assigned to a visualization lane.
 type RelSpan struct {
+	ResolveTimings
 	Stage      string  `json:"stage"`
 	Lane       string  `json:"lane"`
 	RelStartMS float64 `json:"rel_start_ms"`
@@ -259,20 +260,21 @@ func buildJobReport(jobID string, spans []RawSpan, timings []TrackTiming) JobRep
 			dur = round3(float64(s.EndNS-s.StartNS) / 1e6)
 		}
 		return RelSpan{
-			Stage:      s.Stage,
-			Lane:       laneForStage(s.Stage),
-			RelStartMS: relStart,
-			RelEndMS:   relEnd,
-			DurMS:      round3(dur),
-			StartNS:    s.StartNS,
-			EndNS:      s.EndNS,
-			Codec:      s.Codec,
-			Bytes:      s.Bytes,
-			WorkMS:     round3(s.WorkMS),
-			WaitMS:     round3(s.WaitMS),
-			Tracks:     s.Tracks,
-			Detail:     s.Detail,
-			Err:        s.Err,
+			ResolveTimings: s.ResolveTimings,
+			Stage:          s.Stage,
+			Lane:           laneForStage(s.Stage),
+			RelStartMS:     relStart,
+			RelEndMS:       relEnd,
+			DurMS:          round3(dur),
+			StartNS:        s.StartNS,
+			EndNS:          s.EndNS,
+			Codec:          s.Codec,
+			Bytes:          s.Bytes,
+			WorkMS:         round3(s.WorkMS),
+			WaitMS:         round3(s.WaitMS),
+			Tracks:         s.Tracks,
+			Detail:         s.Detail,
+			Err:            s.Err,
 		}
 	}
 
@@ -404,7 +406,13 @@ func buildTrackReport(jobID string, rawSpans []RawSpan, tt *TrackTiming, originN
 		}
 		addLegacy("track_resolve", tt.ResolveMS)
 		addLegacy("select_stream", tt.SelectMS)
-		addLegacy("cdn_download", tt.DownloadMS)
+		if tt.CDNDownloadMS != nil {
+			addLegacy("wait_inflight", tt.WaitInFlightMS)
+			addLegacy("wait_download", tt.WaitDownloadMS)
+			addLegacy("cdn_download", *tt.CDNDownloadMS)
+		} else {
+			addLegacy("cdn_download", tt.DownloadMS)
+		}
 		addLegacy("prepare_keys", tt.KeyWaitMS)
 		addLegacy("enrich_wait", tt.EnrichWaitMS)
 		addLegacy("decrypt_mux", tt.DecryptMS)
@@ -705,7 +713,7 @@ func laneForStage(stage string) string {
 		return "standalone_cover"
 	case "track_resolve", "select_stream", "cdn_download", "decrypt_tail", "decrypt_mux", "verify", "alac_repair", "enrich_wait", "tag", "commit":
 		return "audio_main"
-	case "enrich_cover", "enrich_lyrics":
+	case "enrich_cover", "enrich_lyrics", "prefetch_albums":
 		return "enrichment"
 	case "prefetch_keys", "prepare_keys":
 		return "drm_keys"
