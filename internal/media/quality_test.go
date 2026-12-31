@@ -566,8 +566,11 @@ func TestQualityQuerySupportsCollectionURLTypes(t *testing.T) {
 
 	manifestMu.Lock()
 	defer manifestMu.Unlock()
-	if manifestHits["/s2.m3u8"] != 3 {
-		t.Fatalf("s2 manifest hits = %d, want one catalog master per downloader across duplicate tracks", manifestHits["/s2.m3u8"])
+	// The missing HE rendition triggers a device lookup for each occurrence.
+	// A previous catalog inventory cannot stand in for the device response,
+	// even though this fixture returns the same URL for both.
+	if manifestHits["/s2.m3u8"] != 4 {
+		t.Fatalf("s2 manifest hits = %d, want one inventory for each track occurrence", manifestHits["/s2.m3u8"])
 	}
 	if mediaHits != 0 {
 		t.Fatalf("media playlist hits = %d, want quality inventory to stop at the master playlist", mediaHits)
