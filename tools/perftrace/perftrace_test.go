@@ -495,14 +495,32 @@ func TestFetchLogsForwardPaginationFromSeq1(t *testing.T) {
 
 func TestTrackTimingsSeparateQueueFromTransfer(t *testing.T) {
 	t.Parallel()
-	const line = `time=2026-12-08T12:00:05.000Z level=DEBUG msg="track timings" job_id=j item_id=i codec=alac total_ms=2000 select_ms=400 catalog_master_hits=1 device_manifest_ms=340 media_playlist_ms=60 download_ms=1500 wait_inflight_ms=800 wait_download_ms=700 cdn_download_ms=0`
+	const line = `time=2026-12-08T12:00:05.000Z level=DEBUG msg="track timings" job_id=j item_id=i codec=alac total_ms=2000 select_ms=400 catalog_master_hits=1 device_manifest_ms=340 store_gate_ms=180 store_request_ms=150 store_attempts=2 store_429=1 media_playlist_ms=60 download_ms=1500 wait_inflight_ms=800 wait_download_ms=700 cdn_download_ms=0`
 	p, err := parseInput(strings.NewReader(line))
 	if err != nil {
 		t.Fatal(err)
 	}
 	tr := analyze(p, "timings.log", FilterOptions{}).Jobs[0].Tracks[0]
 	if tr.StageMS["cdn_download"] != 0 || tr.StageMS["wait_inflight"] != 800 || tr.StageMS["wait_download"] != 700 ||
-		tr.Timing.CatalogMasterHits != 1 || tr.Timing.DeviceManifestMS != 340 || tr.Timing.MediaPlaylistMS != 60 {
+		tr.Timing.CatalogMasterHits != 1 || tr.Timing.DeviceManifestMS != 340 || tr.Timing.MediaPlaylistMS != 60 ||
+		tr.Timing.StoreGateMS != 180 || tr.Timing.StoreRequestMS != 150 || tr.Timing.StoreAttempts != 2 || tr.Timing.Store429 != 1 {
 		t.Fatalf("misattributed track timings: stages=%v timing=%+v", tr.StageMS, tr.Timing)
+	}
+}
+
+func TestResolverBreakdownKeepsOneJobInterval(t *testing.T) {
+	t.Parallel()
+	const line = `time=2026-12-08T12:00:05.000Z level=DEBUG msg="perf span" job_id=j stage=pending_resolve start_ns=1000000000 end_ns=1400000000 dur_ms=400 storefront_ms=3 catalog_read_ms=390 record_write_ms=7 amp_ready_ms=220 amp_gate_ms=30.5 amp_headers_ms=120 amp_attempts=2 amp_429=1`
+	log, err := parseInput(strings.NewReader(line))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := analyze(log, "resolve.log", FilterOptions{JobIDs: []string{"j"}})
+	if len(r.Jobs) != 1 || len(r.Jobs[0].JobSpans) != 1 || r.Jobs[0].WallMS != 400 {
+		t.Fatalf("unexpected intervals: %+v", r.Jobs)
+	}
+	sp := r.Jobs[0].JobSpans[0]
+	if sp.CatalogReadMS != 390 || sp.StorefrontMS != 3 || sp.RecordWriteMS != 7 || sp.AMPReadyMS != 220 || sp.AMPGateMS != 30.5 || sp.AMPHeadersMS != 120 || sp.AMPAttempts != 2 || sp.AMP429 != 1 {
+		t.Fatalf("missing nested times: %+v", sp)
 	}
 }

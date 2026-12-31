@@ -100,7 +100,7 @@ func (d *Downloader) processRecordRun(ctx context.Context, job domain.Job, repor
 	}
 
 	resolveSpan := logging.BeginPerfSpan(ctx, d.logger, "record_resolve", "detail", string(parsed.Type))
-	resolved, err := d.resolveRecord(ctx, job, &parsed, record, reporter)
+	resolved, err := d.resolveRecord(ctx, job, &parsed, record, reporter, &resolveSpan)
 	resolveSpan.End()
 	if err != nil {
 		return err
@@ -349,7 +349,7 @@ func (d *Downloader) finishOrDetachRecordCovers(
 // account order; the first that has the record becomes its pin and
 // parsed's storefront. Found nowhere, the record is marked not_in_storefront
 // and the run fails without counting a failure against any slot.
-func (d *Downloader) resolveRecord(ctx context.Context, job domain.Job, parsed *applemusic.ParsedURL, record jobs.RecordReporter, reporter jobs.Reporter) (resolvedCollection, error) {
+func (d *Downloader) resolveRecord(ctx context.Context, job domain.Job, parsed *applemusic.ParsedURL, record jobs.RecordReporter, reporter jobs.Reporter, span *logging.PerfSpan) (resolvedCollection, error) {
 	if parsed.Type == applemusic.TypeVideo {
 		readMV := func(storefront string) (applemusic.Song, error) {
 			return d.resolveMusicVideo(ctx, storefront, parsed.ID)
@@ -393,17 +393,18 @@ func (d *Downloader) resolveRecord(ctx context.Context, job domain.Job, parsed *
 		}
 		return musicVideoCollection(song), nil
 	}
+	readCtx, readDone := span.TraceCatalog(ctx)
 	read := func(storefront string) (applemusic.Collection, error) {
 		if parsed.Type == applemusic.TypeAlbum {
 			if applemusic.IsLibraryAlbumID(parsed.ID) {
-				return d.readLibraryAlbum(ctx, storefront, parsed.ID)
+				return d.readLibraryAlbum(readCtx, storefront, parsed.ID)
 			}
-			return d.catalog.Album(ctx, storefront, parsed.ID)
+			return d.catalog.Album(readCtx, storefront, parsed.ID)
 		}
 		if applemusic.IsLibraryPlaylistID(parsed.ID) {
-			return d.readLibraryPlaylist(ctx, storefront, parsed.ID)
+			return d.readLibraryPlaylist(readCtx, storefront, parsed.ID)
 		}
-		return d.catalog.Playlist(ctx, storefront, parsed.ID, d.tokens.PlaylistCoverTokenWait(ctx, storefront, parsed.ID))
+		return d.catalog.Playlist(readCtx, storefront, parsed.ID, d.tokens.PlaylistCoverTokenWait(readCtx, storefront, parsed.ID))
 	}
 	collection, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) (applemusic.Collection, error) {
 		return read(parsed.Storefront)
@@ -420,6 +421,7 @@ func (d *Downloader) resolveRecord(ctx context.Context, job domain.Job, parsed *
 				continue
 			}
 			if pinErr := record.SetRecordPin(ctx, job.ResourceKind, job.ResourceID, other); pinErr != nil {
+				readDone()
 				return resolvedCollection{}, errors.Join(err, pinErr)
 			}
 			logging.FromContext(ctx, d.logger).Info("record found in another account's storefront; pinned there",
@@ -428,6 +430,7 @@ func (d *Downloader) resolveRecord(ctx context.Context, job domain.Job, parsed *
 			break
 		}
 	}
+	readDone()
 	if err != nil {
 		if ctx.Err() == nil && isCatalogNotFound(err) {
 			if stateErr := record.SetCatalogState(ctx, job.ResourceKind, job.ResourceID, domain.CatalogNotInStorefront); stateErr != nil {
@@ -440,7 +443,10 @@ func (d *Downloader) resolveRecord(ctx context.Context, job domain.Job, parsed *
 		if collection.ID == "" {
 			collection.ID = parsed.ID
 		}
-		if err := record.ApplyAlbumRead(ctx, albumRead(collection, parsed.Storefront)); err != nil {
+		writeDone := span.Measure("record_write_ms")
+		err = record.ApplyAlbumRead(ctx, albumRead(collection, parsed.Storefront))
+		writeDone()
+		if err != nil {
 			return resolvedCollection{}, fmt.Errorf("store the read of album %s: %w", parsed.ID, err)
 		}
 		return albumCollection(collection), nil
@@ -448,7 +454,10 @@ func (d *Downloader) resolveRecord(ctx context.Context, job domain.Job, parsed *
 	if collection.ID == "" {
 		collection.ID = parsed.ID
 	}
-	if err := record.ApplyPlaylistRead(ctx, playlistRead(collection, parsed.Storefront)); err != nil {
+	writeDone := span.Measure("record_write_ms")
+	err = record.ApplyPlaylistRead(ctx, playlistRead(collection, parsed.Storefront))
+	writeDone()
+	if err != nil {
 		return resolvedCollection{}, fmt.Errorf("store the read of playlist %s: %w", parsed.ID, err)
 	}
 	return playlistCollection(collection), nil

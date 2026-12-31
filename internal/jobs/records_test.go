@@ -2171,3 +2171,30 @@ func TestFullCapacityDirectSingleTargetLandsFirstAndReResumeAfterPauseWorks(t *t
 		t.Fatalf("solo-paused priority = %d, want PriorityNow", job.Priority)
 	}
 }
+
+func TestResolverStartsReadyRowsBeforeLaterStorefrontBatch(t *testing.T) {
+	t.Parallel()
+	m := newTestManager(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	m.SetCatalog(&interruptedCatalog{cancel: cancel})
+	// All five rows fit one page. The JP lookup cancels the resolver.
+	var adds []domain.PendingAdd
+	for i, id := range []string{"ready", "one", "two", "three", "last"} {
+		row := domain.PendingAdd{Kind: domain.PendingSong, CatalogID: id, Storefront: "us", Source: domain.SourceManual, AddedAt: time.Unix(int64(i+1), 0)}
+		if i == 0 {
+			row.Kind = domain.PendingAlbum
+		}
+		if i >= 3 {
+			row.Storefront = "jp"
+		}
+		adds = append(adds, row)
+	}
+	if err := m.AddPendingBatch(ctx, adds); err != nil {
+		t.Fatal(err)
+	}
+	m.resolvePending(ctx)
+	if ctx.Err() == nil || m.QueueStats().QueueDepth != 3 {
+		t.Fatalf("later batch blocked ready records: canceled=%v, queue=%d", ctx.Err(), m.QueueStats().QueueDepth)
+	}
+}
