@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -372,30 +371,34 @@ func (c *CatalogClient) SongMetadata(ctx context.Context, storefront, id string)
 // and populating the cache for every returned song. Missing IDs are omitted
 // from the returned map so callers can fall back per song when needed.
 func (c *CatalogClient) SongsBatch(ctx context.Context, storefront string, ids []string) (map[string]Song, error) {
-	keys := c.batchKeys("song", storefront, ids)
+	return c.catalogTracksBatch(ctx, storefront, "song", ids, c.api.SongsBatch)
+}
+
+func (c *CatalogClient) catalogTracksBatch(ctx context.Context, storefront, kind string, ids []string, read func(context.Context, string, []string) ([]Song, error)) (map[string]Song, error) {
+	keys := c.batchKeys(kind, storefront, ids)
 	var chunkErr error
-	values, err := c.cache.DoBatch(ctx, keys, songCacheTTL, songCacheBytes, func(fetchCtx context.Context, missing []catalogCacheKey) (map[catalogCacheKey]any, error) {
-		fetched := make(map[catalogCacheKey]any, len(missing))
-		for chunk := range slices.Chunk(catalogIDs(missing), maxCatalogSongBatchSize) {
-			songs, err := c.api.SongsBatch(fetchCtx, storefront, chunk)
-			if IsNotFound(err) {
-				// Leave this chunk absent so single lookups surface the precise 404.
-				continue
-			}
-			if err != nil {
-				chunkErr = cleanAMPAPIError(err)
-				return fetched, wrapBatchError(chunkErr)
-			}
+	values, err := c.cache.DoBatchChunks(ctx, keys, songCacheTTL, songCacheBytes, maxCatalogSongBatchSize, func(fetchCtx context.Context, missing []catalogCacheKey) (map[catalogCacheKey]any, error) {
+		songs, err := read(fetchCtx, storefront, catalogIDs(missing))
+		if IsNotFound(err) {
+			// Leave this chunk absent so single lookups surface the precise 404.
+			return nil, nil
+		}
+		if err != nil {
+			chunkErr = cleanAMPAPIError(err)
+			return nil, wrapBatchError(chunkErr)
+		}
+		if kind == "song" {
 			c.notePlayback(storefront, songs...)
-			for _, song := range songs {
-				fetched[c.catalogKey("song", storefront, song.ID)] = song
-			}
+		}
+		fetched := make(map[catalogCacheKey]any, len(songs))
+		for _, song := range songs {
+			fetched[c.catalogKey(kind, storefront, song.ID)] = song
 		}
 		return fetched, nil
-	})
-	// A joined SongMetadata may have returned 404 before our own chunk
+	}, nil)
+	// A joined single lookup may have returned 404 before our own chunk
 	// error in input order. Omit that song without hiding the chunk error.
-	// Only a canceled DoBatch can return before fetch finishes.
+	// Only a canceled DoBatchChunks can return before fetch finishes.
 	if raw, fromBatch := unwrapBatchError(err); fromBatch {
 		err = raw
 	} else if IsNotFound(err) {
@@ -469,14 +472,10 @@ func (c *CatalogClient) AlbumsBatchReady(ctx context.Context, storefront string,
 }
 
 func (c *CatalogClient) albumsBatch(ctx context.Context, storefront string, ids []string, ready func(catalogCacheKey, any)) (map[catalogCacheKey]any, error) {
-	// The regular API keeps its single fetch and error boundary. Progressive
-	// reads split only new misses, after joining all overlapping flights.
-	size := 0
-	if ready != nil {
-		size = ampapi.MaxAlbumBatchSize
-	}
+	// Register all misses together so a caller joining a later request
+	// keeps only its own keys alive if the original batch is canceled.
 	keys := c.batchKeys("album", storefront, ids)
-	values, err := c.cache.DoBatchChunks(ctx, keys, albumCacheTTL, collectionCacheBytes, size, func(fetchCtx context.Context, missing []catalogCacheKey) (map[catalogCacheKey]any, error) {
+	values, err := c.cache.DoBatchChunks(ctx, keys, albumCacheTTL, collectionCacheBytes, ampapi.MaxAlbumBatchSize, func(fetchCtx context.Context, missing []catalogCacheKey) (map[catalogCacheKey]any, error) {
 		albums, err := c.api.AlbumsBatch(fetchCtx, storefront, catalogIDs(missing))
 		fetched := make(map[catalogCacheKey]any, len(albums))
 		for id, album := range albums {

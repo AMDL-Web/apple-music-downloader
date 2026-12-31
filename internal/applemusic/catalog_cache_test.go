@@ -386,3 +386,73 @@ func TestAlbumsBatchReadyPublishesPagedAndCachedAlbumsBeforeFailure(t *testing.T
 		}
 	})
 }
+
+func TestCatalogBatchKeepsOnlyJoinedTailAfterCancel(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"albums", "songs", "music-videos"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				size := 64
+				if kind == "albums" {
+					size = 12
+				}
+				ids := make([]string, 2*size+1)
+				for i := range ids {
+					ids[i] = fmt.Sprint(i + 1)
+				}
+				last := ids[len(ids)-1]
+				first := strings.Join(ids[:size], ",")
+				release := make(chan struct{})
+				var requests []string
+				c := newTestClient(t, enUS, func(req *http.Request) *http.Response {
+					group := req.URL.Query().Get("ids")
+					requests = append(requests, group)
+					switch group {
+					case first:
+						<-release
+						return jsonResponse(http.StatusOK, `{"data":[]}`)
+					case last:
+						return jsonResponse(http.StatusOK, fmt.Sprintf(`{"data":[{"id":%q,"type":%q}]}`, last, kind))
+					default:
+						return jsonResponse(http.StatusUnprocessableEntity, "{}")
+					}
+				})
+				read := func(ctx context.Context, keys []string) (string, error) {
+					switch kind {
+					case "albums":
+						got, err := c.AlbumsBatch(ctx, "us", keys)
+						return got[last].ID, err
+					case "songs":
+						got, err := c.SongsBatch(ctx, "us", keys)
+						return got[last].ID, err
+					default:
+						got, err := c.MusicVideosBatch(ctx, "us", keys)
+						return got[last].ID, err
+					}
+				}
+				owner, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				go func() {
+					if _, err := read(owner, ids); err != context.Canceled {
+						t.Errorf("owner: %v", err)
+					}
+				}()
+				synctest.Wait()
+				go func() {
+					if got, err := read(t.Context(), []string{last}); err != nil || got != last {
+						t.Errorf("shared tail %q, %v", got, err)
+					}
+				}()
+				synctest.Wait()
+				cancel()
+				synctest.Wait()
+				close(release)
+				synctest.Wait()
+				if !slices.Equal(requests, []string{first, last}) {
+					t.Errorf("unexpected requests: %v", requests)
+				}
+			})
+		})
+	}
+}

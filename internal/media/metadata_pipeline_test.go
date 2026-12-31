@@ -1441,3 +1441,37 @@ func TestPlaylistProgressiveAlbumTailCleanup(t *testing.T) {
 		})
 	}
 }
+
+func TestProgressiveAlbumPanicStopsPendingTrack(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		playlist, songs, albums := buildLargePlaylistFixture(4, 2)
+		calls := &callLog{}
+		base := &pipelineFakeCatalog{fakeDownloaderCatalog: fakeDownloaderCatalog{
+			calls: calls, songs: songs, albums: albums,
+		}}
+		release := make(chan struct{})
+		cat := &progressivePipelineCatalog{base, func(context.Context, string) error {
+			<-release
+			panic("broken album group")
+		}}
+		res := newTrackMetadataResolver(newPipelineDownloader(t, cat, 1), "us")
+		stop := res.startPrefetchPipeline(t.Context(), playlist.Tracks, applemusic.TypePlaylist, true, 8)
+		waiter := make(chan any, 1)
+		go func() {
+			defer func() { waiter <- recover() }()
+			_, _ = res.song(t.Context(), playlist.Tracks[2], applemusic.TypePlaylist)
+		}()
+		synctest.Wait()
+		close(release)
+		p := <-waiter
+		var stopped any
+		func() {
+			defer func() { stopped = recover() }()
+			stop()
+		}()
+		if _, single := idCounts(calls); len(single) != 0 || !strings.Contains(fmt.Sprint(p), "broken album group") || !strings.Contains(fmt.Sprint(stopped), "broken album group") {
+			t.Fatalf("waiter %v, single reads %v, stop panic %t", p, single, stopped != nil)
+		}
+	})
+}

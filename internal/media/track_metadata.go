@@ -367,11 +367,7 @@ func (r *trackMetadataResolver) startPrefetchPipeline(ctx context.Context, track
 		closedFrom := firstBackground
 		defer func() {
 			if p := recover(); p != nil {
-				r.mu.Lock()
-				if r.bgPanic == nil {
-					r.bgPanic = &prefetchPanic{value: p, stack: debug.Stack()}
-				}
-				r.mu.Unlock()
+				r.recordPrefetchPanic(p)
 			}
 			for w := closedFrom; w < len(doneChs); w++ {
 				close(doneChs[w])
@@ -498,7 +494,7 @@ func (r *trackMetadataResolver) prepareAlbums(ctx context.Context, songs []apple
 	progressive, ok := bc.(progressiveAlbumCatalog)
 	if ok && len(ids) > 1 {
 		return func(ctx context.Context) {
-			defer r.retryPendingAlbums(pending)
+			defer r.finishAlbumBatch(pending)
 			// Best effort: omitted or failed albums fall back to the normal
 			// coalesced Album read, including after a partial batch error.
 			span := logging.BeginPerfSpan(ctx, r.downloader.logger, "prefetch_albums", "albums", len(ids))
@@ -516,7 +512,7 @@ func (r *trackMetadataResolver) prepareAlbums(ctx context.Context, songs []apple
 		}
 	}
 
-	defer r.retryPendingAlbums(pending)
+	defer r.finishAlbumBatch(pending)
 	fetched, err := bc.AlbumsBatch(ctx, r.storefront, ids)
 	if err == nil || ctx.Err() == nil {
 		for id, album := range fetched {
@@ -541,7 +537,21 @@ func (r *trackMetadataResolver) publishAlbum(pending map[string]*albumMetadataRe
 	r.mu.Unlock()
 }
 
-func (r *trackMetadataResolver) retryPendingAlbums(pending map[string]*albumMetadataResult) {
+func (r *trackMetadataResolver) recordPrefetchPanic(value any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.bgPanic == nil {
+		r.bgPanic = &prefetchPanic{value: value, stack: debug.Stack()}
+	}
+}
+
+// Record failures before waking waiters. They can already be inside album,
+// past the song wave barrier, when the background prefetcher panics.
+func (r *trackMetadataResolver) finishAlbumBatch(pending map[string]*albumMetadataResult) {
+	if p := recover(); p != nil {
+		r.recordPrefetchPanic(p)
+		defer panic(p)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for id, p := range pending {
@@ -660,6 +670,10 @@ func (r *trackMetadataResolver) song(ctx context.Context, initial applemusic.Son
 func (r *trackMetadataResolver) album(ctx context.Context, albumID string) (applemusic.Collection, error) {
 	for {
 		r.mu.Lock()
+		if p := r.bgPanic; p != nil {
+			r.mu.Unlock()
+			panic(p)
+		}
 		if pending, ok := r.albums[albumID]; ok {
 			r.mu.Unlock()
 			select {
