@@ -206,15 +206,9 @@ jobs:
           GCP_PROJECT: ${{ vars.GCP_PROJECT_ID }}
           GCP_ZONE: ${{ vars.GCP_CI_RUNNER_ZONE }}
           GCP_INSTANCE: ${{ vars.GCP_CI_RUNNER_INSTANCE }}
-        run: |
-          set -eu
-          curl -fsS --connect-timeout 3 --max-time 8 -X POST \
-            -H "Authorization: Bearer $GCP_TOKEN" \
-            -H "Content-Length: 0" \
-            "https://compute.googleapis.com/compute/v1/projects/${GCP_PROJECT}/zones/${GCP_ZONE}/instances/${GCP_INSTANCE}/start" \
-            >/dev/null
-          echo "triggered=true" >> "$GITHUB_OUTPUT"
-          echo "Triggered start for GCP runner ${GCP_INSTANCE} (${GCP_ZONE}); heavy jobs will wait briefly for it while ordinary jobs start immediately."
+          GCP_FALLBACK_ZONE: ${{ vars.GCP_CI_RUNNER_FALLBACK_ZONE }}
+          GCP_FALLBACK_INSTANCE: ${{ vars.GCP_CI_RUNNER_FALLBACK_INSTANCE }}
+        run: node .github/scripts/wake-gcp-runner.mjs
 
   # Runs in parallel with all ordinary CI jobs ONLY when `changes` just woke a
   # sleeping GCP C4D VM. Real VM boot + runner registration takes ~25s, whereas
