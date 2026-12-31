@@ -72,3 +72,28 @@ func isLinuxRotationalDevice(major, minor uint32) bool {
 	}
 	return false
 }
+
+// sameFilesystem reports whether existing directories dirA and dirB reside on
+// the same filesystem mount so os.Rename can move files between them without
+// EXDEV. It follows directory symlinks just like rename(2). When stat fails,
+// known is false and callers must fall back to the default rename-then-EXDEV
+// path.
+func sameFilesystem(dirA, dirB string) (same, known bool) {
+	var stxA, stxB unix.Statx_t
+	errA := unix.Statx(unix.AT_FDCWD, dirA, 0, unix.STATX_MNT_ID, &stxA)
+	errB := unix.Statx(unix.AT_FDCWD, dirB, 0, unix.STATX_MNT_ID, &stxB)
+	if errA == nil && errB == nil {
+		if stxA.Dev_major != stxB.Dev_major || stxA.Dev_minor != stxB.Dev_minor {
+			return false, true
+		}
+		if stxA.Mask&unix.STATX_MNT_ID != 0 && stxB.Mask&unix.STATX_MNT_ID != 0 && stxA.Mnt_id != stxB.Mnt_id {
+			return false, true
+		}
+		return true, true
+	}
+	var stA, stB unix.Stat_t
+	if unix.Stat(dirA, &stA) != nil || unix.Stat(dirB, &stB) != nil {
+		return false, false
+	}
+	return stA.Dev == stB.Dev, true
+}
