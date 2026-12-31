@@ -507,7 +507,8 @@ func decryptHLSReaderToFile(
 	if err != nil {
 		return err
 	}
-	bw := bufio.NewWriterSize(outFile, transferBufferBytes)
+	bw := acquireHLSBufWriter(outFile)
+	defer releaseHLSBufWriter(bw)
 	var runErr error
 	if len(key) == 0 || encInfo.Scheme == "" {
 		_, runErr = io.Copy(bw, src)
@@ -1045,6 +1046,34 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 	segDir := filepath.Dir(dstPath)
 	segPrefix := filepath.Base(dstPath)
 
+	// Track high-water in-memory segment size and consecutive spills within this
+	// stream so variable-bitrate .m4s segments pre-acquire the right pooled slab
+	// bucket (avoiding repeated grow+copy cycles) and consistently >8 MiB 4K
+	// segments skip the doomed in-memory phase directly to the buffered spill path.
+	var (
+		segSizeHint       atomic.Int64
+		consecutiveSpills atomic.Int32
+	)
+	recordSegSize := func(n int64) {
+		if n <= 0 {
+			return
+		}
+		if n > hlsInMemMaxSegBytes {
+			consecutiveSpills.Add(1)
+			return
+		}
+		consecutiveSpills.Store(0)
+		for {
+			cur := segSizeHint.Load()
+			if n <= cur {
+				return
+			}
+			if segSizeHint.CompareAndSwap(cur, n) {
+				return
+			}
+		}
+	}
+
 	fetchSegment := func(idx int, s hls.Segment) hlsSegmentResult {
 		segURL := hls.ResourceURL(playlistURL, s.URI)
 
@@ -1053,12 +1082,16 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 		// up to hlsInMemMaxSegBytes, spilling to a 256 KiB buffered
 		// temp file only if a segment exceeds the cap or budget.
 		memReserve := int64(2 << 20)
+		initialHint := int(min(segSizeHint.Load(), hlsInMemMaxSegBytes))
 		if s.ByteRange != nil && s.ByteRange.Length > 0 {
 			if s.ByteRange.Length <= hlsInMemMaxSegBytes {
 				memReserve = s.ByteRange.Length
+				initialHint = int(s.ByteRange.Length)
 			} else {
 				memReserve = 0
 			}
+		} else if consecutiveSpills.Load() >= 2 {
+			memReserve = 0
 		}
 		var memRelease func()
 		if memReserve > 0 {
@@ -1071,19 +1104,28 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 		segPath := filepath.Join(segDir, fmt.Sprintf("%s.seg%05d.part", segPrefix, idx))
 		if memRelease != nil {
 			var (
-				buf       bytes.Buffer
+				segBuf    []byte
 				spilled   bool
 				spillFile *os.File
 				spillBW   *bufio.Writer
 			)
+			releaseSegBuf := func() {
+				if segBuf != nil {
+					releaseHLSSegSlab(segBuf)
+					segBuf = nil
+				}
+			}
 			n, serr := streamHLSSegmentWithRetry(fetchCtx, hc, segURL, s.ByteRange, mediaStallTimeout, segAttempts, reportBytes, noteSegRetry, func() (io.Writer, func(bool) error, error) {
-				buf.Reset()
+				if segBuf != nil {
+					segBuf = segBuf[:0]
+				}
 				spilled = false
 				spillFile, spillBW = nil, nil
 				sw := &spillableSegWriter{
-					buf:     &buf,
-					limit:   hlsInMemMaxSegBytes,
-					segPath: segPath,
+					buf:         &segBuf,
+					initialHint: initialHint,
+					limit:       hlsInMemMaxSegBytes,
+					segPath:     segPath,
 					onSpill: func(f *os.File, bw *bufio.Writer) {
 						spilled = true
 						spillFile, spillBW = f, bw
@@ -1097,6 +1139,8 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 					if commit && spillBW != nil {
 						flushErr = spillBW.Flush()
 					}
+					releaseHLSBufWriter(spillBW)
+					spillBW = nil
 					var closeErr error
 					if spillFile != nil {
 						closeErr = spillFile.Close()
@@ -1111,31 +1155,43 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 				}, nil
 			})
 			if serr != nil {
+				releaseSegBuf()
 				memRelease()
 				_ = os.Remove(segPath)
 				return hlsSegmentResult{err: serr}
 			}
 			markSegFetched(n)
+			recordSegSize(n)
 			if spilled {
+				releaseSegBuf()
 				memRelease()
 				return hlsSegmentResult{path: segPath, size: n}
 			}
-			return hlsSegmentResult{data: buf.Bytes(), release: memRelease, size: n}
+			data := segBuf
+			var releaseOnce sync.Once
+			release := func() {
+				releaseOnce.Do(func() {
+					releaseHLSSegSlab(data)
+					memRelease()
+				})
+			}
+			return hlsSegmentResult{data: data, release: release, size: n}
 		}
 
 		// Spill path for huge 4K segments or tight memory budget:
-		// write through a 256 KiB bufio.Writer.
+		// write through a pooled 256 KiB bufio.Writer.
 		n, serr := streamHLSSegmentWithRetry(fetchCtx, hc, segURL, s.ByteRange, mediaStallTimeout, segAttempts, reportBytes, noteSegRetry, func() (io.Writer, func(bool) error, error) {
 			f, ferr := os.Create(segPath)
 			if ferr != nil {
 				return nil, nil, ferr
 			}
-			bw := bufio.NewWriterSize(f, transferBufferBytes)
+			bw := acquireHLSBufWriter(f)
 			return bw, func(commit bool) error {
 				var flushErr error
 				if commit {
 					flushErr = bw.Flush()
 				}
+				releaseHLSBufWriter(bw)
 				closeErr := f.Close()
 				if !commit || flushErr != nil || closeErr != nil {
 					_ = os.Remove(segPath)
@@ -1151,10 +1207,12 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 			return hlsSegmentResult{err: serr}
 		}
 		markSegFetched(n)
+		recordSegSize(n)
 		return hlsSegmentResult{path: segPath, size: n}
 	}
 
 	pr, pw := io.Pipe()
+	var spillCopyBuf *[]byte
 	writeSegment := func(res hlsSegmentResult) error {
 		if res.err != nil {
 			return res.err
@@ -1169,7 +1227,10 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 			_ = os.Remove(res.path)
 			return oerr
 		}
-		_, cerr := io.CopyBuffer(pw, f, make([]byte, transferBufferBytes))
+		if spillCopyBuf == nil {
+			spillCopyBuf = acquireHLSCopyBuf()
+		}
+		_, cerr := io.CopyBuffer(pw, f, *spillCopyBuf)
 		_ = f.Close()
 		_ = os.Remove(res.path)
 		return cerr
@@ -1178,6 +1239,12 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 	feederWG.Add(1)
 	go func() {
 		defer feederWG.Done()
+		defer func() {
+			if spillCopyBuf != nil {
+				releaseHLSCopyBuf(spillCopyBuf)
+				spillCopyBuf = nil
+			}
+		}()
 		defer pw.Close()
 		if _, werr := pw.Write(initBytes); werr != nil {
 			_ = pw.CloseWithError(werr)
@@ -1316,7 +1383,8 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 		}
 		return err
 	}
-	bw := bufio.NewWriterSize(outFile, transferBufferBytes)
+	bw := acquireHLSBufWriter(outFile)
+	defer releaseHLSBufWriter(bw)
 
 	var runErr error
 	if len(key) == 0 || encInfo.Scheme == "" {
@@ -1355,32 +1423,49 @@ func (d *Downloader) downloadAndDecryptMultiSegmentHLS(
 }
 
 type spillableSegWriter struct {
-	buf     *bytes.Buffer
-	limit   int64
-	segPath string
-	onSpill func(*os.File, *bufio.Writer)
-	bw      *bufio.Writer
+	buf         *[]byte
+	initialHint int
+	limit       int64
+	segPath     string
+	onSpill     func(*os.File, *bufio.Writer)
+	bw          *bufio.Writer
 }
 
 func (w *spillableSegWriter) Write(p []byte) (int, error) {
 	if w.bw != nil {
 		return w.bw.Write(p)
 	}
-	if int64(w.buf.Len())+int64(len(p)) <= w.limit {
-		return w.buf.Write(p)
+	cur := *w.buf
+	need := int64(len(cur)) + int64(len(p))
+	if need <= w.limit {
+		if int(need) > cap(cur) {
+			want := int(need)
+			if len(cur) == 0 && w.initialHint > want {
+				want = min(w.initialHint, int(w.limit))
+			}
+			next := acquireHLSSegSlab(want)
+			next = append(next, cur...)
+			releaseHLSSegSlab(cur)
+			cur = next
+		}
+		cur = append(cur, p...)
+		*w.buf = cur
+		return len(p), nil
 	}
 	f, err := os.Create(w.segPath)
 	if err != nil {
 		return 0, err
 	}
-	bw := bufio.NewWriterSize(f, transferBufferBytes)
-	if w.buf.Len() > 0 {
-		if _, err := bw.Write(w.buf.Bytes()); err != nil {
+	bw := acquireHLSBufWriter(f)
+	if len(cur) > 0 {
+		if _, err := bw.Write(cur); err != nil {
+			releaseHLSBufWriter(bw)
 			_ = f.Close()
 			_ = os.Remove(w.segPath)
 			return 0, err
 		}
-		w.buf.Reset()
+		releaseHLSSegSlab(cur)
+		*w.buf = nil
 	}
 	w.bw = bw
 	if w.onSpill != nil {
