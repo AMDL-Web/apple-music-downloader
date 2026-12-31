@@ -348,6 +348,20 @@ func (d *Downloader) downloadHLSAVPair(
 	return err
 }
 
+// hlsMuxTrackSource describes one downloaded HLS track ready for interleaved
+// muxing. When encrypted is true, path points to the downloaded single-file
+// encrypted fMP4 (typically the resume checkpoint) and MuxInterleavedMP4
+// decrypts samples on the fly during Pass 2, eliminating an entire intermediate
+// plaintext file write and read (3x -> 2x write amplification).
+type hlsMuxTrackSource struct {
+	path      string
+	limit     int64
+	initLen   int64
+	key       []byte
+	iv        []byte
+	encrypted bool
+}
+
 func (d *Downloader) downloadHLSAVPairWithResume(
 	ctx context.Context,
 	videoPlaylistURL string,
@@ -362,6 +376,31 @@ func (d *Downloader) downloadHLSAVPairWithResume(
 	audioResume hlsResumeSpec,
 	onProgress func(frac float64, doneBytes int64),
 ) (int64, error) {
+	totalBytes, _, _, err := d.downloadHLSAVPairForMux(
+		ctx,
+		videoPlaylistURL, videoPL, videoKey, videoIV, videoDst, videoResume,
+		audioPlaylistURL, audioPL, audioKey, audioIV, audioDst, audioResume,
+		false,
+		onProgress,
+	)
+	return totalBytes, err
+}
+
+func (d *Downloader) downloadHLSAVPairForMux(
+	ctx context.Context,
+	videoPlaylistURL string,
+	videoPL hls.EncryptedMediaPlaylist,
+	videoKey, videoIV []byte,
+	videoDst string,
+	videoResume hlsResumeSpec,
+	audioPlaylistURL string,
+	audioPL hls.EncryptedMediaPlaylist,
+	audioKey, audioIV []byte,
+	audioDst string,
+	audioResume hlsResumeSpec,
+	deferSingleFileDecrypt bool,
+	onProgress func(frac float64, doneBytes int64),
+) (int64, hlsMuxTrackSource, hlsMuxTrackSource, error) {
 	dlCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -422,12 +461,15 @@ func (d *Downloader) downloadHLSAVPairWithResume(
 		onProgress(frac, doneSum)
 	}
 
-	var videoErr, audioErr error
-	var wg sync.WaitGroup
+	var (
+		videoSrc, audioSrc hlsMuxTrackSource
+		videoErr, audioErr error
+		wg                 sync.WaitGroup
+	)
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		videoErr = d.downloadAndDecryptHLSStreamWithResume(dlCtx, videoPlaylistURL, videoPL, videoKey, videoIV, videoDst, videoResume, func(done, total int64, segFrac float64) {
+		videoSrc, videoErr = d.downloadHLSStreamForMux(dlCtx, videoPlaylistURL, videoPL, videoKey, videoIV, videoDst, videoResume, deferSingleFileDecrypt, func(done, total int64, segFrac float64) {
 			updateTrack(true, done, total, segFrac)
 		})
 		if videoErr != nil {
@@ -436,7 +478,7 @@ func (d *Downloader) downloadHLSAVPairWithResume(
 	}()
 	go func() {
 		defer wg.Done()
-		audioErr = d.downloadAndDecryptHLSStreamWithResume(dlCtx, audioPlaylistURL, audioPL, audioKey, audioIV, audioDst, audioResume, func(done, total int64, segFrac float64) {
+		audioSrc, audioErr = d.downloadHLSStreamForMux(dlCtx, audioPlaylistURL, audioPL, audioKey, audioIV, audioDst, audioResume, deferSingleFileDecrypt, func(done, total int64, segFrac float64) {
 			updateTrack(false, done, total, segFrac)
 		})
 		if audioErr != nil {
@@ -448,15 +490,15 @@ func (d *Downloader) downloadHLSAVPairWithResume(
 	totalBytes := max(maxDoneBytes, videoTotal+audioTotal)
 	reportMu.Unlock()
 	if videoErr != nil {
-		return totalBytes, fmt.Errorf("video track: %w", videoErr)
+		return totalBytes, hlsMuxTrackSource{}, hlsMuxTrackSource{}, fmt.Errorf("video track: %w", videoErr)
 	}
 	if audioErr != nil {
-		return totalBytes, fmt.Errorf("audio track: %w", audioErr)
+		return totalBytes, hlsMuxTrackSource{}, hlsMuxTrackSource{}, fmt.Errorf("audio track: %w", audioErr)
 	}
-	return totalBytes, nil
+	return totalBytes, videoSrc, audioSrc, nil
 }
 
-func (d *Downloader) downloadAndDecryptHLSStreamWithResume(
+func (d *Downloader) downloadHLSStreamForMux(
 	ctx context.Context,
 	playlistURL string,
 	pl hls.EncryptedMediaPlaylist,
@@ -464,12 +506,16 @@ func (d *Downloader) downloadAndDecryptHLSStreamWithResume(
 	contentIV []byte,
 	dstPath string,
 	resume hlsResumeSpec,
+	deferSingleFileDecrypt bool,
 	onProgress func(doneBytes, totalBytes int64, segFrac float64),
-) error {
+) (hlsMuxTrackSource, error) {
 	if spec, ok := pl.ContiguousSingleFile(playlistURL, defaultMinSegmentedBytes); ok {
-		return d.downloadAndDecryptSingleFileHLSWithResume(ctx, spec, key, contentIV, dstPath, resume, onProgress)
+		return d.downloadSingleFileHLSForMux(ctx, spec, key, contentIV, dstPath, resume, deferSingleFileDecrypt, onProgress)
 	}
-	return d.downloadAndDecryptMultiSegmentHLS(ctx, playlistURL, pl, key, contentIV, dstPath, onProgress)
+	if err := d.downloadAndDecryptMultiSegmentHLS(ctx, playlistURL, pl, key, contentIV, dstPath, onProgress); err != nil {
+		return hlsMuxTrackSource{}, err
+	}
+	return hlsMuxTrackSource{path: dstPath}, nil
 }
 
 func decryptHLSReaderToFile(
@@ -554,19 +600,35 @@ func (d *Downloader) downloadAndDecryptSingleFileHLSWithResume(
 	resume hlsResumeSpec,
 	onProgress func(doneBytes, totalBytes int64, segFrac float64),
 ) error {
+	_, err := d.downloadSingleFileHLSForMux(ctx, spec, key, contentIV, dstPath, resume, false, onProgress)
+	return err
+}
+
+func (d *Downloader) downloadSingleFileHLSForMux(
+	ctx context.Context,
+	spec hls.SingleFileSpec,
+	key []byte,
+	contentIV []byte,
+	dstPath string,
+	resume hlsResumeSpec,
+	deferDecrypt bool,
+	onProgress func(doneBytes, totalBytes int64, segFrac float64),
+) (hlsMuxTrackSource, error) {
 	var rawPath, metaPath string
 	if resume.enabled() {
 		rawPath, metaPath = resume.paths()
 		if err := os.MkdirAll(filepath.Dir(rawPath), 0o755); err != nil {
-			return fmt.Errorf("create hls resume dir: %w", err)
+			return hlsMuxTrackSource{}, fmt.Errorf("create hls resume dir: %w", err)
 		}
 	} else {
 		rawPath = dstPath + ".raw.part"
 		metaPath = rawPath + ".meta"
-		defer func() {
-			_ = os.Remove(rawPath)
-			_ = os.Remove(metaPath)
-		}()
+		if !deferDecrypt {
+			defer func() {
+				_ = os.Remove(rawPath)
+				_ = os.Remove(metaPath)
+			}()
+		}
 	}
 
 	client, finish := d.beginHLSStreamTransfer(spec.URL)
@@ -660,7 +722,9 @@ func (d *Downloader) downloadAndDecryptSingleFileHLSWithResume(
 	dlOpts := cdnhttp.DownloadOptions{
 		MetaPath:   metaPath,
 		OnProgress: cdnhttp.ProgressFunc(progress),
-		OnStreamReady: func(stream *cdnhttp.CheckpointStream) {
+	}
+	if !deferDecrypt {
+		dlOpts.OnStreamReady = func(stream *cdnhttp.CheckpointStream) {
 			if d != nil && d.disableStreamOverlap {
 				return
 			}
@@ -694,14 +758,31 @@ func (d *Downloader) downloadAndDecryptSingleFileHLSWithResume(
 				liveErr = err
 				liveMu.Unlock()
 			}()
-		},
+		}
 	}
 
 	res, dlErr = dl.DownloadToFile(ctx, spec.URL, rawPath, dlOpts)
 	finishTransfer(res, dlErr)
 	if dlErr != nil {
 		stopLive(dlErr)
-		return dlErr
+		return hlsMuxTrackSource{}, dlErr
+	}
+	if deferDecrypt {
+		if onProgress != nil {
+			tot := spec.TotalSize
+			if tot <= 0 {
+				tot = res.Written
+			}
+			onProgress(tot, tot, 1)
+		}
+		return hlsMuxTrackSource{
+			path:      rawPath,
+			limit:     spec.TotalSize,
+			initLen:   spec.InitLen,
+			key:       key,
+			iv:        contentIV,
+			encrypted: true,
+		}, nil
 	}
 	if liveStarted {
 		liveWG.Wait()
@@ -709,7 +790,7 @@ func (d *Downloader) downloadAndDecryptSingleFileHLSWithResume(
 		err := liveErr
 		liveMu.Unlock()
 		if err != nil {
-			return err
+			return hlsMuxTrackSource{}, err
 		}
 		if onProgress != nil {
 			tot := spec.TotalSize
@@ -718,12 +799,12 @@ func (d *Downloader) downloadAndDecryptSingleFileHLSWithResume(
 			}
 			onProgress(tot, tot, 1)
 		}
-		return nil
+		return hlsMuxTrackSource{path: dstPath}, nil
 	}
 
 	f, err := os.Open(rawPath)
 	if err != nil {
-		return err
+		return hlsMuxTrackSource{}, err
 	}
 	defer f.Close()
 	var src io.Reader = f
@@ -731,7 +812,7 @@ func (d *Downloader) downloadAndDecryptSingleFileHLSWithResume(
 		src = io.LimitReader(f, spec.TotalSize)
 	}
 	if err := decryptHLSReaderToFile(ctx, src, spec.InitLen, key, contentIV, dstPath); err != nil {
-		return err
+		return hlsMuxTrackSource{}, err
 	}
 	if onProgress != nil {
 		tot := spec.TotalSize
@@ -740,7 +821,130 @@ func (d *Downloader) downloadAndDecryptSingleFileHLSWithResume(
 		}
 		onProgress(tot, tot, 1)
 	}
-	return nil
+	return hlsMuxTrackSource{path: dstPath}, nil
+}
+
+func buildHLSInterleavedDecrypt(src hlsMuxTrackSource) (*ammp4.InterleavedTrackDecrypt, error) {
+	if !src.encrypted || len(src.key) == 0 {
+		return nil, nil
+	}
+	f, err := os.Open(src.path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var r io.Reader = f
+	if src.limit > 0 {
+		r = io.LimitReader(f, src.limit)
+	}
+	var encInfo ammp4.InitEncryption
+	if src.initLen > 0 {
+		initBytes := make([]byte, src.initLen)
+		if _, err := io.ReadFull(r, initBytes); err != nil {
+			return nil, fmt.Errorf("read init segment: %w", err)
+		}
+		initSeg, _, err := ammp4.ReadInitSegment(bytes.NewReader(initBytes), 0)
+		if err != nil {
+			return nil, fmt.Errorf("parse init segment: %w", err)
+		}
+		encInfo = ammp4.InspectInitEncryption(initSeg)
+	} else {
+		initSeg, _, err := ammp4.ReadInitSegment(r, 0)
+		if err != nil {
+			return nil, fmt.Errorf("parse init segment: %w", err)
+		}
+		encInfo = ammp4.InspectInitEncryption(initSeg)
+	}
+	if encInfo.Scheme == "" {
+		return nil, nil
+	}
+	dec, err := ammp4.NewSampleDecrypterWithIV(encInfo, src.key, src.iv)
+	if err != nil {
+		return nil, err
+	}
+	return &ammp4.InterleavedTrackDecrypt{
+		KeyOf: func(_ int, _ bool) (ammp4.SampleDecrypter, error) {
+			return dec, nil
+		},
+	}, nil
+}
+
+func decryptHLSMuxTrackSourceToFile(ctx context.Context, src hlsMuxTrackSource, dstPath string) error {
+	f, err := os.Open(src.path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var r io.Reader = f
+	if src.limit > 0 {
+		r = io.LimitReader(f, src.limit)
+	}
+	return decryptHLSReaderToFile(ctx, r, src.initLen, src.key, src.iv, dstPath)
+}
+
+func openHLSMuxTrackReader(src hlsMuxTrackSource) (*os.File, io.ReadSeeker, bool, error) {
+	f, err := os.Open(src.path)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if src.limit > 0 {
+		if fi, serr := f.Stat(); serr == nil && fi.Size() > src.limit {
+			return f, io.NewSectionReader(f, 0, src.limit), true, nil
+		}
+	}
+	return f, f, false, nil
+}
+
+func muxInterleavedHLSTracks(
+	ctx context.Context,
+	videoSrc hlsMuxTrackSource,
+	audioSrc hlsMuxTrackSource,
+	dstPath string,
+	muxOpts ammp4.InterleavedMuxOptions,
+) (*ammp4.InterleavedMuxResult, error) {
+	if videoSrc.encrypted {
+		vd, err := buildHLSInterleavedDecrypt(videoSrc)
+		if err != nil {
+			return nil, fmt.Errorf("video decrypt setup: %w", err)
+		}
+		muxOpts.VideoDecrypt = vd
+	}
+	if audioSrc.encrypted {
+		ad, err := buildHLSInterleavedDecrypt(audioSrc)
+		if err != nil {
+			return nil, fmt.Errorf("audio decrypt setup: %w", err)
+		}
+		muxOpts.AudioDecrypt = ad
+	}
+	vf, vr, vBounded, err := openHLSMuxTrackReader(videoSrc)
+	if err != nil {
+		return nil, err
+	}
+	af, ar, aBounded, err := openHLSMuxTrackReader(audioSrc)
+	if err != nil {
+		_ = vf.Close()
+		return nil, err
+	}
+	if !vBounded && !aBounded {
+		_ = vf.Close()
+		_ = af.Close()
+		return ammp4.MuxInterleavedMP4File(ctx, videoSrc.path, audioSrc.path, dstPath, muxOpts)
+	}
+	defer vf.Close()
+	defer af.Close()
+	outFile, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	res, muxErr := ammp4.MuxInterleavedMP4(ctx, vr, ar, outFile, muxOpts)
+	if cerr := outFile.Close(); muxErr == nil {
+		muxErr = cerr
+	}
+	if muxErr != nil {
+		_ = os.Remove(dstPath)
+		return nil, muxErr
+	}
+	return res, nil
 }
 
 type hlsSegmentResult struct {
@@ -1706,7 +1910,12 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 	}
 	codecName := strings.ToUpper(outCodec)
 	dlStart := time.Now()
-	dlBytes, fetchAttempts, streamErr := retryValue(ctx, fetchCap, retryBackoff, func(n int) (int64, error) {
+	type hlsPairResult struct {
+		bytes    int64
+		videoSrc hlsMuxTrackSource
+		audioSrc hlsMuxTrackSource
+	}
+	pairRes, fetchAttempts, streamErr := retryValue(ctx, fetchCap, retryBackoff, func(n int) (hlsPairResult, error) {
 		dlCtx := ctx
 		if n == fetchCap {
 			_, dlCtx = withFinalAttemptCaps(ctx)
@@ -1718,10 +1927,11 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 		})
 		cdnWatch := d.startCDNWatchdog(dlCtx, codecName)
 		defer cdnWatch.stop()
-		return d.downloadHLSAVPairWithResume(
+		nBytes, vSrc, aSrc, err := d.downloadHLSAVPairForMux(
 			dlCtx,
 			variant.URI, videoPL, videoKey, videoIV, videoDecPath, videoResume,
 			audioRend.URI, audioPL, audioKey, audioIV, audioDecPath, audioResume,
+			true,
 			func(frac float64, doneBytes int64) {
 				cdnWatch.noteBytes(doneBytes)
 				set(domain.ItemDownloading, fmt.Sprintf("Downloading HLS music video (%s)", qualityLabel), func(p *domain.ItemProgress) {
@@ -1736,6 +1946,7 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 				})
 			},
 		)
+		return hlsPairResult{bytes: nBytes, videoSrc: vSrc, audioSrc: aSrc}, err
 	}, func(failure retryFailure) {
 		if r.output.held() && outPath != "" {
 			r.media.discardOutput(outPath)
@@ -1743,6 +1954,7 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 		d.setRetryFailure(ctx, r.reporter, item, "download", tier, failure)
 		d.emitRetryEvent(ctx, r.reporter, r.job.ID, item, "download", tier, failure)
 	})
+	dlBytes, videoSrc, audioSrc := pairRes.bytes, pairRes.videoSrc, pairRes.audioSrc
 	r.fetchRetriesUsed += fetchAttempts - 1
 	r.timings.download += time.Since(dlStart)
 	if streamErr != nil {
@@ -1801,8 +2013,45 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 
 	var subTracks []subtitles.Track
 	if d.cfg.Download.MusicVideoEmbedSubtitles || len(d.cfg.Download.MusicVideoSubtitleFiles) > 0 {
+		needPlaintextVideoForSubs := false
+		if videoSrc.encrypted {
+			if !variantDeclaresNoClosedCaptions(variant) {
+				needPlaintextVideoForSubs = true
+			} else if vf, vr, _, oerr := openHLSMuxTrackReader(videoSrc); oerr != nil {
+				needPlaintextVideoForSubs = true
+			} else {
+				hasDedicated, ok := mp4HasDedicatedSubtitleTrack(vr)
+				_ = vf.Close()
+				if !ok || hasDedicated {
+					needPlaintextVideoForSubs = true
+				}
+			}
+		}
+		if needPlaintextVideoForSubs {
+			// Materialize decrypted video so in-stream clcp/tx3g/SEI caption
+			// extraction sees plaintext samples before interleaved muxing.
+			if derr := decryptHLSMuxTrackSourceToFile(ctx, videoSrc, videoDecPath); derr != nil {
+				r.output.release()
+				if ctx.Err() != nil {
+					return true, derr
+				}
+				videoResume.cleanup()
+				audioResume.cleanup()
+				return false, fmt.Errorf("decrypt video for subtitles: %w", derr)
+			}
+			videoSrc = hlsMuxTrackSource{path: videoDecPath}
+		}
 		resumePressure := pauseNetWait()
-		subTracks = d.extractMVSubtitles(liveCtx, source.master.Playlist, variant, videoDecPath)
+		if videoSrc.encrypted {
+			if vf, vr, _, oerr := openHLSMuxTrackReader(videoSrc); oerr == nil {
+				subTracks = d.extractMVSubtitlesFromReader(liveCtx, source.master.Playlist, variant, vr)
+				_ = vf.Close()
+			} else {
+				subTracks = d.extractMVSubtitlesFromReader(liveCtx, source.master.Playlist, variant, nil)
+			}
+		} else {
+			subTracks = d.extractMVSubtitles(liveCtx, source.master.Playlist, variant, videoSrc.path)
+		}
 		if ctx.Err() == nil {
 			resumePressure()
 		}
@@ -1832,7 +2081,7 @@ func (r *trackRun) tryHLSVariant(ctx context.Context, set publishStage, source h
 	if d.cfg.Download.MusicVideoEmbedSubtitles && len(subTracks) > 0 {
 		muxOpts.Subtitles = toMP4SubtitleInputs(subTracks)
 	}
-	_, muxErr := ammp4.MuxInterleavedMP4File(ctx, videoDecPath, audioDecPath, stagedMP4, muxOpts)
+	_, muxErr := muxInterleavedHLSTracks(ctx, videoSrc, audioSrc, stagedMP4, muxOpts)
 	stopMuxWatch()
 	releaseDecrypt()
 	muxDur := time.Since(muxStart)
