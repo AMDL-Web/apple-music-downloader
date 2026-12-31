@@ -83,7 +83,7 @@ func buildFLACStream(t *testing.T, cfg Config, chans [][]int32, blockSize int) [
 	si := buildStreamInfo(cfg.SampleRate, cfg.Channels, cfg.BitDepth, uint64(total), minB, maxB, minF, maxF, md5Calc.Sum(nil))
 	out := make([]byte, 0, 4+4+34+len(framesBuf))
 	out = append(out, "fLaC"...)
-	out = append(out, 0x80|0, 0, 0, 34) // STREAMINFO, isLast=true, len=34
+	out = append(out, 0x80, 0, 0, 34) // STREAMINFO (type 0), isLast=true, len=34
 	out = append(out, si[:]...)
 	out = append(out, framesBuf...)
 	return out

@@ -135,7 +135,7 @@ func writeFrameHeader(bw *bitWriter, blockSize, chAssign, sampleRate, bitDepth i
 
 	bw.buf = append(bw.buf,
 		byte(flacFrameSyncCode>>6),
-		byte(((flacFrameSyncCode&0x3F)<<2)|0), // reserved=0, blocking=0 (fixed)
+		byte((flacFrameSyncCode&0x3F)<<2), // reserved=0, blocking=0 (fixed)
 		byte((bsCode<<4)|srCode),
 		byte((chAssign<<4)|(bitDepthCode(bitDepth)<<1)),
 	)

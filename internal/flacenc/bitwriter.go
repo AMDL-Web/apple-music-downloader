@@ -85,8 +85,3 @@ func (w *bitWriter) alignByte() {
 		w.nbit = 0
 	}
 }
-
-func (w *bitWriter) bytes() []byte {
-	w.flushFullBytes()
-	return w.buf
-}
