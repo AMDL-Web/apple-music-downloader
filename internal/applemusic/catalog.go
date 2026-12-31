@@ -450,8 +450,33 @@ func (c *CatalogClient) Album(ctx context.Context, storefront, id string) (Colle
 // request), paging any album whose track relationship continues across pages
 // and populating the process-wide catalog cache.
 func (c *CatalogClient) AlbumsBatch(ctx context.Context, storefront string, ids []string) (map[string]Collection, error) {
+	values, err := c.albumsBatch(ctx, storefront, ids, nil)
+	out := make(map[string]Collection, len(values))
+	for key, value := range values {
+		out[key.id] = cloneCollection(value.(Collection))
+	}
+	return out, err
+}
+
+// AlbumsBatchReady reports cached and fully paged albums as each group
+// completes. Callbacks are serialized and never outlive the call. A later
+// failure leaves earlier results usable.
+func (c *CatalogClient) AlbumsBatchReady(ctx context.Context, storefront string, ids []string, ready func(string, Collection)) error {
+	_, err := c.albumsBatch(ctx, storefront, ids, func(key catalogCacheKey, value any) {
+		ready(key.id, cloneCollection(value.(Collection)))
+	})
+	return err
+}
+
+func (c *CatalogClient) albumsBatch(ctx context.Context, storefront string, ids []string, ready func(catalogCacheKey, any)) (map[catalogCacheKey]any, error) {
+	// The regular API keeps its single fetch and error boundary. Progressive
+	// reads split only new misses, after joining all overlapping flights.
+	size := 0
+	if ready != nil {
+		size = ampapi.MaxAlbumBatchSize
+	}
 	keys := c.batchKeys("album", storefront, ids)
-	values, err := c.cache.DoBatch(ctx, keys, albumCacheTTL, collectionCacheBytes, func(fetchCtx context.Context, missing []catalogCacheKey) (map[catalogCacheKey]any, error) {
+	values, err := c.cache.DoBatchChunks(ctx, keys, albumCacheTTL, collectionCacheBytes, size, func(fetchCtx context.Context, missing []catalogCacheKey) (map[catalogCacheKey]any, error) {
 		albums, err := c.api.AlbumsBatch(fetchCtx, storefront, catalogIDs(missing))
 		fetched := make(map[catalogCacheKey]any, len(albums))
 		for id, album := range albums {
@@ -459,13 +484,9 @@ func (c *CatalogClient) AlbumsBatch(ctx context.Context, storefront string, ids 
 			fetched[c.catalogKey("album", storefront, id)] = album
 		}
 		return fetched, wrapBatchError(cleanAMPAPIError(err))
-	})
+	}, ready)
 	err, _ = unwrapBatchError(err)
-	out := make(map[string]Collection, len(values))
-	for key, value := range values {
-		out[key.id] = cloneCollection(value.(Collection))
-	}
-	return out, err
+	return values, err
 }
 
 func (c *CatalogClient) catalogKey(kind, storefront, id string) catalogCacheKey {

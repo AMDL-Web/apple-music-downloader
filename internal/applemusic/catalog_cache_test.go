@@ -326,3 +326,63 @@ func TestLibraryAlbumsCatalogURLsBatchesAndHandlesMissing(t *testing.T) {
 		t.Fatalf("failed chunk id should be absent for single fallback: %v", got2)
 	}
 }
+
+func TestAlbumsBatchReadyPublishesPagedAndCachedAlbumsBeforeFailure(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		page, tail := make(chan struct{}), make(chan struct{})
+		var requests []string
+		client := newTestClient(t, enUS, func(req *http.Request) *http.Response {
+			if req.URL.Path == "/v1/catalog/us/albums/A/tracks" {
+				<-page
+				return jsonResponse(http.StatusOK, `{"data":[{"id":"s2","type":"songs"}]}`)
+			}
+			ids := req.URL.Query().Get("ids")
+			requests = append(requests, ids)
+			switch ids {
+			case "A,B,C,D,E,F,G,H,I,J,K,L":
+				return jsonResponse(http.StatusOK, `{"data":[{"id":"A","type":"albums","relationships":{"tracks":{"data":[{"id":"s1","type":"songs"}],"next":"/v1/catalog/us/albums/A/tracks?offset=1"}}}]}`)
+			case "M":
+				<-tail
+				return jsonResponse(http.StatusUnprocessableEntity, `{"errors":[{"title":"private detail"}]}`)
+			default:
+				t.Errorf("unexpected lookup %s", req.URL)
+				return jsonResponse(http.StatusNotFound, "{}")
+			}
+		})
+		client.cache.Put(client.catalogKey("album", "us", "Z"), Collection{ID: "Z"}, 1, albumCacheTTL)
+		var ready []string
+		done := make(chan error, 1)
+		go func() {
+			done <- client.AlbumsBatchReady(t.Context(), "us", strings.Split("AZBCDEFGHIJKLMZA", ""), func(id string, col Collection) {
+				ready = append(ready, id)
+				if id == "A" {
+					if len(col.Tracks) != 2 || col.Tracks[1].ID != "s2" {
+						t.Errorf("incomplete album: %v", col.Tracks)
+						return
+					}
+					col.Tracks[1].ID = "mutated"
+				}
+			})
+		}()
+		synctest.Wait()
+		if !slices.Equal(ready, []string{"Z"}) {
+			t.Errorf("during paging: %v", ready)
+		}
+		close(page)
+		synctest.Wait()
+		if !slices.Equal(ready, []string{"Z", "A"}) {
+			t.Errorf("before tail: %v", ready)
+		}
+		if got, ok := client.CachedAlbum("us", "A"); !ok || len(got.Tracks) != 2 || got.Tracks[1].ID != "s2" {
+			t.Errorf("early cached album = %v, %v", got, ok)
+		}
+		close(tail)
+		if err := <-done; err == nil || strings.Contains(err.Error(), "private detail") {
+			t.Errorf("expected sanitized partial failure, got %v", err)
+		}
+		if !slices.Equal(requests, []string{"A,B,C,D,E,F,G,H,I,J,K,L", "M"}) || !slices.Equal(ready, []string{"Z", "A"}) {
+			t.Errorf("requests %v, deliveries %v", requests, ready)
+		}
+	})
+}
