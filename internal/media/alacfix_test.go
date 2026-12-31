@@ -1,7 +1,10 @@
 package media
 
 import (
+	"context"
 	"encoding/binary"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
@@ -10,9 +13,10 @@ import (
 	ammp4 "github.com/SyngUp/amcore-hiro-go/mp4"
 )
 
-// Bit-level ALAC packet inspection and terminator repair are tested in
-// amcore-go/mp4. This test covers amdl-owned report-to-domain conversion
-// including MaxALACDamageFrameIndices capping and defensive slice copying.
+// Bit-level ALAC packet inspection, terminator repair, and in-place sliding
+// window repair are thoroughly tested in amcore-hiro-go/mp4. These tests cover
+// amdl-owned report-to-domain conversion and the thin repairALACFileInPlace
+// adapter.
 func TestALACDamageFromReport(t *testing.T) {
 	t.Parallel()
 	if got := alacDamageFromReport(ammp4.ALACRepairReport{}); got != nil {
@@ -61,6 +65,39 @@ func TestALACDamageFromReport(t *testing.T) {
 	}
 	if got.DamagedFrames[0] != (domain.ALACDamagedFrame{Index: 1, Verdict: "noEnd"}) || got.DamagedFrames[1] != (domain.ALACDamagedFrame{Index: 2, Verdict: "hidden"}) {
 		t.Fatalf("DamagedFrames[:2] = %+v", got.DamagedFrames[:2])
+	}
+}
+
+func TestRepairALACFileInPlaceAdapter(t *testing.T) {
+	t.Parallel()
+	const frameLen = 4096
+	ctx := context.Background()
+
+	p0 := buildCleanEscapeALACPacket16(frameLen, synthFLACTestPCM(frameLen, 2, 16))
+	p1 := buildCleanEscapeALACPacket16(frameLen, synthFLACTestPCM(frameLen, 2, 16))
+	p2 := buildCleanEscapeALACPacket16(frameLen, synthFLACTestPCM(frameLen, 2, 16))
+
+	cleanPath := filepath.Join(t.TempDir(), "clean.m4a")
+	if err := os.WriteFile(cleanPath, buildMinimalSingleTrackALACMP4(frameLen, 16, 2, 44100, [][]byte{p0, p1, p2}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if dmg, err := repairALACFileInPlace(ctx, cleanPath, true); err != nil || dmg != nil {
+		t.Fatalf("repairALACFileInPlace(clean) = (%+v, %v), want (nil, nil)", dmg, err)
+	}
+
+	// Corrupt packet 1 tail to trigger escape concealment and domain.ALACDamage mapping.
+	dmgP1 := slices.Clone(p1)
+	copy(dmgP1[len(dmgP1)-4:], []byte{0x10, 0x40, 0x01, 0x00})
+	dmgPath := filepath.Join(t.TempDir(), "damaged.m4a")
+	if err := os.WriteFile(dmgPath, buildMinimalSingleTrackALACMP4(frameLen, 16, 2, 44100, [][]byte{p0, dmgP1, p2}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dmg, err := repairALACFileInPlace(ctx, dmgPath, true)
+	if err != nil {
+		t.Fatalf("repairALACFileInPlace(damaged): %v", err)
+	}
+	if dmg == nil || !dmg.Concealed || dmg.DamagedEscapeFrames != 1 || dmg.PatchedPackets != 1 {
+		t.Fatalf("repairALACFileInPlace(damaged) = %+v, want concealed damaged escape", dmg)
 	}
 }
 

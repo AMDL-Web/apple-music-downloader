@@ -326,6 +326,10 @@ func (d *Downloader) finalizeTrackOutput(ctx context.Context, backend mediaBacke
 				pendingDamage = nil
 				out.staged.pcmLoudness = nil
 			} else {
+				if errors.Is(rErr, errALACLocalRepairFatal) {
+					remoteSpan.End("outcome", "error", "status", outcome.Status, "err", rErr.Error())
+					return rErr
+				}
 				errMsg := ""
 				if rErr != nil {
 					errMsg = rErr.Error()
