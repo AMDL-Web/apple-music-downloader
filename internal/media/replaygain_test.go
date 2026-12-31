@@ -690,6 +690,7 @@ func TestReplayGainProgressiveM4AInlineALACObserverMatchesDiskAnalysis(t *testin
 
 	m4aPath := filepath.Join(dir, "streamed.m4a")
 	res, err := proc.decryptToFlatAudioFile(context.Background(), bytes.NewReader(wire), m4aPath, noopKey, decryptToFlatOptions{
+		verifyInline:      true,
 		headReserveHint:   &headReserveHint{durationMS: 8000},
 		measureReplayGain: true,
 		workers:           4,
@@ -699,6 +700,9 @@ func TestReplayGainProgressiveM4AInlineALACObserverMatchesDiskAnalysis(t *testin
 	}
 	if res.pcmLoudness == nil {
 		t.Fatal("expected inline pcmLoudness from progressive M4A ALAC SampleObserver")
+	}
+	if !res.check.verified {
+		t.Fatalf("expected inline verification to succeed alongside OnDecodedALAC, got %+v", res.check)
 	}
 	if !res.headFaststart {
 		t.Fatal("expected res.headFaststart = true for head-reserved progressive M4A")

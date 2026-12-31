@@ -906,14 +906,18 @@ func (a *alacLoudnessAnalyzer) Result() (trackLoudness, bool) {
 	return a.meter.Result()
 }
 
-// alacLoudnessObserver implements ammp4.SampleStreamHandler so progressive ALAC
-// M4A downloads measure ITU-R BS.1770-4 loudness inline while decrypting
-// fragments during network transfer, avoiding a post-download file re-read.
+// alacLoudnessObserver implements ammp4.DecodedALACSampleHandler (extending
+// ammp4.SampleStreamHandler) so progressive ALAC M4A downloads reuse the PCM
+// decoded during inline ALAC verification to measure ITU-R BS.1770-4 loudness
+// in a single pass, avoiding both a second ALAC decode and a post-download
+// file re-read.
 type alacLoudnessObserver struct {
 	workers  int
 	analyzer *alacLoudnessAnalyzer
 	failed   bool
 }
+
+var _ ammp4.DecodedALACSampleHandler = (*alacLoudnessObserver)(nil)
 
 func newALACLoudnessObserver(workers int) *alacLoudnessObserver {
 	return &alacLoudnessObserver{workers: workers}
@@ -944,6 +948,24 @@ func (o *alacLoudnessObserver) OnInit(info ammp4.SampleStreamInfo) error {
 		return nil
 	}
 	o.analyzer = a
+	return nil
+}
+
+func (o *alacLoudnessObserver) OnDecodedALAC(ctx context.Context, channels [][]int32, sampleCount int, sampleIndex int) error {
+	if o.failed || o.analyzer == nil || sampleCount <= 0 {
+		return nil
+	}
+	if sampleIndex&31 == 0 && ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+	if len(channels) < o.analyzer.meter.channels {
+		o.failed = true
+		o.analyzer = nil
+		return nil
+	}
+	o.analyzer.meter.WritePlanar(channels, sampleCount)
 	return nil
 }
 
