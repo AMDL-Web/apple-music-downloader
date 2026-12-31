@@ -558,6 +558,10 @@ func (a *App) syncFlight(now time.Time) {
 		f.animStarted = false
 	case f.awaitingQueueReturn():
 		// stepFlight chooses the spring after the queue has remounted.
+	case f.awaitingCloseSource():
+		// stepFlight waits up to 2 frames (closeWait) for a newly remounted
+		// underlying screen to lay out its source cover before launching the
+		// close spring, so the cover flies from frame 0 without snapping.
 	case f.grow && f.ready:
 		aim := target
 		if target == 0 && f.q > 0 {
@@ -593,6 +597,29 @@ func (a *App) syncFlight(now time.Time) {
 	a.bumpFly()
 }
 
+// hasMountedCloseCover reports whether the underlying screen already has a
+// laid-out cover source matching f.from (for example when it stayed mounted
+// while ScreenAlbum was open). A screen that was unmounted during a deeper
+// drill-down and remounted hidden on return has zero bounds until showUnder
+// becomes true and a layout pass runs.
+func (f *flight) hasMountedCloseCover() bool {
+	for _, reg := range f.sources {
+		if !f.onScreenLayer(reg.hasScreen, reg.screen, f.under) {
+			continue
+		}
+		if reg.part == partCover && reg.from == f.from && reg.el.Valid() {
+			if box := reg.el.Bounds(); box.W > 0 && box.H > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (f *flight) awaitingCloseSource() bool {
+	return f.out && !f.still && f.from != "" && f.q >= 1 && !f.animStarted && !f.hasMountedCloseCover()
+}
+
 // snapFlight immediately settles the flight when page motion is disabled,
 // skipped (instant), or running in phone layout. Reports whether any flight
 // state changed and requires waking flight-bound views.
@@ -602,7 +629,8 @@ func (a *App) snapFlight(inPage, syncDetail bool) bool {
 	if inPage {
 		target = 1
 	}
-	changed := f.instant || f.moving || f.grow || f.out || f.animStarted ||
+	keepGrow := inPage && a.PageMotion && !a.isPhoneNow() && !f.still && f.grow && a.growsFromPage(f.from)
+	changed := f.instant || f.moving || f.grow != keepGrow || f.out || f.animStarted ||
 		f.q != target || f.fadeFrom != target || f.fadeTo != target ||
 		f.ready != inPage || f.matched || f.closeWait != 0 || f.lostAt != 0 ||
 		f.growRect.W != 0 || f.growRect.H != 0 ||
@@ -614,7 +642,7 @@ func (a *App) snapFlight(inPage, syncDetail bool) bool {
 	f.moving = false
 	f.ready = inPage
 	f.matched = false
-	f.grow = false
+	f.grow = keepGrow
 	f.growFrom, f.growRadius = ui.Rect{}, 0
 	if a.settleFlightRest(wasMoving, syncDetail) {
 		changed = true

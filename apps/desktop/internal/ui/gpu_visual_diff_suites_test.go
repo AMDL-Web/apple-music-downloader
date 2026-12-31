@@ -329,6 +329,75 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		tt.Close()
 	}
 
+	// D2. Multi-level drill-down return flight: Library -> Album -> Artist -> Album -> Library
+	if sess.wantSuite("desktop", []string{"core", "library", "album", "artist", "roundtrip"}, "library-album-return-after-artist-1280") {
+		libItem := domain.AppleLibraryItem{
+			Kind: "albums", ID: "l.910099", CatalogID: "910099",
+			URL: "https://music.apple.com/jp/album/x/910099", Name: "Meisekiha", ArtistName: "MyGO!!!!!", TrackCount: 1,
+		}
+		artistHit := client.SearchHit{
+			Type: "artist", ID: "art-mygo", Name: "MyGO!!!!!",
+			URL: "https://music.apple.com/jp/artist/mygo/art-mygo",
+		}
+		a, run := gpuDiffDemoOver(t, map[string]http.HandlerFunc{
+			"GET /api/v1/apple-library/albums": func(w http.ResponseWriter, r *http.Request) {
+				testkit.Reply(w, http.StatusOK, client.AppleLibraryPage{Kind: "albums", Items: []domain.AppleLibraryItem{libItem}, Total: 1})
+			},
+			"GET /api/v1/albums/910099": func(w http.ResponseWriter, r *http.Request) {
+				testkit.Reply(w, http.StatusOK, client.Album{
+					ID: "910099", Title: "Meisekiha", ArtistName: "MyGO!!!!!", ArtistID: artistHit.ID,
+					Storefront: "jp", TrackCount: 1, DiscCount: 1,
+					Tracks: []client.AlbumTrack{{ID: "t1", DiscNumber: 1, TrackNumber: 1, Name: "Mayoiuta", DurationMS: 215000}},
+				})
+			},
+			"GET /api/v1/artists/art-mygo/albums": func(w http.ResponseWriter, r *http.Request) {
+				testkit.Reply(w, http.StatusOK, client.ArtistAlbums{
+					Storefront: "jp", Include: domain.ArtistIncludeAll, PrimaryTotal: 1,
+					Artist: artistHit, Sections: []client.ArtistSection{{ID: domain.ArtistIncludeAlbums, Label: "Albums", Count: 1}},
+					Albums: client.HitGroup{Items: []client.SearchHit{{Type: "album", ID: "910099", Name: "Meisekiha", ArtistName: "MyGO!!!!!", ArtistID: artistHit.ID}}},
+				})
+			},
+		})
+		a.Theme = theme
+		a.PageMotion = true
+		art, _ := gpuDiffAttachDeterministicArt(a)
+		run(func() bool { return a.Store.Loaded })
+		a.Go(ScreenLibrary)
+		tt := ui.NewTester(a.View, 1280, 800)
+		gpuDiffConfigureTester(tt, theme, scale, true)
+		run(func() bool { tt.Frame(); return a.Store.Library.AppleStatus == store.SearchReady })
+		gpuDiffSettleWithArt(art, tt, 4)
+
+		a.openingFrom(a.appleFrom("albums", libItem))
+		a.openAppleAlbum(libItem)
+		run(func() bool {
+			tt.Frame()
+			return a.Store.Search.Album.ID == "910099" && a.Store.Search.Album.Status == store.SearchReady
+		})
+		stepFlightToRest(tt, func() bool { return a.fly.moving }, func() float32 { return a.fly.q })
+
+		a.openArtistDirect(artistHit, "jp")
+		run(func() bool {
+			tt.Frame()
+			return a.Store.Search.Artist.ID == artistHit.ID && a.Store.Search.Artist.Status == store.SearchReady
+		})
+		tt.Frame()
+
+		a.closeArtist(false)
+		tt.Frame()
+		tt.Frame()
+
+		a.Back()
+		stepFlightToRest(tt, func() bool { return a.fly.moving }, func() float32 { return a.fly.q })
+		gpuDiffSettleWithArt(art, tt, 4)
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "library-album-return-after-artist-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "library", "roundtrip"},
+			Description: "Desktop 1280x800 Apple Library after Library->Album->Artist->Album->Library return flight",
+			Width:       1280, Height: 800, Theme: theme,
+		})
+		tt.Close()
+	}
+
 	// E. Catalog Album + Download Options Modal (page.go, album.go, download.go)
 	if sess.wantSuite("desktop", []string{"core", "album", "modals", "actions", "hover"}, "catalog-album-1280", "catalog-album-download-modal-1280", "catalog-album-replace-1280", "album-detail-track-hover-1280", "album-detail-track-rest-1280") {
 		// The running album replays its timestamped queue event separately
