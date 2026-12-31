@@ -173,10 +173,10 @@ func (p *segmentPool) tryParallel(remaining, chunkBytes int64, workers int, elap
 	// Spreading the workers in this case avoids delaying the slowest file.
 	capacity := p.memBudget.Capacity()
 	if g.Primary > 1 && (g.Primary > g.Extra || int64(g.Primary) > capacity/chunkBytes) {
-		if g.Extra == 0 || remaining <= 2*chunkBytes {
+		if g.Extra == 0 {
 			return nil
 		}
-		if g.assignedWorkers >= g.Extra || g.assignedBytes >= capacity {
+		if remaining <= 2*chunkBytes || g.assignedWorkers >= g.Extra || g.assignedBytes >= capacity {
 			// Once throughput is proven, long or lagging transfers can
 			// still benefit. Allow for the primary chunk, a full group
 			// and one more chunk per queued round of buffer requests.
@@ -189,8 +189,17 @@ func (p *segmentPool) tryParallel(remaining, chunkBytes int64, workers int, elap
 			if elapsed < 2*time.Second && waiting > 0 && g.assignedWorkers >= 2*g.Extra {
 				minChunks = max(minChunks, 2*defaultPerTrackSegments)
 			}
-			if g.provenPerFlow == 0 || remaining < int64(minChunks)*chunkBytes {
+			if g.provenPerFlow == 0 {
 				return nil
+			}
+			if remaining < int64(minChunks)*chunkBytes {
+				// A draining transfer retains its plan after its workers
+				// leave. Only reconsider a previously deferred short tail
+				// when the entire extra group fits without queueing.
+				if elapsed <= 0 || remaining > 3*chunkBytes || g.closed || g.backoff != 0 ||
+					waiting != 0 || g.sem.Load()+workers > g.Extra || p.memBudget.Available() < remaining-chunkBytes {
+					return nil
+				}
 			}
 		}
 	}

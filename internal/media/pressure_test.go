@@ -1113,3 +1113,78 @@ func TestRangeAdmissionUnderSustainedBufferPressure(t *testing.T) {
 		admit(5)()
 	})
 }
+
+func TestRangeAdmissionReusesIdleTailCapacity(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const chunk = cdnhttp.SmallSegmentChunkBytes
+		p := newSegmentPoolFor(16, false)
+		g := p.controller()
+		for range 16 {
+			g.begin()
+			defer g.end(0, false)
+		}
+		tail := p.rangeAdmission()
+		check := func(chunks int, want bool) {
+			t.Helper()
+			release := tail(int64(chunks)*chunk, chunk, chunks-1)
+			if release != nil {
+				release()
+			}
+			if (release != nil) != want {
+				t.Fatalf("admitted %d-chunk tail = %t, want %t (load %d, available %d, waiting %d)", chunks, release != nil, want, p.extraConns.Load(), p.memBudget.Available(), p.memBudget.Waiting())
+			}
+		}
+		// Other groups still own their plans while draining buffered data.
+		plan := func() {
+			release := p.tryParallel(6*chunk, chunk, 3, 0)
+			if release == nil {
+				t.Fatal("could not plan worker group")
+			}
+			t.Cleanup(release)
+		}
+		plan()
+		plan()
+		check(3, false)
+		time.Sleep(bandwidthWindow)
+		g.add(8 << 20)
+		plan()
+		plan()
+		// Leave one free connection. A two-worker split must still wait.
+		var permits []func()
+		for range g.Extra {
+			free, ok := p.extraConns.TryAcquire()
+			if !ok {
+				t.Fatal("expected connection")
+			}
+			permits = append(permits, free)
+		}
+		check(2, false)
+		permits[0]()
+		check(3, false)
+		check(2, true)
+		for _, free := range permits[1:] {
+			free()
+		}
+		held, ok := p.memBudget.TryAcquire(p.memBudget.Capacity() - chunk)
+		if !ok {
+			t.Fatal("expected buffer space")
+		}
+		check(3, false)
+		check(2, true)
+		go func() {
+			n, err := p.memBudget.Acquire(t.Context(), 2*chunk)
+			if err == nil {
+				p.memBudget.Release(n)
+			}
+		}()
+		synctest.Wait()
+		check(2, false)
+		p.memBudget.Release(held)
+		synctest.Wait()
+		check(3, true)
+		g.end(1, false)
+		g.begin()
+		check(2, false)
+	})
+}
