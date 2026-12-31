@@ -751,8 +751,9 @@ func (w *flacStreamWriter) writeWave(ctx context.Context, packets [][]byte, base
 
 	// Parallel wave: use ping-pong slot disjoint from any in-flight MD5 job
 	// running on slot^1 so workers execute concurrently with previous wave's MD5.
+	// Advance w.md5Slot only when this wave actually hands slot to the MD5 worker,
+	// so a cancelled/errored wave cannot cause a retry to overwrite the in-flight slot.
 	slot := w.md5Slot & 1
-	w.md5Slot++
 
 	for _, worker := range w.workers[:numWorkers] {
 		worker.resetWave(slot)
@@ -870,6 +871,7 @@ func (w *flacStreamWriter) writeWave(ctx context.Context, packets [][]byte, base
 	if len(chunks) > 0 {
 		w.startMD5Worker()
 		w.md5Busy = true
+		w.md5Slot++
 		w.md5Ch <- flacMD5Job{chunks: chunks}
 	}
 

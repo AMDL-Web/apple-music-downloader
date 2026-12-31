@@ -513,7 +513,7 @@ func releaseALACBatchScratch(s *alacBatchScratch) {
 	if s == nil {
 		return
 	}
-	clear(s.pkts)
+	clear(s.pkts[:cap(s.pkts)])
 	s.pkts = s.pkts[:0]
 	s.starts = s.starts[:0]
 	s.lens = s.lens[:0]

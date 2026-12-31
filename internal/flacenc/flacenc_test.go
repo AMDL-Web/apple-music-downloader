@@ -605,3 +605,54 @@ func FuzzEncodePlanarRoundTrip(f *testing.F) {
 		}
 	})
 }
+
+func TestEncodePlanarRFC9639BoundariesAndBufferRelease(t *testing.T) {
+	t.Parallel()
+
+	// 1. RFC 9639 §9.2.7: first Rice partition must have strictly more than
+	// predOrder samples (partLen > predOrder). For blockSize=16, predOrder=2,
+	// partition order 3 gives partLen=2 == predOrder and must be rejected.
+	if po := feasiblePartitionOrder(16, 2, 8); po >= 3 {
+		t.Fatalf("feasiblePartitionOrder(16, 2, 8) = %d, want < 3", po)
+	}
+	vec := [][]int32{{
+		-10000, -9499, -8998, -8497, 2004, 2505, 3006, 3507,
+		4008, 4509, 5010, 5511, 6012, 6513, 7014, 7515,
+	}}
+	enc, err := NewFrameEncoder(Config{SampleRate: 48000, BitDepth: 16, Channels: 1, CompressionLevel: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame, err := enc.EncodePlanar(vec, len(vec[0]), 0, make([]byte, 0, 256))
+	if err != nil {
+		t.Fatalf("EncodePlanar(16-sample vector): %v", err)
+	}
+	// Verify internal bitwriter no longer retains the caller's dst backing array.
+	if enc.bw.buf != nil {
+		t.Fatalf("EncodePlanar retained caller buffer in enc.bw.buf (cap=%d)", cap(enc.bw.buf))
+	}
+	// Decode header + subframe to verify RFC 9639 §9.2.7 partition order strictly satisfies blockSize>>po > predOrder.
+	// Frame header for 16-sample 48kHz mono 16-bit frameNum=0 is 7 bytes (sync+meta=4, frameNum=1, blockSize-1=1, crc8=1).
+	sfHdr := frame[7]
+	sfType := (sfHdr >> 1) & 0x3F
+	if sfType >= 8 && sfType <= 12 {
+		predOrder := int(sfType - 8)
+		// Subframe header (1B) + warm-up samples (predOrder * 2B) + coding method (2b) + partition order (4b).
+		partOrderByte := frame[7+1+predOrder*2]
+		partOrder := int((partOrderByte >> 2) & 0x0F)
+		if (len(vec[0]) >> uint(partOrder)) <= predOrder {
+			t.Fatalf("RFC 9639 §9.2.7 violation: blockSize=%d predOrder=%d partOrder=%d (partLen=%d)",
+				len(vec[0]), predOrder, partOrder, len(vec[0])>>uint(partOrder))
+		}
+	}
+
+	// 2. RFC 9639 §9.1.5: fixed-block frame number is 31 bits (0..0x7fffffff).
+	if _, err := enc.EncodePlanar(vec, len(vec[0]), 0x7fffffff, nil); err != nil {
+		t.Fatalf("EncodePlanar(frameNum=0x7fffffff) failed: %v", err)
+	}
+	for _, badNum := range []uint64{0x80000000, 1 << 36} {
+		if _, err := enc.EncodePlanar(vec, len(vec[0]), badNum, nil); err == nil {
+			t.Fatalf("EncodePlanar(frameNum=%#x) unexpectedly succeeded", badNum)
+		}
+	}
+}

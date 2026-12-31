@@ -58,7 +58,7 @@ func feasiblePartitionOrder(blockSize, predOrder, maxPartOrder int) int {
 			break
 		}
 		partLen := blockSize >> uint(po)
-		if partLen < predOrder || partLen == 0 {
+		if partLen <= predOrder || partLen == 0 {
 			break
 		}
 		pmax = po

@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -393,5 +394,62 @@ func TestFLACWorkerWavesPreserveReplayGain(t *testing.T) {
 				assertTrackLoudnessClose(t, fmt.Sprintf("workers=%d compete=%v", run.workers, run.compete), *res.Loudness, want, 1e-6)
 			}
 		})
+	}
+}
+
+func TestFLACStreamParallelCancelRetryPreservesMD5AndBatchClear(t *testing.T) {
+	t.Parallel()
+
+	// 1. Verify releaseALACBatchScratch clears pkts across full capacity, not just len.
+	s := acquireALACBatchScratch()
+	big := make([]byte, maxPooledALACBatchBytes+1)
+	s.data = big
+	s.pkts = [][]byte{big[:10], big[10:20], big[20:30]}
+	s.pkts = s.pkts[:1] // simulate short final batch after larger batch
+	releaseALACBatchScratch(s)
+	backing := s.pkts[:cap(s.pkts)]
+	for i, p := range backing {
+		if p != nil {
+			t.Fatalf("releaseALACBatchScratch retained pkts[%d] beyond len", i)
+		}
+	}
+
+	// 2. Verify a cancelled parallel wave does not advance md5Slot onto an in-flight MD5 buffer.
+	packets := make([][]byte, 16)
+	for i := range packets {
+		packets[i] = buildTestALACEscapePacket(flacEncoderBlockSize, 24, i*flacEncoderBlockSize, false)
+	}
+	cfg := flacStreamConfig{
+		dstPath:          filepath.Join(t.TempDir(), "retry.flac"),
+		alacParams:       ammp4.ALACParams{MaxSamplesPerFrame: flacEncoderBlockSize, Channels: 2, SampleSize: 24, SampleRate: 48000},
+		sampleRate:       48000,
+		compressionLevel: 5,
+	}
+	w, err := newFLACStreamWriter(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Abort()
+
+	if err := w.writeWave(t.Context(), packets, 0, func() int32 { return 1 }, 4); err != nil {
+		t.Fatalf("wave 1: %v", err)
+	}
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := w.writeWave(canceledCtx, packets, len(packets), func() int32 { return 1 }, 4); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled wave 2 err = %v, want context.Canceled", err)
+	}
+	if err := w.writeWave(t.Context(), packets, len(packets), func() int32 { return 1 }, 4); err != nil {
+		t.Fatalf("retried wave 2: %v", err)
+	}
+	if _, err := w.Finalize(); err != nil {
+		t.Fatalf("Finalize: %v", err)
+	}
+	raw, err := os.ReadFile(cfg.dstPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := flacpcm.DecodeInterleaved(bytes.NewReader(raw)); err != nil {
+		t.Fatalf("FLAC MD5/decode verification failed after cancel+retry: %v", err)
 	}
 }

@@ -160,6 +160,9 @@ func (e *FrameEncoder) EncodePlanar(chans [][]int32, n int, frameNum uint64, dst
 	if n <= 0 || n > 65535 {
 		return nil, fmt.Errorf("flacenc: invalid block size %d (want 1..65535)", n)
 	}
+	if frameNum > 0x7fffffff {
+		return nil, fmt.Errorf("flacenc: invalid fixed-block frame number %d (want 0..0x7fffffff)", frameNum)
+	}
 	if len(chans) < e.cfg.Channels {
 		return nil, fmt.Errorf("flacenc: got %d channels, want %d", len(chans), e.cfg.Channels)
 	}
@@ -180,8 +183,9 @@ func (e *FrameEncoder) EncodePlanar(chans [][]int32, n int, frameNum uint64, dst
 
 	e.bw.alignByte()
 	crc16 := Checksum16(e.bw.buf[frameStart:])
-	e.bw.buf = append(e.bw.buf, byte(crc16>>8), byte(crc16))
-	return e.bw.buf, nil
+	out := append(e.bw.buf, byte(crc16>>8), byte(crc16))
+	e.bw.buf = nil
+	return out, nil
 }
 
 func (e *FrameEncoder) encodeIndependent(chans [][]int32, n int, frameNum uint64) {
