@@ -151,3 +151,37 @@ func BenchmarkFLACLoudnessInput(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkLoudnessMeterWritePlanar(b *testing.B) {
+	var pair [2][]int32
+	chans := pair[:]
+	for _, sr := range []int{48000, 192000} {
+		// 1 second of 24-bit stereo audio fed in 4096-sample ALAC packets.
+		samples := synthFLACTestPCM(sr, 2, 24)
+		b.Run(fmt.Sprintf("%dkHz-24b-stereo/simd", sr/1000), func(b *testing.B) {
+			m, err := newLoudnessMeter(sr, 2, 24)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.SetBytes(int64(sr) * 2 * 4)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				for off := 0; off < sr; off += flacEncoderBlockSize {
+					n := min(flacEncoderBlockSize, sr-off)
+					pair[0] = samples[0][off : off+n]
+					pair[1] = samples[1][off : off+n]
+					m.WritePlanar(chans, n)
+				}
+			}
+		})
+		b.Run(fmt.Sprintf("%dkHz-24b-stereo/scalar_ref", sr/1000), func(b *testing.B) {
+			b.SetBytes(int64(sr) * 2 * 4)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				_, _ = measureLoudnessScalarRef(sr, 2, 24, samples, sr)
+			}
+		})
+	}
+}

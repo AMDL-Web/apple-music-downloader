@@ -744,12 +744,7 @@ func TestReplayGainProgressiveM4AInlineALACObserverMatchesDiskAnalysis(t *testin
 		"inline_observer": *res.pcmLoudness,
 		"disk_parallel":   diskRes,
 	} {
-		if got.LUFS != seqRes.LUFS || got.Peak != seqRes.Peak || got.DurationSec != seqRes.DurationSec {
-			t.Fatalf("%s mismatch vs sequential:\n got=%+v\nwant=%+v", label, got, seqRes)
-		}
-		if got.Hist == nil || seqRes.Hist == nil || *got.Hist != *seqRes.Hist {
-			t.Fatalf("%s histogram mismatch vs sequential", label)
-		}
+		assertTrackLoudnessClose(t, label, got, seqRes, 1e-6)
 	}
 
 	// measureLoudness must reuse staged.pcmLoudness without re-opening disk.
@@ -758,7 +753,7 @@ func TestReplayGainProgressiveM4AInlineALACObserverMatchesDiskAnalysis(t *testin
 		path:        filepath.Join(dir, "nonexistent.m4a"),
 		pcmLoudness: res.pcmLoudness,
 	}, "alac", 8000)
-	if err != nil || gotMeasured == nil || gotMeasured.LUFS != seqRes.LUFS {
+	if err != nil || gotMeasured == nil || gotMeasured.LUFS != res.pcmLoudness.LUFS {
 		t.Fatalf("measureLoudness did not reuse inline pcmLoudness: (%+v, %v)", gotMeasured, err)
 	}
 }

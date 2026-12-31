@@ -149,24 +149,16 @@ func isReplayGainStereoCodec(codec string) bool {
 	}
 }
 
-// biquad is a Direct Form II Transposed second-order IIR filter.
-type biquad struct {
+// biquadCoeffs holds second-order IIR filter coefficients.
+type biquadCoeffs struct {
 	b0, b1, b2 float64
 	a1, a2     float64
-	z1, z2     float64
-}
-
-func (f *biquad) process(x float64) float64 {
-	y := f.b0*x + f.z1
-	f.z1 = f.b1*x - f.a1*y + f.z2
-	f.z2 = f.b2*x - f.a2*y
-	return y
 }
 
 // kWeightingFilters builds the ITU-R BS.1770-4 two-stage K-weighting filters
 // (high-shelf acoustic head model + RLB high-pass) using exact bilinear
 // transform coefficients for sampleRate Hz (matching libebur128).
-func kWeightingFilters(sampleRate int) (stage1, stage2 biquad) {
+func kWeightingFilters(sampleRate int) (stage1, stage2 biquadCoeffs) {
 	fs := float64(sampleRate)
 
 	// Stage 1: pre-filter high-shelf.
@@ -179,7 +171,7 @@ func kWeightingFilters(sampleRate int) (stage1, stage2 biquad) {
 	vh := math.Pow(10.0, gStage1/20.0)
 	vb := math.Pow(vh, 0.4996667741545416)
 	a0Stage1 := 1.0 + k1/qStage1 + k1*k1
-	stage1 = biquad{
+	stage1 = biquadCoeffs{
 		b0: (vh + vb*k1/qStage1 + k1*k1) / a0Stage1,
 		b1: 2.0 * (k1*k1 - vh) / a0Stage1,
 		b2: (vh - vb*k1/qStage1 + k1*k1) / a0Stage1,
@@ -194,7 +186,7 @@ func kWeightingFilters(sampleRate int) (stage1, stage2 biquad) {
 	)
 	k2 := math.Tan(math.Pi * f0Stage2 / fs)
 	a0Stage2 := 1.0 + k2/qStage2 + k2*k2
-	stage2 = biquad{
+	stage2 = biquadCoeffs{
 		b0: 1.0,
 		b1: -2.0,
 		b2: 1.0,
@@ -305,8 +297,7 @@ type loudnessMeter struct {
 	invFullScale   float64
 	stepSamples    int
 
-	s1 [2]biquad
-	s2 [2]biquad
+	kw kWeightingStereoState
 
 	subEnergy    [4]float64
 	subPos       int
@@ -316,7 +307,7 @@ type loudnessMeter struct {
 
 	totalSamples uint64
 	totalEnergy  float64
-	peakAbs      int32
+	peakAbs      float64
 	hist         loudnessHistogram
 }
 
@@ -334,20 +325,29 @@ func newLoudnessMeter(sampleRate, channels, bitDepth int) (*loudnessMeter, error
 	if stepSamples < 1 {
 		stepSamples = 1
 	}
-	f1, f2 := kWeightingFilters(sampleRate)
-	m := &loudnessMeter{
+	invFullScale := 1.0 / float64(uint64(1)<<(bitDepth-1))
+	return &loudnessMeter{
 		sampleRate:     sampleRate,
 		channels:       channels,
 		bitDepth:       bitDepth,
 		bytesPerSample: bitDepth / 8,
-		invFullScale:   1.0 / float64(uint64(1)<<(bitDepth-1)),
+		invFullScale:   invFullScale,
 		stepSamples:    stepSamples,
+		kw:             newKWeightingStereoState(sampleRate, invFullScale),
+	}, nil
+}
+
+func (m *loudnessMeter) commitSubBlock() {
+	m.subEnergy[m.subPos] = m.curSubEnergy
+	m.subPos = (m.subPos + 1) & 3
+	m.subCount++
+	if m.subCount >= 4 {
+		blockE := m.subEnergy[0] + m.subEnergy[1] + m.subEnergy[2] + m.subEnergy[3]
+		m.hist.addBlock(blockE / float64(m.stepSamples*4))
 	}
-	for ch := range channels {
-		m.s1[ch] = f1
-		m.s2[ch] = f2
-	}
-	return m, nil
+	m.curSubEnergy = 0
+	m.curSubFrames = 0
+	m.kw.flushSubnormals()
 }
 
 // WriteInterleavedLE ingests packed signed little-endian PCM bytes matching
@@ -356,128 +356,98 @@ func (m *loudnessMeter) WriteInterleavedLE(pcm []byte) {
 	if m == nil || len(pcm) == 0 {
 		return
 	}
-	inv := m.invFullScale
-	peak := m.peakAbs
-	curE := m.curSubEnergy
-	curN := m.curSubFrames
-	step := m.stepSamples
-
-	commitSubBlock := func() {
-		m.subEnergy[m.subPos] = curE
-		m.subPos = (m.subPos + 1) & 3
-		m.subCount++
-		if m.subCount >= 4 {
-			blockE := m.subEnergy[0] + m.subEnergy[1] + m.subEnergy[2] + m.subEnergy[3]
-			m.hist.addBlock(blockE / float64(step*4))
-		}
-		curE = 0
-		curN = 0
+	frameBytes := m.channels * m.bytesPerSample
+	frames := len(pcm) / frameBytes
+	if frames == 0 {
+		return
 	}
+	step := m.stepSamples
+	peak := m.peakAbs
+	totalE := m.totalEnergy
 
-	if m.channels == 2 && m.bytesPerSample == 2 {
-		s1L, s2L := m.s1[0], m.s2[0]
-		s1R, s2R := m.s1[1], m.s2[1]
-		frames := len(pcm) / 4
-		for off := 0; off < frames*4; off += 4 {
-			il := int32(int16(uint16(pcm[off]) | uint16(pcm[off+1])<<8))
-			ir := int32(int16(uint16(pcm[off+2]) | uint16(pcm[off+3])<<8))
-			al := il
-			if al < 0 {
-				al = -al
+	var lbuf, rbuf [interleavedUnpackChunk]int32
+	if m.channels == 2 {
+		if m.bytesPerSample == 2 {
+			for off := 0; off < frames; {
+				chunk := min(interleavedUnpackChunk, min(frames-off, step-m.curSubFrames))
+				byteBase := off * 4
+				src := pcm[byteBase : byteBase+chunk*4]
+				_ = src[chunk*4-1]
+				for i := range chunk {
+					b := i * 4
+					lbuf[i] = int32(int16(uint16(src[b]) | uint16(src[b+1])<<8))
+					rbuf[i] = int32(int16(uint16(src[b+2]) | uint16(src[b+3])<<8))
+				}
+				e, p := kWeightStereoPlanar(&m.kw, &lbuf[0], &rbuf[0], chunk)
+				if p > peak {
+					peak = p
+				}
+				m.curSubEnergy += e
+				totalE += e
+				m.curSubFrames += chunk
+				off += chunk
+				if m.curSubFrames == step {
+					m.commitSubBlock()
+				}
 			}
-			if al > peak {
-				peak = al
-			}
-			ar := ir
-			if ar < 0 {
-				ar = -ar
-			}
-			if ar > peak {
-				peak = ar
-			}
-			yl := s2L.process(s1L.process(float64(il) * inv))
-			yr := s2R.process(s1R.process(float64(ir) * inv))
-			e := yl*yl + yr*yr
-			curE += e
-			m.totalEnergy += e
-			curN++
-			if curN == step {
-				commitSubBlock()
-			}
-		}
-		m.s1[0], m.s2[0] = s1L, s2L
-		m.s1[1], m.s2[1] = s1R, s2R
-		m.totalSamples += uint64(frames)
-	} else if m.channels == 2 && m.bytesPerSample == 3 {
-		s1L, s2L := m.s1[0], m.s2[0]
-		s1R, s2R := m.s1[1], m.s2[1]
-		frames := len(pcm) / 6
-		for off := 0; off < frames*6; off += 6 {
-			il := int32(pcm[off]) | int32(pcm[off+1])<<8 | int32(int8(pcm[off+2]))<<16
-			ir := int32(pcm[off+3]) | int32(pcm[off+4])<<8 | int32(int8(pcm[off+5]))<<16
-			al := il
-			if al < 0 {
-				al = -al
-			}
-			if al > peak {
-				peak = al
-			}
-			ar := ir
-			if ar < 0 {
-				ar = -ar
-			}
-			if ar > peak {
-				peak = ar
-			}
-			yl := s2L.process(s1L.process(float64(il) * inv))
-			yr := s2R.process(s1R.process(float64(ir) * inv))
-			e := yl*yl + yr*yr
-			curE += e
-			m.totalEnergy += e
-			curN++
-			if curN == step {
-				commitSubBlock()
+		} else {
+			for off := 0; off < frames; {
+				chunk := min(interleavedUnpackChunk, min(frames-off, step-m.curSubFrames))
+				byteBase := off * 6
+				src := pcm[byteBase : byteBase+chunk*6]
+				_ = src[chunk*6-1]
+				for i := range chunk {
+					b := i * 6
+					lbuf[i] = int32(src[b]) | int32(src[b+1])<<8 | int32(int8(src[b+2]))<<16
+					rbuf[i] = int32(src[b+3]) | int32(src[b+4])<<8 | int32(int8(src[b+5]))<<16
+				}
+				e, p := kWeightStereoPlanar(&m.kw, &lbuf[0], &rbuf[0], chunk)
+				if p > peak {
+					peak = p
+				}
+				m.curSubEnergy += e
+				totalE += e
+				m.curSubFrames += chunk
+				off += chunk
+				if m.curSubFrames == step {
+					m.commitSubBlock()
+				}
 			}
 		}
-		m.s1[0], m.s2[0] = s1L, s2L
-		m.s1[1], m.s2[1] = s1R, s2R
-		m.totalSamples += uint64(frames)
 	} else {
-		// Generic mono 16-bit / 24-bit path.
-		s1 := m.s1[0]
-		s2 := m.s2[0]
 		bps := m.bytesPerSample
-		frames := len(pcm) / bps
-		for off := 0; off < frames*bps; off += bps {
-			var iv int32
+		for off := 0; off < frames; {
+			chunk := min(interleavedUnpackChunk, min(frames-off, step-m.curSubFrames))
+			byteBase := off * bps
+			src := pcm[byteBase : byteBase+chunk*bps]
 			if bps == 2 {
-				iv = int32(int16(uint16(pcm[off]) | uint16(pcm[off+1])<<8))
+				for i := range chunk {
+					b := i * 2
+					lbuf[i] = int32(int16(uint16(src[b]) | uint16(src[b+1])<<8))
+				}
 			} else {
-				iv = int32(pcm[off]) | int32(pcm[off+1])<<8 | int32(int8(pcm[off+2]))<<16
+				for i := range chunk {
+					b := i * 3
+					lbuf[i] = int32(src[b]) | int32(src[b+1])<<8 | int32(int8(src[b+2]))<<16
+				}
 			}
-			av := iv
-			if av < 0 {
-				av = -av
+			e, p := kWeightMonoPlanar(&m.kw, &lbuf[0], chunk)
+			if p > peak {
+				peak = p
 			}
-			if av > peak {
-				peak = av
-			}
-			y := s2.process(s1.process(float64(iv) * inv))
-			e := y * y
-			curE += e
-			m.totalEnergy += e
-			curN++
-			if curN == step {
-				commitSubBlock()
+			m.curSubEnergy += e
+			totalE += e
+			m.curSubFrames += chunk
+			off += chunk
+			if m.curSubFrames == step {
+				m.commitSubBlock()
 			}
 		}
-		m.s1[0], m.s2[0] = s1, s2
-		m.totalSamples += uint64(frames)
 	}
 
 	m.peakAbs = peak
-	m.curSubEnergy = curE
-	m.curSubFrames = curN
+	m.totalEnergy = totalE
+	m.totalSamples += uint64(frames)
 }
 
 // WritePlanar ingests planar int32 PCM frames returned directly by ALACDecoder.
@@ -485,83 +455,46 @@ func (m *loudnessMeter) WritePlanar(chans [][]int32, n int) {
 	if m == nil || n <= 0 || len(chans) < m.channels {
 		return
 	}
-	inv := m.invFullScale
-	peak := m.peakAbs
-	curE := m.curSubEnergy
-	curN := m.curSubFrames
 	step := m.stepSamples
-
-	commitSubBlock := func() {
-		m.subEnergy[m.subPos] = curE
-		m.subPos = (m.subPos + 1) & 3
-		m.subCount++
-		if m.subCount >= 4 {
-			blockE := m.subEnergy[0] + m.subEnergy[1] + m.subEnergy[2] + m.subEnergy[3]
-			m.hist.addBlock(blockE / float64(step*4))
-		}
-		curE = 0
-		curN = 0
-	}
+	peak := m.peakAbs
+	totalE := m.totalEnergy
 
 	if m.channels == 2 {
 		left, right := chans[0][:n], chans[1][:n]
-		s1L, s2L := m.s1[0], m.s2[0]
-		s1R, s2R := m.s1[1], m.s2[1]
-		for i := range n {
-			il, ir := left[i], right[i]
-			al := il
-			if al < 0 {
-				al = -al
+		for off := 0; off < n; {
+			chunk := min(n-off, step-m.curSubFrames)
+			e, p := kWeightStereoPlanar(&m.kw, &left[off], &right[off], chunk)
+			if p > peak {
+				peak = p
 			}
-			if al > peak {
-				peak = al
-			}
-			ar := ir
-			if ar < 0 {
-				ar = -ar
-			}
-			if ar > peak {
-				peak = ar
-			}
-			yl := s2L.process(s1L.process(float64(il) * inv))
-			yr := s2R.process(s1R.process(float64(ir) * inv))
-			e := yl*yl + yr*yr
-			curE += e
-			m.totalEnergy += e
-			curN++
-			if curN == step {
-				commitSubBlock()
+			m.curSubEnergy += e
+			totalE += e
+			m.curSubFrames += chunk
+			off += chunk
+			if m.curSubFrames == step {
+				m.commitSubBlock()
 			}
 		}
-		m.s1[0], m.s2[0] = s1L, s2L
-		m.s1[1], m.s2[1] = s1R, s2R
 	} else {
 		ch0 := chans[0][:n]
-		s1, s2 := m.s1[0], m.s2[0]
-		for i := range n {
-			iv := ch0[i]
-			av := iv
-			if av < 0 {
-				av = -av
+		for off := 0; off < n; {
+			chunk := min(n-off, step-m.curSubFrames)
+			e, p := kWeightMonoPlanar(&m.kw, &ch0[off], chunk)
+			if p > peak {
+				peak = p
 			}
-			if av > peak {
-				peak = av
-			}
-			y := s2.process(s1.process(float64(iv) * inv))
-			e := y * y
-			curE += e
-			m.totalEnergy += e
-			curN++
-			if curN == step {
-				commitSubBlock()
+			m.curSubEnergy += e
+			totalE += e
+			m.curSubFrames += chunk
+			off += chunk
+			if m.curSubFrames == step {
+				m.commitSubBlock()
 			}
 		}
-		m.s1[0], m.s2[0] = s1, s2
 	}
 
 	m.peakAbs = peak
-	m.curSubEnergy = curE
-	m.curSubFrames = curN
+	m.totalEnergy = totalE
 	m.totalSamples += uint64(n)
 }
 

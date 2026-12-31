@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"testing"
 	"testing/synctest"
@@ -388,9 +387,10 @@ func TestFLACWorkerWavesPreserveReplayGain(t *testing.T) {
 				}
 				m.WriteInterleavedLE(pcm)
 				want, ok := m.Result()
-				if !ok || !reflect.DeepEqual(res.Loudness, &want) {
-					t.Fatalf("ordered planar result %+v, want decoded PCM result %+v", res.Loudness, want)
+				if !ok || res.Loudness == nil {
+					t.Fatalf("missing loudness result: got=%v wantOK=%v", res.Loudness, ok)
 				}
+				assertTrackLoudnessClose(t, fmt.Sprintf("workers=%d compete=%v", run.workers, run.compete), *res.Loudness, want, 1e-6)
 			}
 		})
 	}
