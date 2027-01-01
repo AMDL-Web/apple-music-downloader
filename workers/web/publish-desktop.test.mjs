@@ -181,7 +181,20 @@ function makeMockEnv({ ghReleases = new Map(), cfInterceptor } = {}) {
     }
     if (action === "delete") {
       assert.equal(args[6], "--force");
-      objects.delete(key);
+      if (!objects.delete(key)) {
+        return {
+          status: 1,
+          stderr: JSON.stringify({
+            error: {
+              kind: "api",
+              message: "The specified key does not exist.",
+              status: 200,
+              errors: [{ code: 10007, message: "The specified key does not exist." }],
+              messages: [],
+            },
+          }),
+        };
+      }
       return { status: 0, stdout: "" };
     }
     return { status: 1, stderr: `unknown cf action ${action}` };
