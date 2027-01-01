@@ -568,6 +568,115 @@ func TestSaveArtistCoverCatalogNotFoundAndTrackArtistIsolation(t *testing.T) {
 	})
 }
 
+// Regression test: artists without an uploaded portrait use Apple's
+// server-side artist-composite template ({w}x{h}ac.jpg), which clips the inner
+// jacket at pixel 2000 and never upscales past its native source dimensions
+// (62.5% inner width). saveArtistCover must clamp requested sizes for ac
+// templates (including small sources and catalog.Artist fallback lookups) while
+// leaving real artist portraits ({w}x{h}bb.jpg) unclamped.
+func TestSaveArtistCoverClampsArtistCompositeSize(t *testing.T) {
+	t.Parallel()
+	const (
+		acURL = "https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/b4/c5/5b/jacket.jpg/{w}x{h}ac.jpg"
+		bbURL = "https://is1-ssl.mzstatic.com/image/thumb/AMCArtistImages221/v4/1c/6f/29/portrait.png/{w}x{h}bb.jpg"
+	)
+	cases := []struct {
+		name      string
+		coverSize string
+		song      applemusic.Song
+		artist    applemusic.Artist
+		wantSize  string
+	}{
+		{
+			name:      "3000px ac source clamps 5000x5000 to 2000x2000",
+			coverSize: "5000x5000",
+			song: applemusic.Song{
+				AlbumArtistID:            "1706238853",
+				AlbumArtistArtworkURL:    acURL,
+				AlbumArtistArtworkWidth:  3000,
+				AlbumArtistArtworkHeight: 3000,
+			},
+			wantSize: "2000x2000",
+		},
+		{
+			name:      "600px ac source clamps 5000x5000 to 960x960",
+			coverSize: "5000x5000",
+			song: applemusic.Song{
+				AlbumArtistID:            "999",
+				AlbumArtistArtworkURL:    acURL,
+				AlbumArtistArtworkWidth:  600,
+				AlbumArtistArtworkHeight: 600,
+			},
+			wantSize: "960x960",
+		},
+		{
+			name:      "matching track artist supplies missing album artist dims",
+			coverSize: "5000x5000",
+			song: applemusic.Song{
+				AlbumArtistID:         "999",
+				AlbumArtistArtworkURL: acURL,
+				ArtistID:              "999",
+				ArtistArtworkURL:      acURL,
+				ArtistArtworkWidth:    600,
+				ArtistArtworkHeight:   600,
+			},
+			wantSize: "960x960",
+		},
+		{
+			name:      "catalog artist lookup fallback preserves source dims for ac",
+			coverSize: config.CoverSizeOriginal,
+			song: applemusic.Song{
+				AlbumArtistID: "999",
+			},
+			artist: applemusic.Artist{
+				ID:            "999",
+				ArtworkURL:    acURL,
+				ArtworkWidth:  1000,
+				ArtworkHeight: 1000,
+			},
+			wantSize: "1600x1600",
+		},
+		{
+			name:      "real artist portrait bb.jpg stays unclamped",
+			coverSize: "5000x5000",
+			song: applemusic.Song{
+				AlbumArtistID:            "159260351",
+				AlbumArtistArtworkURL:    bbURL,
+				AlbumArtistArtworkWidth:  2160,
+				AlbumArtistArtworkHeight: 2160,
+			},
+			wantSize: "5000x5000",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := config.Default()
+			cfg.Download.DownloadsDir = t.TempDir()
+			cfg.Download.CoverFormat = "jpg"
+			cfg.Download.CoverSize = tc.coverSize
+			cfg.Download.MaxAttempts = 1
+			var gotSize string
+			d := newTestDownloader(&Downloader{
+				cfg: cfg,
+				catalog: fakeDownloaderCatalog{
+					artist: tc.artist,
+					cover: func(_ context.Context, _, _, size string) ([]byte, error) {
+						gotSize = size
+						return []byte("img"), nil
+					},
+				},
+			})
+			if err := d.saveArtistCover(t.Context(), tc.song, "cn", t.TempDir(), false); err != nil {
+				t.Fatalf("saveArtistCover: %v", err)
+			}
+			if gotSize != tc.wantSize {
+				t.Fatalf("fetched cover size = %q, want %q", gotSize, tc.wantSize)
+			}
+		})
+	}
+}
+
 // writeTestFile writes body at path, creating its folders.
 func writeTestFile(t *testing.T, path, body string) {
 	t.Helper()

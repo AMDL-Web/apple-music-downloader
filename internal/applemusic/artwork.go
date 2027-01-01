@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -121,9 +122,13 @@ func (c *CatalogClient) FetchCover(ctx context.Context, artworkURLs []string, fo
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		candidates := make([]string, len(sizes))
-		for i, s := range sizes {
-			candidates[i] = formatArtworkURL(artworkURL, format, s)
+		candidates := make([]string, 0, len(sizes))
+		for _, s := range sizes {
+			u := formatArtworkURL(artworkURL, format, s)
+			if slices.Contains(candidates, u) {
+				continue
+			}
+			candidates = append(candidates, u)
 		}
 		remBudget := time.Until(deadline)
 		if remBudget <= 0 {
@@ -264,6 +269,12 @@ func (c *CatalogClient) logSlowCoverFetch(ctx context.Context, s cdnhttp.CoverFe
 		"total_ms", s.Total.Milliseconds(),
 		"bytes", s.Bytes,
 		"timed_out", s.TimedOut)
+}
+
+// ClampArtworkSize constrains size for Apple Music artist-composite ("ac")
+// templates so Apple's CDN never clips or misaligns the inner jacket.
+func ClampArtworkSize(artworkURL, size string, srcW, srcH int) string {
+	return ampapi.ClampArtworkSize(artworkURL, size, srcW, srcH)
 }
 
 func formatArtworkURL(artworkURL, format, size string) string {

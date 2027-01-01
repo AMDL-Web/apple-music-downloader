@@ -303,6 +303,8 @@ func mapSearchSong(doc *ampapi.Document, raw *ampapi.Resource) Song {
 		s.ArtistID = ar.ID
 		if ar.Attrs().Artwork != nil {
 			s.ArtistArtworkURL = ar.Attrs().Artwork.URL
+			s.ArtistArtworkWidth = ar.Attrs().Artwork.Width
+			s.ArtistArtworkHeight = ar.Attrs().Artwork.Height
 		}
 		s.ArtistURL = ar.Attrs().URL
 	}
@@ -312,6 +314,7 @@ func mapSearchSong(doc *ampapi.Document, raw *ampapi.Resource) Song {
 func mapSearchAlbum(doc *ampapi.Document, raw *ampapi.Resource) Collection {
 	a := raw.Attrs()
 	var artistID, artistArt, artistURL string
+	var artistArtW, artistArtH int
 	var artists []string
 	var credits []ArtistCredit
 	if related := searchRelated(doc, raw, "artists"); len(related) > 0 && related[0] != nil {
@@ -319,6 +322,8 @@ func mapSearchAlbum(doc *ampapi.Document, raw *ampapi.Resource) Collection {
 		artistID = ar.ID
 		if ar.Attrs().Artwork != nil {
 			artistArt = ar.Attrs().Artwork.URL
+			artistArtW = ar.Attrs().Artwork.Width
+			artistArtH = ar.Attrs().Artwork.Height
 		}
 		artistURL = ar.Attrs().URL
 		credits = resourceArtistCredits(related)
@@ -333,26 +338,28 @@ func mapSearchAlbum(doc *ampapi.Document, raw *ampapi.Resource) Collection {
 		artURL = a.Artwork.URL
 	}
 	return Collection{
-		ID:                 raw.ID,
-		Type:               TypeAlbum,
-		Name:               a.Name,
-		Artist:             a.ArtistName,
-		Artists:            artists,
-		ArtistCredits:      credits,
-		ArtworkURL:         artURL,
-		ArtworkColors:      a.Artwork.Colors(),
-		ArtistID:           artistID,
-		ArtistArtworkURL:   artistArt,
-		ArtistURL:          artistURL,
-		ReleaseDate:        a.ReleaseDate,
-		GenreNames:         a.GenreNames,
-		PrimaryGenre:       PrimaryGenre(a.GenreNames),
-		ContentRating:      a.ContentRating,
-		AppleDigitalMaster: a.IsMasteredForItunes,
-		URL:                a.URL,
-		TrackCount:         a.TrackCount,
-		AudioTraits:        a.AudioTraits,
-		IsSingle:           a.IsSingle,
+		ID:                  raw.ID,
+		Type:                TypeAlbum,
+		Name:                a.Name,
+		Artist:              a.ArtistName,
+		Artists:             artists,
+		ArtistCredits:       credits,
+		ArtworkURL:          artURL,
+		ArtworkColors:       a.Artwork.Colors(),
+		ArtistID:            artistID,
+		ArtistArtworkURL:    artistArt,
+		ArtistArtworkWidth:  artistArtW,
+		ArtistArtworkHeight: artistArtH,
+		ArtistURL:           artistURL,
+		ReleaseDate:         a.ReleaseDate,
+		GenreNames:          a.GenreNames,
+		PrimaryGenre:        PrimaryGenre(a.GenreNames),
+		ContentRating:       a.ContentRating,
+		AppleDigitalMaster:  a.IsMasteredForItunes,
+		URL:                 a.URL,
+		TrackCount:          a.TrackCount,
+		AudioTraits:         a.AudioTraits,
+		IsSingle:            a.IsSingle,
 	}
 }
 
@@ -377,8 +384,11 @@ func mapSearchPlaylist(raw *ampapi.Resource) Collection {
 func mapSearchArtist(raw *ampapi.Resource) Artist {
 	a := raw.Attrs()
 	artURL := ""
+	var artW, artH int
 	if a.Artwork != nil {
 		artURL = a.Artwork.URL
+		artW = a.Artwork.Width
+		artH = a.Artwork.Height
 	}
 	return Artist{
 		ID:            raw.ID,
@@ -386,6 +396,8 @@ func mapSearchArtist(raw *ampapi.Resource) Artist {
 		URL:           a.URL,
 		GenreNames:    a.GenreNames,
 		ArtworkURL:    artURL,
+		ArtworkWidth:  artW,
+		ArtworkHeight: artH,
 		ArtworkColors: a.Artwork.Colors(),
 	}
 }
