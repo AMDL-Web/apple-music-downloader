@@ -2,7 +2,7 @@
 
 > Type: record
 >
-> Verified at 1be87326 on 2026-12-26 (v2.8.0+ FLAC in-place tagger, pure-Go ALAC→FLAC single-track and 8-track batch migration, and SQLite Schema v18–v21 query/index benchmarks), at 638055be on 2026-12-10 (faststart M4A branch on in-process `amcore-hiro-go`:
+> Verified at 16d14b41 on 2026-12-31 (v2.8.3 massive-batch local CDN replay A/B benchmarks vs v2.8.2 across 6 realistic/adversarial network profiles, 184 real tracks / 8.11 GiB per run, 24 ABBA runs = 4,416 tracks / ~195 GiB), at 1be87326 on 2026-12-26 (v2.8.0+ FLAC in-place tagger, pure-Go ALAC→FLAC single-track and 8-track batch migration, and SQLite Schema v18–v21 query/index benchmarks), at 638055be on 2026-12-10 (faststart M4A branch on in-process `amcore-hiro-go`:
 > live 3-run `perftrace` & `BenchmarkWriteMP4TagsIO`), at 99406277 on 2026-12-08 (v2.3.0 3-run
 > clean live perftrace downloads & zero-CGO Plan 9 assembly kernels), at 71b51d3b on 2026-12-06
 > (v2.2.1 5-host/6-tier fused decryption & Enhanced HLS overlap benchmarks), at a1c1a39c on
@@ -10,7 +10,10 @@
 > in-process decryption), and at a6a6b46 on 2026-08-10 (earlier baseline sections); snapshot, not
 > maintained.
 
-Verified performance measurements across v2.8.0+ (in-place FLAC metadata padding reuse,
+Verified performance measurements across v2.8.3 (planar SIMD FLAC encoder with fused MD5, SIMD
+ReplayGain 2.0 + fused ALAC inline verification, streaming HLS MV muxing, incremental batch
+catalog start, and batch Range worker coordination under realistic simulated handshake/RTT/tail
+replay), v2.8.0+ (in-place FLAC metadata padding reuse,
 pure-Go lossless ALAC→FLAC transcoding & parallel library migration, and SQLite Schema v18–v21
 composite/materialized query indexes), v2.4.x (default faststart M4A `ftyp → moov → free → mdat`,
 `T = 0ms` job cover prefetch, and zero-copy head-`moov` tagging on in-process `amcore-hiro-go`),
@@ -28,6 +31,91 @@ historical v2.0 and v1.x baseline snapshots.
 > Plan 9 assembly kernels below). For full 4-album (`4,036.5 MiB` / 74-track) multi-generation
 > comparisons (`G0`–`G4`), cold start (`49.7 ms`), RSS, and live Hiro download traces, see
 > [docs/hiro-benchmarks.md](hiro-benchmarks.md).
+
+## v2.8.3 massive-batch local CDN replay benchmarks (`v2.8.2` vs `v2.8.3-rc.1`)
+
+Measured on 2026-12-31 comparing clean builds of `v2.8.2` (`aa7ebc4b6`) against `v2.8.3-rc.1`
+(`16d14b41a`, including PR `#865` planar SIMD FLAC + SIMD ReplayGain + fused ALAC verification +
+MV/I/O optimizations and PR `#866` incremental batch track starts + Range worker coordination +
+`amcore-hiro-go v1.47.0`) on an **AMD Ryzen 9 9900X** (12C/24T, Linux `amd64`, Btrfs NVMe,
+`memory_mode: low`, `check_integrity: true`, `embed_cover: true`, `embed_lyrics: true`,
+`replaygain: track`).
+
+### Methodology & real recorded corpus
+
+- **Corpus**: 9 complete real Apple Music JP storefront albums recorded once through a strict
+  local HTTPS replay proxy — **184 distinct real tracks (`8,306.71 MiB` / `8.11 GiB` per run)**
+  spanning 16-bit/44.1 kHz Lossless, 24-bit/48 kHz and 24-bit/96 kHz Hi-Res ALAC, plus a
+  separate 14-track Dolby Atmos (`ec3`, `366.25 MiB`) live `ffmpeg` decode smoke check (0 errors).
+  The frozen offline cache holds **783 objects (`8,314.72 MiB`)** covering catalog API responses,
+  HLS master/media playlists, encrypted `.mp4` assets, artwork, lyrics, and `subPlaybackDispatch`
+  manifests, paired with **194 pre-warmed FairPlay keys** in an isolated `KeyCacheDir`.
+- **Realistic network physics**: Each scenario runs in strict offline replay mode (**0 origin
+  media/catalog/manifest misses**) with deterministic seeded per-connection TCP+TLS handshake
+  delays on new `CONNECT` tunnels, per-host TTFB/RTT + jitter (`api`, `m3u8`, `media`, `artwork`),
+  dual-tier per-connection + global link bandwidth caps, and deterministic slow-edge chunks.
+- **Scale & fairness**: **6 scenarios × 2 ABBA interleaved rounds = 24 complete 184-track runs**
+  (**4,416 tracks / ~195 GiB total audio processed**), each in a fresh isolated `amdl serve`
+  process, empty SQLite DB, and empty `downloads`/`tmp` directories.
+- **Bit-exact integrity**: 0 failed jobs across all 216 submitted album jobs; **144 / 144**
+  sampled tracks (24/24 per scenario) matched **100% bit-exact decoded PCM SHA-256** (`ffmpeg -map 0:a:0 -f hash`)
+  between `v2.8.2` and `v2.8.3-rc.1` (including ALAC→FLAC `go-flac` vs planar SIMD `flacenc`).
+
+| # | Recorded Real Album (JP Storefront) | Tracks | Workload Profile |
+| --- | --- | ---: | --- |
+| 1 | *Fate/stay night [Realta Nua] Soundtrack Reproduction* (`1576634760`) | 62 | High track-count short/medium Lossless OST |
+| 2 | *THE TORTURED POETS DEPARTMENT: THE ANTHOLOGY* (`1742057774`) | 31 | Large anthology (`subPlaybackDispatch` manifest path) |
+| 3 | *1989 (Taylor's Version) [Deluxe]* (`1713845538`) | 22 | Hi-Res Lossless deluxe album |
+| 4 | *STRAY SHEEP* (`1538265733`) | 15 | Standard Lossless album |
+| 5 | *After Hours* (`1499378108`) | 14 | Lossless (+ separate 14-track Dolby Atmos `ec3` smoke) |
+| 6 | *迷跡波* (`1783644603`) | 13 | Hi-Res 24-bit/48 kHz ALAC |
+| 7 | *THE BOOK 3* (`1707581102`) | 10 | Hi-Res 24-bit/96 kHz ALAC |
+| 8 | *THE BOOK* (`1542182291`) | 9 | Hi-Res 24-bit/96 kHz ALAC |
+| 9 | *月姫 -A piece of blue glass moon- THEME SONG E.P* (`1580904295`) | 8 | Long Hi-Res 24-bit/96 kHz tracks |
+| **Total** | **9 albums submitted concurrently per run** | **184** | **`8,306.71 MiB` (`8.11 GiB`) per run** |
+
+### 1. End-to-end 6-scenario ABBA comparison (`v2.8.2` → `v2.8.3-rc.1`, 2-round means)
+
+| Scenario (184 Tracks / 8.11 GiB per run) | Simulated Network & Runtime Profile | Wall Time (`v2.8.2` → `v2.8.3-rc.1`) | Effective Throughput | Process CPU Time | 1st Track Done | Peak RSS | Peak `tmp` | Conns / Reqs | PCM Parity |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :---: |
+| **S1 · Realistic WAN (ALAC+RG)** | `80 MB/s` link, `18 MB/s`/conn, `80±20 ms` HS, `70 ms` API / `35 ms` CDN RTT, `8%` slow (`+350 ms`, `2.5 MB/s`), `9` jobs / `8` parallel | `107.18 s` → **`106.33 s`** (`-0.8%`) | `77.5` → **`78.1 MiB/s`** *(98% link)* | `110.7 s` → **`52.8 s`** (**`-52.3%`**) | `1.87 s` → `1.94 s` | `667.9` → **`646.4 MiB`** (`-3.2%`) | `1,009.8` → **`914.2 MiB`** (`-9.5%`) | `212 / 1,599` → `216 / 1,596` | `24/24` |
+| **S2 · Fast CDN (FLAC L5+RG)** | `250 MB/s` link, `45 MB/s`/conn, `50±10 ms` HS, `45 ms` API / `20 ms` CDN RTT, `4%` slow (`+200 ms`, `5 MB/s`), `9` jobs / `12` parallel | `37.41 s` → **`35.46 s`** (**`-5.2%`**) | `217.9` → **`230.1 MiB/s`** (`+5.6%`) | `169.2 s` → **`92.1 s`** (**`-45.6%`**) | `1.02 s` → **`0.86 s`** (`-15.6%`) | `598.7` → **`573.7 MiB`** (`-4.2%`) | `1,335.7` → **`1,218.7 MiB`** (`-8.8%`) | `214 / 1,483` → **`209 / 1,466`** | `24/24` |
+| **S3 · Cross-Region High-RTT + Slow-Tail (ALAC+RG)** | `100 MB/s` link, `15 MB/s`/conn, `140±30 ms` HS, `120 ms` API / `85 ms` m3u8 / `70 ms` CDN RTT, `15%` slow (`+550 ms`, `1.8 MB/s`), `9` jobs / `8` parallel | `114.04 s` → **`112.87 s`** (`-1.0%`) | `73.0` → **`73.8 MiB/s`** | `109.7 s` → **`53.0 s`** (**`-51.7%`**) | `2.17 s` → **`1.94 s`** (`-10.7%`) | `583.2` → **`556.4 MiB`** (`-4.6%`) | `822.3` → `931.0 MiB` | `189 / 1,386` → `186 / 1,404` | `24/24` |
+| **S4 · Unthrottled Ceiling (ALAC+RG)** | Unlimited BW, `60±15 ms` HS, `55 ms` API / `25 ms` m3u8 / `20 ms` CDN RTT, `9` jobs / `12` parallel | `12.21 s` → **`12.05 s`** (`-1.3%`, NVMe ceiling) | `680.5` → **`689.5 MiB/s`** (`916 trk/m`) | `118.5 s` → **`55.8 s`** (**`-52.9%`**) | `1.04 s` → **`0.95 s`** (`-8.6%`) | `571.6` → `582.3 MiB` | `1,690.5` → `2,103.7 MiB` | `236 / 1,445` → **`209 / 1,287`** (**`-11.4% / -10.9%`**) | `24/24` |
+| **S5 · Unthrottled Ceiling (FLAC L5+RG)** | Unlimited BW, `60±15 ms` HS, `55 ms` API / `25 ms` m3u8 / `20 ms` CDN RTT, `9` jobs / `12` parallel | `28.55 s` → **`17.24 s`** (**`1.66×` / `-39.6%`**) | `285.9` → **`474.3 MiB/s`** (**`+65.9%`**, `642 trk/m`) | `171.9 s` → **`95.8 s`** (**`-44.3%`**) | `1.31 s` → **`0.96 s`** (**`-26.2%`**) | `444.6` → `480.9 MiB` | `1,197.3` → `1,370.7 MiB` | `224 / 1,670` → **`217 / 1,510`** (`-9.6%` reqs) | `24/24` |
+| **S6 · 4-Core Constrained CPU (FLAC L5+RG)** | `GOMAXPROCS=4`, `120 MB/s` link, `30 MB/s`/conn, `60±15 ms` HS, `55 ms` API / `25 ms` CDN RTT, `5%` slow (`+250 ms`, `4 MB/s`), `9` jobs / `8` parallel | `72.85 s` → **`71.58 s`** (`-1.7%`) | `111.9` → **`114.0 MiB/s`** *(99% link)* | `157.1 s` → **`84.4 s`** (**`-46.3%`**) | `1.32 s` → **`1.09 s`** (**`-17.5%`**) | `567.5` → **`564.7 MiB`** | `1,036.2` → `1,038.1 MiB` | `218 / 1,612` → `220 / 1,616` | `24/24` |
+
+### 2. Per-stage `perftrace` breakdown (`v2.8.2` → `v2.8.3-rc.1`, 2-round means)
+
+| Scenario | `decrypt_tail` Mean (Post-CDN Tail) | `decrypt_tail` P95 | `decrypt_mux` Mean (Non-Overlapped) | `decrypt_mux` Sum (184 Tracks) | `cdn_download` P95 | `tag` Mean |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **S1 · Realistic WAN (ALAC+RG)** | `11.66` → **`2.16 ms`** (**`5.4×`**) | `39.96` → **`9.95 ms`** | `125.61` → **`59.34 ms`** (**`2.12×`**) | `5.96` → **`2.70 s`** | `10,218` → **`10,036 ms`** | `0.53` → **`0.48 ms`** |
+| **S2 · Fast CDN (FLAC L5+RG)** | `217.28` → **`62.34 ms`** (**`3.5×`**) | `462.15` → **`153.27 ms`** | `860.28` → **`434.53 ms`** (**`1.98×`**) | `83.04` → **`42.13 s`** | `4,154` → `4,263 ms` | `0.57` → `0.65 ms` |
+| **S3 · Cross-Region Slow-Tail (ALAC+RG)** | `8.90` → **`1.56 ms`** (**`5.7×`**) | `33.22` → **`4.30 ms`** | `140.28` → **`82.33 ms`** (**`1.70×`**) | `6.17` → **`3.53 s`** | `12,684` → **`11,841 ms`** (`-6.6%`) | `0.62` → **`0.59 ms`** |
+| **S4 · Unthrottled Ceiling (ALAC+RG)** | `50.84` → **`28.85 ms`** (**`1.8×`**) | `160.17` → **`123.88 ms`** | `378.00` → **`278.43 ms`** (**`1.36×`**) | `27.67` → **`20.59 s`** | `956` → `1,011 ms` | `2.41` → `2.62 ms` |
+| **S5 · Unthrottled Ceiling (FLAC L5+RG)** | `771.46` → **`284.56 ms`** (**`2.7×`**) | `1,663.96` → **`614.71 ms`** | `805.25` → **`520.04 ms`** (**`1.55×`**) | `29.61` → `33.51 s` *(more tracks off live path)* | `506` → `879 ms` | `0.74` → `1.06 ms` |
+| **S6 · 4-Core Constrained (FLAC L5+RG)** | `144.68` → **`63.75 ms`** (**`2.3×`**) | `362.48` → **`156.03 ms`** | `843.32` → **`417.51 ms`** (**`2.02×`**) | `88.55` → **`42.58 s`** | `6,531` → `6,726 ms` | `0.61` → **`0.53 ms`** |
+
+### Reading the v2.8.3 numbers
+
+- **Universal 44%–53% CPU reduction across every workload**: Fusing progressive M4A ALAC
+  verification with SIMD ReplayGain (`OnDecodedALAC`) eliminates the second ALAC decode pass and
+  cuts total ALAC+RG CPU time by **51.7%–52.9%** (`S1`, `S3`, `S4`). Switching ALAC→FLAC to the
+  planar SIMD `flacenc` encoder with fused planar MD5 and overlap-warmup SIMD ReplayGain cuts
+  total FLAC+RG CPU time by **44.3%–46.3%** (`S2`, `S5`, `S6`) and slashes non-overlapped
+  `decrypt_mux` latency in half (`~850 ms → ~425 ms`).
+- **1.66× end-to-end FLAC throughput ceiling (`S5`)**: Removing the bandwidth cap unmasks the
+  compute speedup directly—184 tracks (`8.11 GiB`) transcode to FLAC L5 with ReplayGain and full
+  integrity verification in **`17.24 s`** vs `28.55 s` (`474.3` vs `285.9 MiB/s`, `642` vs `387`
+  tracks/min). On unthrottled ALAC (`S4`), both builds saturate the Btrfs NVMe write ceiling
+  (`~16.6 GiB` written in `12.0 s` ≈ `1.38 GiB/s` under `memory_mode: low`), while `v2.8.3-rc.1`
+  uses **52.9% less CPU**, **11.4% fewer TCP+TLS handshakes**, and **10.9% fewer HTTP requests**.
+- **Link-bound WAN & 4-core profiles (`S1`, `S3`, `S6`)**: When capped at `80–120 MB/s`, both
+  builds saturate 95%–99% of the simulated WAN pipe; `v2.8.3-rc.1` holds that saturation with
+  roughly half the CPU headroom, **2.3×–5.7× shorter post-CDN `decrypt_tail`**, and lower peak
+  RSS (`-3.2%` to `-4.6%`) and `tmp` (`-8.8%` to `-9.5%` in `S1`/`S2`). Note that `S1`/`S3` slow
+  edges simulated steady `1.8–2.5 MB/s` streams rather than hard stalls (`0 B/s`), so guarded
+  final-chunk hedging (`hedged_attempts`) was not triggered in these runs.
 
 ## v2.8.0+ FLAC in-place tagging, ALAC→FLAC migration & SQLite Schema v18–v21 benchmarks
 
