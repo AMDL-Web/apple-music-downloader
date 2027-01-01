@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 import {
   compareRGBAImages,
+  compileProbeBinary,
   createPinnedFontconfig,
   decodePNG,
   diffSceneMetadata,
@@ -449,5 +450,36 @@ test('pinned font fingerprint is portable across worktrees while binding repo fo
     assert.equal(r1.ok, true, r1.reason);
     assert.equal(r2.ok, true, r2.reason);
     assert.equal(r1.fingerprint, r2.fingerprint, 'real host fontconfig fingerprint must match across worktrees');
+  }
+});
+
+test('compileProbeBinary forces GOWORK=off when disableGoWork is true and preserves parent GOWORK otherwise', async () => {
+  const tmp = mkdtempSync(path.join(tmpdir(), 'amdl-gpu-gowork-test-'));
+  const prevGo = process.env.GO;
+  const prevGoWork = process.env.GOWORK;
+  try {
+    const uiDir = path.join(tmp, 'apps/desktop/internal/ui');
+    mkdirSync(uiDir, { recursive: true });
+    writeFileSync(path.join(uiDir, 'gpu_visual_diff_test.go'), 'package ui\n');
+
+    const logFile = path.join(tmp, 'gowork.log');
+    const fakeGo = path.join(tmp, 'fake-go.sh');
+    writeFileSync(fakeGo, `#!/bin/sh\nprintf '%s\\n' "$GOWORK" > "${logFile}"\nexit 0\n`);
+    chmodSync(fakeGo, 0o755);
+
+    process.env.GO = fakeGo;
+    process.env.GOWORK = '/tmp/custom-cross-repo/go.work';
+
+    await compileProbeBinary(tmp, path.join(tmp, 'base.test'), { disableGoWork: true });
+    assert.equal(readFileSync(logFile, 'utf8').trim(), 'off');
+
+    await compileProbeBinary(tmp, path.join(tmp, 'head.test'), { disableGoWork: false });
+    assert.equal(readFileSync(logFile, 'utf8').trim(), '/tmp/custom-cross-repo/go.work');
+  } finally {
+    if (prevGo === undefined) delete process.env.GO;
+    else process.env.GO = prevGo;
+    if (prevGoWork === undefined) delete process.env.GOWORK;
+    else process.env.GOWORK = prevGoWork;
+    rmSync(tmp, { recursive: true, force: true });
   }
 });

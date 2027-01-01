@@ -1055,7 +1055,7 @@ function adaptProbeExports(dir, source, overlayPath, diagnostics) {
   return changed;
 }
 
-export async function compileProbeBinary(dir, binPath, { probeSourceRoot = dir, withCover = false } = {}) {
+export async function compileProbeBinary(dir, binPath, { probeSourceRoot = dir, withCover = false, disableGoWork = false } = {}) {
   if (!probeSourceRoot || !existsSync(path.join(probeSourceRoot, PROBE_ENTRY_REL_PATH))) {
     throw Object.assign(new Error(`Probe entry file ${PROBE_ENTRY_REL_PATH} missing in ${probeSourceRoot}`), { isInfraError: true });
   }
@@ -1064,6 +1064,7 @@ export async function compileProbeBinary(dir, binPath, { probeSourceRoot = dir, 
   }
 
   const sameRoot = canonicalPath(dir) === canonicalPath(probeSourceRoot);
+  const compileEnv = disableGoWork ? { GOWORK: 'off' } : undefined;
   let overlayTmpDir = null;
   try {
     let flags = goBuildFlags();
@@ -1079,7 +1080,7 @@ export async function compileProbeBinary(dir, binPath, { probeSourceRoot = dir, 
       ]
       : [];
     const args = ['test', ...flags, '-c', '-o', path.resolve(binPath), ...coverArgs, `./${PROBE_UI_REL_DIR}`];
-    let res = await runCommandAsync(goBin(), args, { cwd: dir });
+    let res = await runCommandAsync(goBin(), args, { cwd: dir, env: compileEnv });
     let compileMs = res.ms;
     // Nested selectors only become diagnosable after their receiver resolves.
     // Bound the number of rounds and request all diagnostics on each retry.
@@ -1087,7 +1088,7 @@ export async function compileProbeBinary(dir, binPath, { probeSourceRoot = dir, 
       for (let i = 0; i < 6 && res.code === 1 && !res.signal && !res.spawnError; i++) {
         if (!adaptProbeExports(dir, probeSourceRoot, path.join(overlayTmpDir, 'overlay.json'), res.output)) break;
         if (i === 0) args.splice(1, 0, `-gcflags=amdl/${PROBE_UI_REL_DIR}=-e`);
-        res = await runCommandAsync(goBin(), args, { cwd: dir });
+        res = await runCommandAsync(goBin(), args, { cwd: dir, env: compileEnv });
         compileMs += res.ms;
       }
     }
@@ -1965,7 +1966,9 @@ export async function runGpuVisualDiff(opts, deps = {}) {
       compileProbeBinary(headDir, headBin, { probeSourceRoot, withCover: opts.coverage }),
     ];
     if (baseDir) {
-      compileJobs.push(compileProbeBinary(baseDir, baseBin, { probeSourceRoot, withCover: false }));
+      // Base runs in a detached temporary worktree outside any developer go.work;
+      // force GOWORK=off so an exported parent GOWORK does not break base compilation.
+      compileJobs.push(compileProbeBinary(baseDir, baseBin, { probeSourceRoot, withCover: false, disableGoWork: true }));
     }
     const [headCompileOutcome, baseCompileOutcome = null] = await Promise.allSettled(compileJobs);
     const { hasBase, baseFallback } = resolveCompilePair(headCompileOutcome, baseCompileOutcome);
