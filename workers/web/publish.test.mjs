@@ -69,7 +69,20 @@ function archive() {
     } else {
       assert.equal(action, "delete");
       assert.equal(flag, "--force");
-      objects.delete(path);
+      if (!objects.delete(path)) {
+        return {
+          status: 1,
+          stderr: JSON.stringify({
+            error: {
+              kind: "api",
+              message: "The specified key does not exist.",
+              status: 200,
+              errors: [{ code: 10007, message: "The specified key does not exist." }],
+              messages: [],
+            },
+          }),
+        };
+      }
     }
     return { status: 0 };
   }
