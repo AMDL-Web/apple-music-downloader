@@ -10,8 +10,8 @@ github.com/LYJW131/mygo v0.0.0-20261231215753-9fde573acddc h1:FT3Qg4j3yx9EPxk7SH
 github.com/LYJW131/mygo v0.0.0-20261231215753-9fde573acddc/go.mod h1:caWCQxEGkin28tUqc515hTKY7sRpXbkVDRs9/kBNCGc=
 github.com/ProtonMail/go-crypto v1.4.1 h1:9RfcZHqEQUvP8RzecWEUafnZVtEvrBVL9BiF67IQOfM=
 github.com/ProtonMail/go-crypto v1.4.1/go.mod h1:e1OaTyu5SYVrO9gKOEhTc+5UcXtTUa+P3uLudwcgPqo=
-github.com/SyngUp/amcore-hiro-go v1.47.1 h1:WLMX+He+q9KWCFlAKySkTt0Duc4yWa8NH9JbKkSB2FE=
-github.com/SyngUp/amcore-hiro-go v1.47.1/go.mod h1:v6b3l5gkaafCZnk4ukZMYYisnPQGOvzX5x1OhBqT/l0=
+github.com/SyngUp/amcore-hiro-go v1.48.0 h1:i1Bz8PNtsraoO1D3xjvTNhQv84H9Ehc7XDKk7iS61ng=
+github.com/SyngUp/amcore-hiro-go v1.48.0/go.mod h1:v6b3l5gkaafCZnk4ukZMYYisnPQGOvzX5x1OhBqT/l0=
 github.com/SyngUp/amcore-hiro-go/player v1.18.1 h1:iR94RgInJpu16tdwDRQ3Fyy1kM3rpmgrLbnHRv5z2hA=
 github.com/SyngUp/amcore-hiro-go/player v1.18.1/go.mod h1:K8sl2cxVS10HuLwxHeCUtsMyH6EHJhQu/qVZ1FLbOaY=
 github.com/atotto/clipboard v0.1.4 h1:EH0zSVneZPSuFR11BlR9YppQTVDbh5+16AmcJi4g1z4=

@@ -782,7 +782,15 @@ func mergeResolvedSong(song, initial applemusic.Song) applemusic.Song {
 		song.IsCompilation = song.IsCompilation || initial.IsCompilation
 	}
 	song.ArtworkURL = firstNonEmpty(song.ArtworkURL, initial.ArtworkURL)
-	song.ArtistArtworkURL = firstNonEmpty(song.ArtistArtworkURL, initial.ArtistArtworkURL)
+	if strings.TrimSpace(song.ArtistArtworkURL) == "" {
+		song.ArtistArtworkURL = initial.ArtistArtworkURL
+		song.ArtistArtworkWidth = initial.ArtistArtworkWidth
+		song.ArtistArtworkHeight = initial.ArtistArtworkHeight
+	} else if (song.ArtistArtworkWidth == 0 || song.ArtistArtworkHeight == 0) &&
+		song.ArtistArtworkURL == initial.ArtistArtworkURL {
+		song.ArtistArtworkWidth = initial.ArtistArtworkWidth
+		song.ArtistArtworkHeight = initial.ArtistArtworkHeight
+	}
 	song.EnhancedHLS = firstNonEmpty(song.EnhancedHLS, initial.EnhancedHLS)
 	song.ExtendedAssetURLsResolved = song.ExtendedAssetURLsResolved || initial.ExtendedAssetURLsResolved
 	song.AlbumID = firstNonEmpty(song.AlbumID, initial.AlbumID)
@@ -796,7 +804,17 @@ func mergeResolvedSong(song, initial applemusic.Song) applemusic.Song {
 	}
 	song.AlbumArtistID = firstNonEmpty(initial.AlbumArtistID, song.AlbumArtistID)
 	song.AlbumArtworkURL = firstNonEmpty(initial.AlbumArtworkURL, song.AlbumArtworkURL)
-	song.AlbumArtistArtworkURL = firstNonEmpty(initial.AlbumArtistArtworkURL, song.AlbumArtistArtworkURL)
+	if strings.TrimSpace(initial.AlbumArtistArtworkURL) != "" {
+		sameURL := initial.AlbumArtistArtworkURL == song.AlbumArtistArtworkURL
+		song.AlbumArtistArtworkURL = initial.AlbumArtistArtworkURL
+		if initial.AlbumArtistArtworkWidth > 0 && initial.AlbumArtistArtworkHeight > 0 {
+			song.AlbumArtistArtworkWidth = initial.AlbumArtistArtworkWidth
+			song.AlbumArtistArtworkHeight = initial.AlbumArtistArtworkHeight
+		} else if !sameURL {
+			song.AlbumArtistArtworkWidth = 0
+			song.AlbumArtistArtworkHeight = 0
+		}
+	}
 	song.AlbumRelease = firstNonEmpty(initial.AlbumRelease, song.AlbumRelease)
 	song.Copyright = firstNonEmpty(initial.Copyright, song.Copyright)
 	song.RecordLabel = firstNonEmpty(initial.RecordLabel, song.RecordLabel)

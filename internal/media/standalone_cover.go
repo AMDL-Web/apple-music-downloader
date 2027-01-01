@@ -147,62 +147,92 @@ func (d *Downloader) saveArtistCover(ctx context.Context, song applemusic.Song, 
 	if err != nil {
 		return err
 	}
-	if err := d.ensureStandaloneCover(withCoverCacheSkip(ctx), filepath.Join(artistDir, "artist."+ext), func(ctx context.Context) (string, error) {
-		artistID, artworkURL := albumArtistCoverSource(song)
-		if artworkURL != "" {
-			return artworkURL, nil
-		}
-		if artistID == "" {
-			return "", nil
-		}
-		artist, err := d.catalog.Artist(ctx, storefront, artistID)
-		if err != nil {
-			if isCatalogNotFound(err) {
-				// Synthetic/compilation album artists (such as Apple's
-				// Various Artists ID 80204262) and unindexed artists return
-				// HTTP 404 from /catalog/{sf}/artists/{id}; treat that the
-				// same as an artist with no photo rather than a cover error.
-				return "", nil
+	if err := d.ensureStandaloneCoverSource(withCoverCacheSkip(ctx), filepath.Join(artistDir, "artist."+ext), func(ctx context.Context) (standaloneCoverSource, error) {
+		artistID, artworkURL, srcW, srcH := albumArtistCoverSource(song)
+		if artworkURL == "" {
+			if artistID == "" {
+				return standaloneCoverSource{}, nil
 			}
-			return "", err
+			artist, err := d.catalog.Artist(ctx, storefront, artistID)
+			if err != nil {
+				if isCatalogNotFound(err) {
+					// Synthetic/compilation album artists (such as Apple's
+					// Various Artists ID 80204262) and unindexed artists return
+					// HTTP 404 from /catalog/{sf}/artists/{id}; treat that the
+					// same as an artist with no photo rather than a cover error.
+					return standaloneCoverSource{}, nil
+				}
+				return standaloneCoverSource{}, err
+			}
+			artworkURL = artist.ArtworkURL
+			srcW, srcH = artist.ArtworkWidth, artist.ArtworkHeight
 		}
-		return artist.ArtworkURL, nil
+		if artworkURL == "" {
+			return standaloneCoverSource{}, nil
+		}
+		return standaloneCoverSource{
+			url:  artworkURL,
+			size: applemusic.ClampArtworkSize(artworkURL, d.cfg.Download.CoverSize, srcW, srcH),
+		}, nil
 	}, replace); err != nil {
 		return fmt.Errorf("save artist cover: %w", err)
 	}
 	return nil
 }
 
-// albumArtistCoverSource resolves the catalog artist ID and artwork URL for the
-// album artist's folder ({AlbumArtist}/artist.<ext>). It only falls back to the
-// track's own artist fields when the track belongs to the same artist as the
-// album artist (matching IDs, or no AlbumArtistID with a matching or absent
-// AlbumArtist name), preventing compilation albums whose AlbumArtistID is empty
-// (such as JP "Various Artists" releases) from saving a single track artist's
-// photo into the compilation folder.
-func albumArtistCoverSource(song applemusic.Song) (artistID, artworkURL string) {
+// albumArtistCoverSource resolves the catalog artist ID, artwork URL, and
+// source dimensions for the album artist's folder ({AlbumArtist}/artist.<ext>).
+// It only falls back to the track's own artist fields when the track belongs to
+// the same artist as the album artist (matching IDs, or no AlbumArtistID with a
+// matching or absent AlbumArtist name), preventing compilation albums whose
+// AlbumArtistID is empty (such as JP "Various Artists" releases) from saving a
+// single track artist's photo into the compilation folder.
+func albumArtistCoverSource(song applemusic.Song) (artistID, artworkURL string, srcW, srcH int) {
 	if song.AlbumArtistID != "" {
 		artworkURL = song.AlbumArtistArtworkURL
-		if artworkURL == "" && song.ArtistID == song.AlbumArtistID {
-			artworkURL = song.ArtistArtworkURL
+		srcW, srcH = song.AlbumArtistArtworkWidth, song.AlbumArtistArtworkHeight
+		if song.ArtistID == song.AlbumArtistID {
+			if artworkURL == "" {
+				artworkURL = song.ArtistArtworkURL
+				srcW, srcH = song.ArtistArtworkWidth, song.ArtistArtworkHeight
+			} else if (srcW == 0 || srcH == 0) && song.ArtistArtworkURL == artworkURL {
+				srcW, srcH = song.ArtistArtworkWidth, song.ArtistArtworkHeight
+			}
 		}
-		return song.AlbumArtistID, artworkURL
-	}
-	if song.AlbumArtistArtworkURL != "" {
-		return "", song.AlbumArtistArtworkURL
+		return song.AlbumArtistID, artworkURL, srcW, srcH
 	}
 	albumArtist := strings.TrimSpace(song.AlbumArtist)
 	trackArtist := strings.TrimSpace(song.ArtistName)
-	if albumArtist != "" && !strings.EqualFold(albumArtist, trackArtist) {
-		return "", ""
+	sameArtist := albumArtist == "" || strings.EqualFold(albumArtist, trackArtist)
+	if song.AlbumArtistArtworkURL != "" {
+		srcW, srcH = song.AlbumArtistArtworkWidth, song.AlbumArtistArtworkHeight
+		if (srcW == 0 || srcH == 0) && sameArtist && song.ArtistArtworkURL == song.AlbumArtistArtworkURL {
+			srcW, srcH = song.ArtistArtworkWidth, song.ArtistArtworkHeight
+		}
+		return "", song.AlbumArtistArtworkURL, srcW, srcH
 	}
-	return song.ArtistID, song.ArtistArtworkURL
+	if !sameArtist {
+		return "", "", 0, 0
+	}
+	return song.ArtistID, song.ArtistArtworkURL, song.ArtistArtworkWidth, song.ArtistArtworkHeight
+}
+
+type standaloneCoverSource struct {
+	url  string
+	size string
 }
 
 // ensureStandaloneCover writes the cover at path unless a file is already
 // there, or over it with replace. Every outcome is final for the job: the path
 // is not tried again.
 func (d *Downloader) ensureStandaloneCover(ctx context.Context, path string, resolveURL func(context.Context) (string, error), replace bool) error {
+	return d.ensureStandaloneCoverSource(ctx, path, func(ctx context.Context) (standaloneCoverSource, error) {
+		url, err := resolveURL(ctx)
+		return standaloneCoverSource{url: url}, err
+	}, replace)
+}
+
+func (d *Downloader) ensureStandaloneCoverSource(ctx context.Context, path string, resolve func(context.Context) (standaloneCoverSource, error), replace bool) error {
 	// Reuse the process-wide keyed output locks: callers targeting the same
 	// canonical path remain serialized, while unrelated album and artist covers
 	// can resolve and download concurrently. Waiting is cancellation-aware.
@@ -228,23 +258,27 @@ func (d *Downloader) ensureStandaloneCover(ctx context.Context, path string, res
 			return err
 		}
 	}
-	artworkURL, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) (string, error) {
-		return resolveURL(ctx)
+	src, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) (standaloneCoverSource, error) {
+		return resolve(ctx)
 	}, nil)
 	if err != nil {
 		return err
 	}
-	if artworkURL == "" {
+	if src.url == "" {
 		return nil
+	}
+	coverSize := src.size
+	if coverSize == "" {
+		coverSize = d.cfg.Download.CoverSize
 	}
 	backend := d.backend()
 	fetchCtx := ctx
 	if d.cfg.Download.CoverFormat != d.cfg.Download.EffectiveEmbedCoverFormat() ||
-		d.cfg.Download.CoverSize != d.cfg.Download.EffectiveEmbedCoverSize() {
+		coverSize != d.cfg.Download.EffectiveEmbedCoverSize() {
 		fetchCtx = withCoverCacheSkip(ctx)
 	}
 	data, _, err := retryValue(ctx, d.cfg.Download.MaxAttempts, retryBackoff, func(int) ([]byte, error) {
-		return backend.coverArt(fetchCtx, []string{artworkURL}, d.cfg.Download.CoverFormat, d.cfg.Download.CoverSize)
+		return backend.coverArt(fetchCtx, []string{src.url}, d.cfg.Download.CoverFormat, coverSize)
 	}, nil)
 	if err != nil {
 		return err

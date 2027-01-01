@@ -23,18 +23,56 @@ import (
 
 func TestFormatArtworkURL(t *testing.T) {
 	t.Parallel()
-	const raw = "https://is1-ssl.mzstatic.com/image/thumb/foo/{w}x{h}bb.jpg"
-	for _, tt := range []struct{ format, size, want string }{
-		{"jpg", "1400x1400", "https://is1-ssl.mzstatic.com/image/thumb/foo/1400x1400bb.jpg"},
-		{"png", "600x600", "https://is1-ssl.mzstatic.com/image/thumb/foo/600x600bb.png"},
-		{"jpg-100", "5000x5000", "https://is1-ssl.mzstatic.com/image/thumb/foo/5000x5000bb-100.jpg"},
-		{"jpg-100", config.CoverSizeOriginal, "https://is1-ssl.mzstatic.com/image/thumb/foo/0x0ss-100.jpg"},
-		{"png", config.CoverSizeOriginal, "https://is1-ssl.mzstatic.com/image/thumb/foo/0x0ss.png"},
-		{"jpg", config.CoverSizeOriginal, "https://is1-ssl.mzstatic.com/image/thumb/foo/0x0ss.jpg"},
+	const (
+		bbRaw = "https://is1-ssl.mzstatic.com/image/thumb/foo/{w}x{h}bb.jpg"
+		acRaw = "https://is1-ssl.mzstatic.com/image/thumb/foo/{w}x{h}ac.jpg"
+		ccRaw = "https://is1-ssl.mzstatic.com/image/thumb/foo/{w}x{h}cc.jpg"
+	)
+	for _, tt := range []struct{ raw, format, size, want string }{
+		{bbRaw, "jpg", "1400x1400", "https://is1-ssl.mzstatic.com/image/thumb/foo/1400x1400bb.jpg"},
+		{bbRaw, "png", "600x600", "https://is1-ssl.mzstatic.com/image/thumb/foo/600x600bb.png"},
+		{bbRaw, "jpg-100", "5000x5000", "https://is1-ssl.mzstatic.com/image/thumb/foo/5000x5000bb-100.jpg"},
+		{bbRaw, "jpg-100", config.CoverSizeOriginal, "https://is1-ssl.mzstatic.com/image/thumb/foo/0x0ss-100.jpg"},
+		{bbRaw, "png", config.CoverSizeOriginal, "https://is1-ssl.mzstatic.com/image/thumb/foo/0x0ss.png"},
+		{bbRaw, "jpg", config.CoverSizeOriginal, "https://is1-ssl.mzstatic.com/image/thumb/foo/0x0ss.jpg"},
+		{acRaw, "jpg", "5000x5000", "https://is1-ssl.mzstatic.com/image/thumb/foo/2000x2000ac.jpg"},
+		{acRaw, "png", "5000x5000", "https://is1-ssl.mzstatic.com/image/thumb/foo/2000x2000ac.png"},
+		{acRaw, "jpg-100", config.CoverSizeOriginal, "https://is1-ssl.mzstatic.com/image/thumb/foo/2000x2000ac-100.jpg"},
+		{ccRaw, "png", "1400x1400", "https://is1-ssl.mzstatic.com/image/thumb/foo/1400x1400cc.png"},
+		{ccRaw, "jpg", config.CoverSizeOriginal, "https://is1-ssl.mzstatic.com/image/thumb/foo/0x0ss.jpg"},
 	} {
-		if got := formatArtworkURL(raw, tt.format, tt.size); got != tt.want {
-			t.Errorf("formatArtworkURL(%q, %q) = %q, want %q", tt.format, tt.size, got, tt.want)
+		if got := formatArtworkURL(tt.raw, tt.format, tt.size); got != tt.want {
+			t.Errorf("formatArtworkURL(%q, %q, %q) = %q, want %q", tt.raw, tt.format, tt.size, got, tt.want)
 		}
+	}
+}
+
+func TestFetchCoverClampsAndDeduplicatesArtistCompositeSizes(t *testing.T) {
+	t.Parallel()
+	var asked []string
+	client := newTestClient(t, config.CatalogConfig{}, func(req *http.Request) *http.Response {
+		asked = append(asked, req.URL.Path)
+		if strings.HasSuffix(req.URL.Path, "/1400x1400ac.png") {
+			return jsonResponse(http.StatusOK, "ac-png-bytes")
+		}
+		return jsonResponse(http.StatusNotFound, "")
+	})
+
+	data, err := client.FetchCover(context.Background(), []string{
+		"https://is1-ssl.mzstatic.com/image/thumb/Music221/v4/aa/bb/cc/jacket.jpg/{w}x{h}ac.jpg",
+	}, "png", config.CoverSizeOriginal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "ac-png-bytes" {
+		t.Fatalf("FetchCover() = %q", data)
+	}
+	want := []string{
+		"/image/thumb/Music221/v4/aa/bb/cc/jacket.jpg/2000x2000ac.png",
+		"/image/thumb/Music221/v4/aa/bb/cc/jacket.jpg/1400x1400ac.png",
+	}
+	if !slices.Equal(asked, want) {
+		t.Fatalf("sizes asked = %v, want %v", asked, want)
 	}
 }
 
