@@ -371,7 +371,7 @@ func TestFaultInjectionStatusAndStallCancel(t *testing.T) {
 		t.Fatalf("stalled read did not honor context cancel promptly: %v", elapsed)
 	}
 	faults := p.net.faultSnapshot()
-	if faults["status_429"] != 2 || faults["stall"] != 1 {
+	if faults["status_429"] != 2 || faults["stall_entered"] != 1 || faults["stall_aborted"] != 1 || faults["stall_hedged_superseded"] != 0 {
 		t.Fatalf("unexpected fault counts: %+v", faults)
 	}
 }

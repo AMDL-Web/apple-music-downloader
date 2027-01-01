@@ -58,16 +58,37 @@ type statusFaultRule struct {
 	FailFirstN  int    `json:"fail_first_n"`          // fail the first N matching requests, then succeed
 }
 
+type stallEvent struct {
+	Key        string `json:"key"`
+	Range      string `json:"range"`
+	AfterBytes int64  `json:"after_bytes"`
+	WaitedMS   int64  `json:"waited_ms"`
+	Outcome    string `json:"outcome"` // "hedged_superseded", "aborted", "completed"
+	HedgeRange string `json:"hedge_range,omitempty"`
+}
+
+type activeStall struct {
+	key        string
+	start      int64
+	end        int64 // -1 means open-ended
+	rangeHdr   string
+	hedged     bool
+	hedgeRange string
+}
+
 type netController struct {
-	mu           sync.Mutex
-	prof         netProfile
-	rng          *rand.Rand
-	globalLim    *rate.Limiter
-	slowCounter  atomic.Int64
-	stallCounter atomic.Int64
-	stallHit     atomic.Int64
-	ruleCounts   map[int]*atomic.Int64
-	faultCounts  map[string]*atomic.Int64
+	mu             sync.Mutex
+	prof           netProfile
+	rng            *rand.Rand
+	globalLim      *rate.Limiter
+	slowCounter    atomic.Int64
+	stallCounter   atomic.Int64
+	stallHit       atomic.Int64
+	ruleCounts     map[int]*atomic.Int64
+	faultCounts    map[string]*atomic.Int64
+	activeStalls   map[string][]*activeStall
+	stallEvents    []stallEvent
+	onStallEntered func()
 }
 
 func newNetController(prof netProfile) *netController {
@@ -76,10 +97,11 @@ func newNetController(prof netProfile) *netController {
 		seed = 1
 	}
 	nc := &netController{
-		prof:        prof,
-		rng:         rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15)),
-		ruleCounts:  map[int]*atomic.Int64{},
-		faultCounts: map[string]*atomic.Int64{},
+		prof:         prof,
+		rng:          rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15)),
+		ruleCounts:   map[int]*atomic.Int64{},
+		faultCounts:  map[string]*atomic.Int64{},
+		activeStalls: map[string][]*activeStall{},
 	}
 	nc.rebuildLocked()
 	return nc
@@ -135,6 +157,133 @@ func (n *netController) resetCounters() {
 		c.Store(0)
 	}
 	n.faultCounts = map[string]*atomic.Int64{}
+	n.activeStalls = map[string][]*activeStall{}
+	n.stallEvents = nil
+}
+
+func (n *netController) stallEventSnapshot() []stallEvent {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(n.stallEvents) == 0 {
+		return nil
+	}
+	out := make([]stallEvent, len(n.stallEvents))
+	copy(out, n.stallEvents)
+	return out
+}
+
+func (n *netController) beginStall(key, rangeHdr string) *activeStall {
+	s, e := parseByteRange(rangeHdr)
+	st := &activeStall{key: key, start: s, end: e, rangeHdr: rangeHdr}
+	n.mu.Lock()
+	n.activeStalls[key] = append(n.activeStalls[key], st)
+	cb := n.onStallEntered
+	n.mu.Unlock()
+	n.recordFault("stall_entered")
+	if cb != nil {
+		cb()
+	}
+	return st
+}
+
+func (n *netController) endStall(st *activeStall, afterBytes int64, waited time.Duration, aborted bool) {
+	n.mu.Lock()
+	list := n.activeStalls[st.key]
+	for i, cur := range list {
+		if cur == st {
+			list = append(list[:i], list[i+1:]...)
+			break
+		}
+	}
+	if len(list) == 0 {
+		delete(n.activeStalls, st.key)
+	} else {
+		n.activeStalls[st.key] = list
+	}
+	hedged := st.hedged
+	hedgeRng := st.hedgeRange
+	outcome := "completed"
+	if aborted {
+		if hedged {
+			outcome = "hedged_superseded"
+		} else {
+			outcome = "aborted"
+		}
+	}
+	if len(n.stallEvents) < 64 {
+		n.stallEvents = append(n.stallEvents, stallEvent{
+			Key:        st.key,
+			Range:      st.rangeHdr,
+			AfterBytes: afterBytes,
+			WaitedMS:   waited.Milliseconds(),
+			Outcome:    outcome,
+			HedgeRange: hedgeRng,
+		})
+	}
+	n.mu.Unlock()
+
+	if aborted {
+		n.recordFault("stall_aborted")
+		if hedged {
+			n.recordFault("stall_hedged_superseded")
+		}
+	} else {
+		n.recordFault("stall_completed")
+	}
+}
+
+// noteCompletedRange marks any currently paused stall on the same object key
+// whose byte range overlaps this freshly completed sibling request as
+// superseded by a winning concurrent hedge.
+func (n *netController) noteCompletedRange(key, rangeHdr string) {
+	s, e := parseByteRange(rangeHdr)
+	n.mu.Lock()
+	for _, st := range n.activeStalls[key] {
+		if rangesOverlap(st.start, st.end, s, e) {
+			st.hedged = true
+			if st.hedgeRange == "" {
+				st.hedgeRange = rangeHdr
+			}
+		}
+	}
+	n.mu.Unlock()
+}
+
+func parseByteRange(hdr string) (int64, int64) {
+	hdr = strings.TrimSpace(hdr)
+	if !strings.HasPrefix(hdr, "bytes=") {
+		return 0, -1
+	}
+	spec := strings.TrimPrefix(hdr, "bytes=")
+	if idx := strings.IndexByte(spec, ','); idx >= 0 {
+		spec = spec[:idx]
+	}
+	a, b, ok := strings.Cut(spec, "-")
+	if !ok {
+		return 0, -1
+	}
+	start, err1 := strconv.ParseInt(strings.TrimSpace(a), 10, 64)
+	if err1 != nil {
+		return 0, -1
+	}
+	if strings.TrimSpace(b) == "" {
+		return start, -1
+	}
+	end, err2 := strconv.ParseInt(strings.TrimSpace(b), 10, 64)
+	if err2 != nil {
+		return start, -1
+	}
+	return start, end
+}
+
+func rangesOverlap(aStart, aEnd, bStart, bEnd int64) bool {
+	if aEnd >= 0 && bStart > aEnd {
+		return false
+	}
+	if bEnd >= 0 && aStart > bEnd {
+		return false
+	}
+	return true
 }
 
 func (n *netController) recordFault(kind string) {
@@ -267,7 +416,7 @@ func (n *netController) planStreamFault(r *http.Request) streamFault {
 					sf.stallAfter = after
 					sf.stallDur = time.Duration(prof.Stall.DurationMS) * time.Millisecond
 					sf.isStallEdge = true
-					n.recordFault("stall")
+					n.recordFault("stall_planned")
 					return sf
 				}
 			}
@@ -337,6 +486,9 @@ func matchHostPattern(pattern, host string) bool {
 type shapedSeeker struct {
 	*os.File
 	ctx       context.Context
+	net       *netController
+	key       string
+	rangeHdr  string
 	globalLim *rate.Limiter
 	connLim   *rate.Limiter
 	fault     streamFault
@@ -347,7 +499,16 @@ type shapedSeeker struct {
 func (s *shapedSeeker) Read(b []byte) (int, error) {
 	if s.fault.isStallEdge && !s.stalled && s.sent >= s.fault.stallAfter {
 		s.stalled = true
-		if !sleepContext(s.ctx, s.fault.stallDur) {
+		var active *activeStall
+		start := time.Now()
+		if s.net != nil {
+			active = s.net.beginStall(s.key, s.rangeHdr)
+		}
+		ok := sleepContext(s.ctx, s.fault.stallDur)
+		if s.net != nil && active != nil {
+			s.net.endStall(active, s.sent, time.Since(start), !ok)
+		}
+		if !ok {
 			return 0, s.ctx.Err()
 		}
 	}

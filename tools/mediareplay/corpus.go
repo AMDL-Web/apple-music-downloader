@@ -55,6 +55,7 @@ type corpusStore struct {
 	lyrics      map[string]string            // songId -> path to lyrics.json
 	syllableLyr map[string]string            // songId -> path to syllable-lyrics.json
 	artStems    map[string]string            // artwork stem -> cached object key
+	aliasSongs  map[string]string            // synthetic distinct songId -> backing real songId
 }
 
 type corpusManifest struct {
@@ -68,9 +69,12 @@ type virtualPlaylist struct {
 	CuratorName string   `json:"curator_name,omitempty"`
 	Storefront  string   `json:"storefront,omitempty"`
 	SongIDs     []string `json:"song_ids,omitempty"`
-	// RepeatTo repeats SongIDs cyclically until reaching RepeatTo total tracks
-	// (each track gets a unique playlist-item ID while pointing to real media).
+	// RepeatTo repeats SongIDs cyclically until reaching RepeatTo total tracks.
 	RepeatTo int `json:"repeat_to,omitempty"`
+	// DistinctIDs assigns each repeated track a unique synthetic song ID
+	// (mapped back to its backing real asset for catalog/lyrics/dispatch) so
+	// amdl downloads and writes RepeatTo genuinely distinct files on disk.
+	DistinctIDs bool `json:"distinct_ids,omitempty"`
 }
 
 type edgeRules struct {
@@ -102,6 +106,7 @@ func openCorpusStore(root string) (*corpusStore, error) {
 		lyrics:      map[string]string{},
 		syllableLyr: map[string]string{},
 		artStems:    map[string]string{},
+		aliasSongs:  map[string]string{},
 	}
 	if err := cs.reload(); err != nil {
 		return nil, err
@@ -534,16 +539,45 @@ func (c *corpusStore) albumMotionRaw(sf, id string) ([]byte, bool) {
 	return nil, false
 }
 
+func (c *corpusStore) registerSongAlias(syntheticID, realSongID string) {
+	c.mu.Lock()
+	c.aliasSongs[syntheticID] = realSongID
+	c.mu.Unlock()
+}
+
+func (c *corpusStore) resolveBackingSongID(id string) string {
+	c.mu.RLock()
+	realID, ok := c.aliasSongs[id]
+	c.mu.RUnlock()
+	if ok && realID != "" {
+		return realID
+	}
+	return id
+}
+
 func (c *corpusStore) songItem(sf, id string) (json.RawMessage, bool) {
 	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if m := c.songBySF[sf]; m != nil {
-		if raw, ok := m[id]; ok {
-			return raw, true
-		}
+	realID, aliased := c.aliasSongs[id]
+	lookupID := id
+	if aliased && realID != "" {
+		lookupID = realID
 	}
-	raw, ok := c.songs[id]
-	return raw, ok
+	var raw json.RawMessage
+	var ok bool
+	if m := c.songBySF[sf]; m != nil {
+		raw, ok = m[lookupID]
+	}
+	if !ok {
+		raw, ok = c.songs[lookupID]
+	}
+	c.mu.RUnlock()
+	if !ok {
+		return nil, false
+	}
+	if aliased {
+		return rewriteSongID(raw, id, 0), true
+	}
+	return raw, true
 }
 
 func (c *corpusStore) allSongIDs() []string {
@@ -575,8 +609,9 @@ func (c *corpusStore) allSongIDs() []string {
 }
 
 func (c *corpusStore) dispatchRaw(songID string) ([]byte, bool) {
+	backing := c.resolveBackingSongID(songID)
 	c.mu.RLock()
-	p := c.dispatches[songID]
+	p := c.dispatches[backing]
 	c.mu.RUnlock()
 	if p == "" {
 		return nil, false
@@ -624,9 +659,37 @@ func xmlEscape(s string) string {
 	return r.Replace(s)
 }
 
+// rewriteSongID clones a raw song JSON object with a synthetic song ID and
+// optional unique track index suffix so distinct-ID virtual playlists produce
+// distinct records and output files without colliding on disk or in SQLite.
+func rewriteSongID(raw json.RawMessage, newID string, ordinal int) json.RawMessage {
+	var obj map[string]any
+	if json.Unmarshal(raw, &obj) != nil {
+		return raw
+	}
+	obj["id"] = newID
+	if attrs, ok := obj["attributes"].(map[string]any); ok {
+		if pp, ok := attrs["playParams"].(map[string]any); ok {
+			pp["id"] = newID
+		}
+		if ordinal > 0 {
+			if name, ok := attrs["name"].(string); ok && name != "" {
+				attrs["name"] = fmt.Sprintf("%s #%04d", name, ordinal)
+			}
+			attrs["trackNumber"] = ordinal
+		}
+	}
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
 func (c *corpusStore) webPlaybackRaw(songID string) ([]byte, bool) {
+	backing := c.resolveBackingSongID(songID)
 	c.mu.RLock()
-	p := c.webPlay[songID]
+	p := c.webPlay[backing]
 	c.mu.RUnlock()
 	if p == "" {
 		return nil, false
@@ -636,12 +699,13 @@ func (c *corpusStore) webPlaybackRaw(songID string) ([]byte, bool) {
 }
 
 func (c *corpusStore) lyricsRaw(songID string, syllable bool) ([]byte, bool) {
+	backing := c.resolveBackingSongID(songID)
 	c.mu.RLock()
 	var p string
 	if syllable {
-		p = c.syllableLyr[songID]
+		p = c.syllableLyr[backing]
 	} else {
-		p = c.lyrics[songID]
+		p = c.lyrics[backing]
 	}
 	c.mu.RUnlock()
 	if p == "" {

@@ -128,6 +128,13 @@ func (p *proxy) serveFakeAM(w http.ResponseWriter, r *http.Request, reqBody []by
 			return false
 		}
 		sf := storefrontFromHeader(r.Header.Get("X-Apple-Store-Front"))
+		if !dataOnly && p.isPartialUnavailableSong(adamID) {
+			p.structuredHits.Add(1)
+			p.recordFault("partial_unavailable_dispatch")
+			plistBody := `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>failureType</key><string>3076</string><key>customerMessage</key><string>This item is withheld in this storefront (mediareplay partial_unavailable rule).</string></dict></plist>`
+			p.writeStructured(w, r, http.StatusOK, "application/x-apple-plist", []byte(plistBody))
+			return true
+		}
 		if !dataOnly && p.shouldRefuse3076(sf, adamID) {
 			p.structuredHits.Add(1)
 			p.recordFault("refuse_3076")
@@ -203,7 +210,7 @@ func (p *proxy) serveStructuredAMP(w http.ResponseWriter, r *http.Request, dataO
 		}
 		if raw, ok := p.corpus.albumRaw(sf, id, dataOnly); ok {
 			if !dataOnly {
-				raw = p.applyPartialUnavailable(id, raw)
+				raw = p.applyAlbumEdgeRules(sf, id, raw)
 			}
 			p.structuredHits.Add(1)
 			p.writeStructured(w, r, http.StatusOK, "application/json", raw)
@@ -229,7 +236,7 @@ func (p *proxy) serveStructuredAMP(w http.ResponseWriter, r *http.Request, dataO
 				continue
 			}
 			if !dataOnly {
-				raw = p.applyPartialUnavailable(id, raw)
+				raw = p.applyAlbumEdgeRules(sf, id, raw)
 			}
 			if item := extractFirstDataItem(raw); len(item) > 0 {
 				items = append(items, item)
@@ -268,6 +275,9 @@ func (p *proxy) serveStructuredAMP(w http.ResponseWriter, r *http.Request, dataO
 	// /v1/catalog/{sf}/songs/{id} or /music-videos/{id}
 	if m := reSongPath.FindStringSubmatch(path); m != nil {
 		if item, ok := p.corpus.songItem(m[1], m[2]); ok {
+			if !dataOnly {
+				item = p.applySongEdgeRules(m[1], m[2], item)
+			}
 			p.structuredHits.Add(1)
 			p.writeStructured(w, r, http.StatusOK, "application/json", wrapSingleData(item))
 			return true
@@ -333,6 +343,9 @@ func (p *proxy) serveBatchSongs(w http.ResponseWriter, r *http.Request, sf strin
 	items := make([]json.RawMessage, 0, len(ids))
 	for _, id := range ids {
 		if item, ok := p.corpus.songItem(sf, id); ok {
+			if !p.augment {
+				item = p.applySongEdgeRules(sf, id, item)
+			}
 			items = append(items, item)
 		}
 	}
@@ -345,13 +358,15 @@ func (p *proxy) serveBatchSongs(w http.ResponseWriter, r *http.Request, sf strin
 }
 
 // resolveVirtualPlaylist looks up a configured virtual playlist in manifest.json
-// or supports the dynamic naming convention "pl.virtual-stress-<N>" which builds
-// an N-track playlist cycling through all recorded songs in the corpus.
+// or supports the dynamic naming conventions:
+//   - "pl.virtual-stress-<N>"   : N entries cycling real song IDs (tests pagination + dedup)
+//   - "pl.virtual-distinct-<N>" : N entries with unique synthetic song IDs (tests N distinct files)
 func (p *proxy) resolveVirtualPlaylist(sf, id string) (virtualPlaylist, []json.RawMessage, bool) {
 	m := p.corpus.getManifest()
 	vpl, ok := m.VirtualPlaylists[id]
 	if !ok {
-		if strings.HasPrefix(id, "pl.virtual-stress-") {
+		switch {
+		case strings.HasPrefix(id, "pl.virtual-stress-"):
 			n, err := strconv.Atoi(strings.TrimPrefix(id, "pl.virtual-stress-"))
 			if err != nil || n <= 0 {
 				return virtualPlaylist{}, nil, false
@@ -362,7 +377,19 @@ func (p *proxy) resolveVirtualPlaylist(sf, id string) (virtualPlaylist, []json.R
 				Storefront:  sf,
 				RepeatTo:    n,
 			}
-		} else {
+		case strings.HasPrefix(id, "pl.virtual-distinct-"):
+			n, err := strconv.Atoi(strings.TrimPrefix(id, "pl.virtual-distinct-"))
+			if err != nil || n <= 0 {
+				return virtualPlaylist{}, nil, false
+			}
+			vpl = virtualPlaylist{
+				Name:        fmt.Sprintf("AMDL Virtual Distinct %d", n),
+				CuratorName: "mediareplay",
+				Storefront:  sf,
+				RepeatTo:    n,
+				DistinctIDs: true,
+			}
+		default:
 			return virtualPlaylist{}, nil, false
 		}
 	}
@@ -383,6 +410,11 @@ func (p *proxy) resolveVirtualPlaylist(sf, id string) (virtualPlaylist, []json.R
 		item, ok := p.corpus.songItem(sf, sid)
 		if !ok {
 			continue
+		}
+		if vpl.DistinctIDs {
+			synthID := strconv.FormatInt(9000000001+int64(i), 10)
+			p.corpus.registerSongAlias(synthID, sid)
+			item = rewriteSongID(item, synthID, i+1)
 		}
 		tracks = append(tracks, item)
 	}
@@ -483,18 +515,34 @@ func (p *proxy) matchesForced404(path string) bool {
 	return false
 }
 
-// applyPartialUnavailable strips playParams and extendedAssetUrls from
-// configured track IDs inside an album catalog response to simulate tracks
-// withheld in a storefront.
-func (p *proxy) applyPartialUnavailable(albumID string, raw []byte) []byte {
-	blocked := p.corpus.getManifest().EdgeRules.PartialUnavailable[albumID]
-	if len(blocked) == 0 {
+func (p *proxy) isPartialUnavailableSong(songID string) bool {
+	rules := p.corpus.getManifest().EdgeRules
+	for _, blocked := range rules.PartialUnavailable {
+		if slices.Contains(blocked, songID) {
+			return true
+		}
+	}
+	return false
+}
+
+// applyAlbumEdgeRules transforms album catalog responses so configured edge
+// scenarios genuinely execute their intended code paths:
+//   - partial_unavailable: strips playParams + extendedAssetUrls (and dispatch
+//     is also refused above) so the track deterministically lands Unavailable.
+//   - refuse_3076: strips extendedAssetUrls (keeping playParams) so amdl must
+//     call subPlaybackDispatch and actually receive Apple's 3076 refusal.
+func (p *proxy) applyAlbumEdgeRules(sf, albumID string, raw []byte) []byte {
+	rules := p.corpus.getManifest().EdgeRules
+	blocked := rules.PartialUnavailable[albumID]
+	hasRefuse := len(rules.Refuse3076) > 0
+	if len(blocked) == 0 && !hasRefuse {
 		return raw
 	}
 	var doc map[string]any
 	if json.Unmarshal(raw, &doc) != nil {
 		return raw
 	}
+	changed := false
 	data, _ := doc["data"].([]any)
 	for _, d := range data {
 		alb, _ := d.(map[string]any)
@@ -504,16 +552,49 @@ func (p *proxy) applyPartialUnavailable(albumID string, raw []byte) []byte {
 		for _, item := range tlist {
 			tm, _ := item.(map[string]any)
 			tid, _ := tm["id"].(string)
-			if !slices.Contains(blocked, tid) {
+			attrs, ok := tm["attributes"].(map[string]any)
+			if !ok {
 				continue
 			}
-			if attrs, ok := tm["attributes"].(map[string]any); ok {
+			if slices.Contains(blocked, tid) {
 				delete(attrs, "playParams")
 				delete(attrs, "extendedAssetUrls")
+				changed = true
+				continue
+			}
+			if p.shouldRefuse3076(sf, tid) {
+				delete(attrs, "extendedAssetUrls")
+				changed = true
 			}
 		}
 	}
+	if !changed {
+		return raw
+	}
 	out, err := json.Marshal(doc)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
+func (p *proxy) applySongEdgeRules(sf, songID string, raw json.RawMessage) json.RawMessage {
+	unavail := p.isPartialUnavailableSong(songID)
+	refuse := p.shouldRefuse3076(sf, songID)
+	if !unavail && !refuse {
+		return raw
+	}
+	var tm map[string]any
+	if json.Unmarshal(raw, &tm) != nil {
+		return raw
+	}
+	if attrs, ok := tm["attributes"].(map[string]any); ok {
+		delete(attrs, "extendedAssetUrls")
+		if unavail {
+			delete(attrs, "playParams")
+		}
+	}
+	out, err := json.Marshal(tm)
 	if err != nil {
 		return raw
 	}

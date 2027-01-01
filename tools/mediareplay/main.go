@@ -63,6 +63,16 @@ const (
 )
 
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "status", "run", "abba":
+			if err := runSubcommand(os.Args[1:]); err != nil {
+				fmt.Fprintf(os.Stderr, "mediareplay %s: %v\n", os.Args[1], err)
+				os.Exit(1)
+			}
+			return
+		}
+	}
 	listen := flag.String("listen", "127.0.0.1:18600", "proxy listen address")
 	dir := flag.String("dir", "mediareplay-cache", "corpus/cache directory; holds ca.pem, structured assets, and obj/")
 	mode := flag.String("mode", modeReplay, "record, augment, or replay")
@@ -251,8 +261,10 @@ func (p *proxy) writeStats(w http.ResponseWriter) {
 	samples := append([]string(nil), p.missSample...)
 	p.mu.Unlock()
 	var faults map[string]int64
+	var stallEvents []stallEvent
 	if p.net != nil {
 		faults = p.net.faultSnapshot()
+		stallEvents = p.net.stallEventSnapshot()
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
@@ -266,6 +278,7 @@ func (p *proxy) writeStats(w http.ResponseWriter) {
 		"misses":          misses,
 		"miss_samples":    samples,
 		"faults":          faults,
+		"stall_events":    stallEvents,
 	})
 }
 
@@ -649,14 +662,21 @@ func (p *proxy) serveCached(w http.ResponseWriter, r *http.Request, f *os.File, 
 		modTime, _ = http.ParseTime(lm)
 	}
 	cw := &countingWriter{ResponseWriter: w}
-	http.ServeContent(cw, r, "", modTime, &shapedSeeker{
+	seeker := &shapedSeeker{
 		File:      f,
 		ctx:       r.Context(),
+		net:       p.net,
+		key:       e.Key,
+		rangeHdr:  r.Header.Get("Range"),
 		globalLim: globalLim,
 		connLim:   fault.perConnLim,
 		fault:     fault,
-	})
+	}
+	http.ServeContent(cw, r, "", modTime, seeker)
 	p.served.Add(cw.n)
+	if p.net != nil && !fault.isStallEdge && r.Context().Err() == nil && cw.n > 0 {
+		p.net.noteCompletedRange(e.Key, r.Header.Get("Range"))
+	}
 }
 
 // pass forwards r to the origin. In record/augment mode, it mirrors recognized
