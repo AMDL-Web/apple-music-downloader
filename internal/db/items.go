@@ -218,14 +218,14 @@ func (s *Store) ItemProgress(ctx context.Context, jobIDs []string) (map[string][
 		for i, id := range batch {
 			args[i] = id
 		}
-		rows, err := s.readDB.QueryContext(ctx, `SELECT job_id,status,download_progress,decrypt_progress,progress_resolved,progress_remuxed,progress_verified,progress_tagged,progress_saved FROM run_items WHERE job_id IN (`+placeholders(len(batch))+`)`, args...)
+		rows, err := s.readDB.QueryContext(ctx, `SELECT job_id,id,status,download_progress,decrypt_progress,progress_resolved,progress_remuxed,progress_verified,progress_tagged,progress_saved FROM run_items WHERE job_id IN (`+placeholders(len(batch))+`)`, args...)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
 			var it domain.JobItem
 			var status string
-			if err := rows.Scan(&it.JobID, &status, &it.Progress.Download, &it.Progress.Decrypt, &it.Progress.Resolved, &it.Progress.Remuxed, &it.Progress.Verified, &it.Progress.Tagged, &it.Progress.Saved); err != nil {
+			if err := rows.Scan(&it.JobID, &it.ID, &status, &it.Progress.Download, &it.Progress.Decrypt, &it.Progress.Resolved, &it.Progress.Remuxed, &it.Progress.Verified, &it.Progress.Tagged, &it.Progress.Saved); err != nil {
 				rows.Close()
 				return nil, err
 			}

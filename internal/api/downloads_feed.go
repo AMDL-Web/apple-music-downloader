@@ -310,7 +310,18 @@ func (s *Server) runDownloadsFeed(ctx context.Context, sink sseSink, lastID int6
 	// pushProgress sends each running job whose progress moved since it was
 	// last sent, at the cursor already reached: it is no event, so a client
 	// resuming from it misses nothing.
-	sent := map[string]float64{}
+	type progressSnapshot struct {
+		run   float64
+		album domain.AlbumProgress
+	}
+	snapshot := func(j domain.Job) progressSnapshot {
+		p := progressSnapshot{run: *j.Progress}
+		if j.AlbumProgress != nil {
+			p.album = *j.AlbumProgress
+		}
+		return p
+	}
+	sent := map[string]progressSnapshot{}
 	pushProgress := func() error {
 		if !s.manager.HasActiveJobs() && len(sent) == 0 {
 			return nil
@@ -330,7 +341,7 @@ func (s *Server) runDownloadsFeed(ctx context.Context, sink sseSink, lastID int6
 		var moved []domain.Job
 		for _, job := range running {
 			live[job.ID] = true
-			if last, ok := sent[job.ID]; !ok || last != *job.Progress {
+			if last, ok := sent[job.ID]; !ok || last != snapshot(job) {
 				moved = append(moved, job)
 			}
 		}
@@ -357,7 +368,7 @@ func (s *Server) runDownloadsFeed(ctx context.Context, sink sseSink, lastID int6
 				if err := writeWith(emit, domain.DownloadFeedMessage{Type: "download_upserted", Job: &job, EventID: lastID, StatusCounts: statusCounts}); err != nil {
 					return err
 				}
-				sent[job.ID] = *job.Progress
+				sent[job.ID] = snapshot(job)
 			}
 			return nil
 		})
