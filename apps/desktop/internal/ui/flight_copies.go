@@ -106,13 +106,13 @@ func (a *App) flightCopies() {
 					style.Position(style.Absolute),
 					style.Left(func() style.Length {
 						_ = a.sig.fly.Get()
-						o, t := origin(), f.travel()
-						return style.Offset(textmorph.Lerp(f.src[partTag].Box.X, f.tag.box.X, t) - o.X)
+						tx, _ := f.tagPos()
+						return style.Offset(tx - origin().X)
 					}),
 					style.Top(func() style.Length {
 						_ = a.sig.fly.Get()
-						o, t := origin(), f.travel()
-						return style.Offset(textmorph.Lerp(f.src[partTag].Box.Y, f.tag.box.Y, t) - o.Y)
+						_, ty := f.tagPos()
+						return style.Offset(ty - origin().Y)
 					}),
 					style.Width(func() style.Length {
 						_ = a.sig.fly.Get()
@@ -430,9 +430,21 @@ func (a *App) flightCopies() {
 										return style.Px(src.Box.W)
 									}
 									if dst.ResizeArtist && dst.Advance.Valid() {
+										activeDst := useDst()
+										if visW, ok := artistExpandedVisualWidth(src, dst, t); ok {
+											srcTrunc := artistEndpointTruncated(nil, src.Text, src.Size, src.Box.W, src.Truncated, src.TruncKnown)
+											if (srcTrunc && t >= 0.5) || (!srcTrunc && t <= 0.5) {
+												base := max(src.Box.W, artistFullSrc)
+												if activeDst {
+													base = max(dst.Box.W, artistFullDst)
+												}
+												return style.Px(base + 1)
+											}
+											return style.Px(visW / dst.Advance.Scale(t, activeDst))
+										}
 										// Layout in the active font's coordinates so the
 										// visible right edge follows the available room.
-										w := textmorph.Lerp(src.Box.W, dst.Box.W, t) / dst.Advance.Scale(t, useDst())
+										w := textmorph.Lerp(src.Box.W, dst.Box.W, t) / dst.Advance.Scale(t, activeDst)
 										return style.Px(w)
 									}
 									sc := float32(1)
@@ -535,6 +547,31 @@ func (a *App) flyBadges(origin func() ui.Rect) {
 			box.Children(func() { build() })
 		})
 	}
+}
+
+// artistExpandedVisualWidth returns the eased visual width of a mixed-
+// truncation morphing artist (truncated at one endpoint, untruncated at the
+// other) so it finishes un-ellipsizing by mid-flight (t=0.5) with C1-smooth
+// motion instead of remaining clipped through deceleration and popping on the
+// final frame. Returns (_, false) when neither or both endpoints are truncated.
+func artistExpandedVisualWidth(src flightSrc, dst flightText, t float32) (float32, bool) {
+	if !dst.ResizeArtist || !dst.Advance.Valid() {
+		return 0, false
+	}
+	srcTrunc := artistEndpointTruncated(nil, src.Text, src.Size, src.Box.W, src.Truncated, src.TruncKnown)
+	dstTrunc := artistEndpointTruncated(nil, src.Text, dst.Size, dst.Box.W, dst.Truncated, dst.TruncKnown)
+	if srcTrunc == dstTrunc {
+		return 0, false
+	}
+	fullVis := textmorph.Lerp(dst.Advance.From, dst.Advance.To, t)
+	if srcTrunc {
+		u := textmorph.Unit(t / 0.5)
+		e := 1 - (1-u)*(1-u)
+		return textmorph.Lerp(src.Box.W, fullVis, e), true
+	}
+	u := textmorph.Unit((t - 0.5) / 0.5)
+	e := u * u
+	return textmorph.Lerp(fullVis, dst.Box.W, e), true
 }
 
 // artistFlightWidth returns the unscaled layout width of the morphing

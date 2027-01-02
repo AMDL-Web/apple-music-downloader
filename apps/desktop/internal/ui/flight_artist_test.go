@@ -777,3 +777,307 @@ func TestUntruncatedHeroArtistHandsOffMidFlightAndStaysCrispOnClose(t *testing.T
 		t.Fatalf("untruncated artist popped on Close landing: MAD=%.3f max=%d (want MAD<=1.5 max<=24)", closeMAD, closeMax)
 	}
 }
+
+// TestHeroArtistTruncatedToFullRevealsMidFlightWithoutLandingPop reproduces a
+// real queue-hero -> job-detail transition where the artist name is ellipsized
+// on the Queue hero (sharing the line with quality, ALAC-damage, and track
+// pills plus the right-hand size/action column) yet fits untruncated on the
+// Album detail page. Before the fix, linear width interpolation kept the copy
+// strictly narrower than the full advance for every t < 1, leaving the artist
+// stuck on "… " throughout deceleration and popping to the full name on the
+// final frame (and popping back to "…" on frame 1 of Close).
+func TestHeroArtistTruncatedToFullRevealsMidFlightWithoutLandingPop(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	const (
+		albumTitle = "ACE COMBAT 8: Wings of Theve Selected Tracks"
+		artistName = "PROJECT ACES & Bandai Namco Game Music"
+	)
+
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "light"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+	a.Screen = ScreenQueue
+
+	now := time.Now()
+	started := now.Add(-13 * time.Second)
+	jobID := "j-ac8"
+	items := make([]domain.JobItem, 11)
+	for i := range items {
+		it := domain.JobItem{
+			ID: fmt.Sprintf("it-%d", i+1), JobID: jobID, Index: i + 1,
+			Title: fmt.Sprintf("Track %d", i+1), AdamID: fmt.Sprintf("t-%d", i+1),
+			Status: domain.ItemCompleted, DurationMS: 220_000,
+			Codec: "alac", BitDepth: 16, SampleRate: 44100, FileSize: 39_000_000,
+		}
+		if i == 10 {
+			it.ALACDamage = &domain.ALACDamage{DamagedEscapeFrames: 1}
+		}
+		items[i] = it
+	}
+	job := domain.Job{
+		ID: jobID, Type: "album", Status: domain.JobCompleted,
+		Input:        "https://music.apple.com/cn/album/ace-combat-8/1800000001",
+		ResourceKind: domain.ResourceAlbum, ResourceID: "1800000001",
+		Title: albumTitle, ArtistName: artistName,
+		ArtistURL:  "https://music.apple.com/cn/artist/project-aces/1600000001",
+		Storefront: "cn", TotalItems: 11, CompletedItems: 11,
+		StartedAt: &started, FinishedAt: &now,
+	}
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Completed: 1, Total: 1},
+		Downloads:    []domain.Job{job},
+	})
+	a.Store.Job(jobID).Items = items
+	a.Sync()
+
+	// Use a viewport where the Queue hero truncates the artist beside its three
+	// pills and right-hand size/actions column, while the Album detail page fits
+	// the full artist untruncated.
+	tt := ui.NewTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.SetScale(2)
+	tt.SetDark(false)
+	for range 6 {
+		tt.Advance(20 * time.Millisecond)
+	}
+
+	a.openingFrom(heroFrom(a.Store.Job(jobID)))
+	a.OpenJob(jobID)
+	a.Store.Search.Album.Status = store.SearchReady
+	a.Store.Search.Album.Album = client.Album{
+		ID: "1800000001", Title: albumTitle, ArtistName: artistName,
+		ArtistID: "1600000001", Storefront: "cn", TrackCount: 11, DiscCount: 1,
+		ArtistCredits: []client.ArtistCredit{
+			{ID: "1600000001", Name: "PROJECT ACES"},
+			{ID: "1600000002", Name: "Bandai Namco Game Music"},
+		},
+	}
+	a.Sync()
+	tt.Frame()
+
+	var watchedCopy ui.Element
+	var copyTrunc ui.Reader[bool]
+	sawSrcTruncDstFull := false
+	sawOpenTail := false
+	var lastOpenTail *image.RGBA
+	var dstArtistBox ui.Rect
+
+	for step := range 60 {
+		tt.Advance(16 * time.Millisecond)
+		f := &a.fly
+		if !f.moving {
+			if f.q == 1 {
+				break
+			}
+			continue
+		}
+		if f.paired[partArtist] != morphs {
+			continue
+		}
+		src := f.src[partArtist]
+		dst := f.texts[partArtist]
+		if src.TruncKnown && dst.TruncKnown && src.Truncated && !dst.Truncated {
+			sawSrcTruncDstFull = true
+		}
+		if f.artistCopy.Valid() && f.artistCopy != watchedCopy {
+			watchedCopy = f.artistCopy
+			copyTrunc = watchedCopy.Truncated()
+		}
+		tv := f.travel()
+		// Once past mid-flight (t >= 0.55), the destination is untruncated so
+		// the artist must already be full (never stuck ellipsized in the tail).
+		if sawSrcTruncDstFull && tv >= 0.55 && tv < 1 {
+			if !f.own[partArtist] && copyTrunc != nil && copyTrunc.Peek() {
+				t.Fatalf("open step %d (q=%.4f t=%.4f): artist still truncated late in Open flight (own=%v copyW=%.2f dstW=%.2f)",
+					step, f.q, tv, f.own[partArtist], f.artistCopy.LayoutBounds().W, dst.Box.W)
+			}
+		}
+		// Never overlap the flying quality tag on the same row.
+		if f.paired[partTag] == morphs && tv > 0 && tv < 1 {
+			var artistRight float32
+			if f.own[partArtist] {
+				for _, d := range f.dests {
+					if d.kind == destText && d.part == partArtist && d.el.Valid() {
+						x, _ := d.el.LocalToWindow(dst.Box.W, 0)
+						artistRight = x
+						break
+					}
+				}
+			} else if f.artistCopy.Valid() {
+				b := f.artistCopy.Bounds()
+				artistRight = b.X + b.W
+			}
+			if tagCopy, ok := tt.Find("ALAC"); ok && artistRight > 0 && artistRight > tagCopy.X-2 {
+				t.Fatalf("open step %d (q=%.4f t=%.4f): artist right=%.1f collided with quality tag X=%.1f",
+					step, f.q, tv, artistRight, tagCopy.X)
+			}
+		}
+		if f.q > 0.90 && f.q < 0.995 && dst.Box.W > 0 {
+			sawOpenTail = true
+			dstArtistBox = dst.Box
+			lastOpenTail = captureForPixelCheck(t, tt, image.Rect(
+				int(math.Floor(float64(dst.Box.X*2)))-4, int(math.Floor(float64(dst.Box.Y*2)))-4,
+				int(math.Ceil(float64((dst.Box.X+dst.Box.W)*2)))+4, int(math.Ceil(float64((dst.Box.Y+dst.Box.H)*2)))+4,
+			))
+		}
+	}
+	if !sawSrcTruncDstFull {
+		t.Fatalf("test setup did not trigger srcTrunc && !dstTrunc (src=%+v dst=%+v)", a.fly.src[partArtist], a.fly.texts[partArtist])
+	}
+	if a.fly.moving || a.fly.q != 1 {
+		t.Fatalf("open did not settle: moving=%v q=%.3f", a.fly.moving, a.fly.q)
+	}
+	if sawOpenTail && lastOpenTail != nil {
+		t.Run("open-tail-pixels", func(t *testing.T) {
+			skipHeadlessPixelProbe(t)
+			r := image.Rect(
+				int(math.Floor(float64(dstArtistBox.X*2)))-4, int(math.Floor(float64(dstArtistBox.Y*2)))-4,
+				int(math.Ceil(float64((dstArtistBox.X+dstArtistBox.W)*2)))+4, int(math.Ceil(float64((dstArtistBox.Y+dstArtistBox.H)*2)))+4,
+			)
+			settled := captureForPixelCheck(t, tt, r)
+			mad, peak := regionMAD(t, lastOpenTail, settled, r.Min.X, r.Max.X, r.Min.Y, r.Max.Y)
+			if mad > 2.5 || peak > 48 {
+				t.Errorf("open deceleration tail popped into full artist at rest: MAD=%.2f peak=%d", mad, peak)
+			}
+		})
+	}
+
+	// Close flight: must NOT snap to truncated on the opening frames (t > 0.55)
+	// and must settle cleanly onto the truncated Queue hero without overlap.
+	a.Back()
+	a.Sync()
+	tt.Frame()
+	sawCloseEarly := false
+	var closeLandImg *image.RGBA
+	var srcArtistBox ui.Rect
+	for step := range 60 {
+		tt.Advance(16 * time.Millisecond)
+		f := &a.fly
+		if !f.moving {
+			if f.q == 0 {
+				break
+			}
+			continue
+		}
+		if f.paired[partArtist] != morphs {
+			continue
+		}
+		if f.artistCopy.Valid() && f.artistCopy != watchedCopy {
+			watchedCopy = f.artistCopy
+			copyTrunc = watchedCopy.Truncated()
+		}
+		tv := f.travel()
+		if tv > 0.55 && tv < 1 {
+			sawCloseEarly = true
+			if !f.own[partArtist] && copyTrunc != nil && copyTrunc.Peek() {
+				t.Fatalf("close step %d (q=%.4f t=%.4f): artist snapped to truncated immediately on Close start", step, f.q, tv)
+			}
+		}
+		if f.paired[partTag] == morphs && tv > 0 && tv < 1 {
+			var artistRight float32
+			if f.own[partArtist] {
+				for _, d := range f.dests {
+					if d.kind == destText && d.part == partArtist && d.el.Valid() {
+						x, _ := d.el.LocalToWindow(f.texts[partArtist].Box.W, 0)
+						artistRight = x
+						break
+					}
+				}
+			} else if f.artistCopy.Valid() {
+				b := f.artistCopy.Bounds()
+				artistRight = b.X + b.W
+			}
+			if tagCopy, ok := tt.Find("ALAC"); ok && artistRight > 0 && artistRight > tagCopy.X-2 {
+				t.Fatalf("close step %d (q=%.4f t=%.4f): artist right=%.1f collided with quality tag X=%.1f",
+					step, f.q, tv, artistRight, tagCopy.X)
+			}
+		}
+		if f.q < 0.20 && f.src[partArtist].Box.W > 0 {
+			srcArtistBox = f.src[partArtist].Box
+			closeLandImg = captureForPixelCheck(t, tt, image.Rect(
+				int(math.Floor(float64(srcArtistBox.X*2)))-4, int(math.Floor(float64(srcArtistBox.Y*2)))-4,
+				int(math.Ceil(float64((srcArtistBox.X+srcArtistBox.W)*2)))+4, int(math.Ceil(float64((srcArtistBox.Y+srcArtistBox.H)*2)))+4,
+			))
+		}
+	}
+	if !sawCloseEarly {
+		t.Fatal("never observed early Close frames with t in (0.55, 1)")
+	}
+	if a.fly.moving || a.fly.q != 0 || a.Screen != ScreenQueue {
+		t.Fatalf("close did not settle on Queue: screen=%v moving=%v q=%.3f", a.Screen, a.fly.moving, a.fly.q)
+	}
+	if closeLandImg != nil {
+		t.Run("close-land-pixels", func(t *testing.T) {
+			skipHeadlessPixelProbe(t)
+			r := image.Rect(
+				int(math.Floor(float64(srcArtistBox.X*2)))-4, int(math.Floor(float64(srcArtistBox.Y*2)))-4,
+				int(math.Ceil(float64((srcArtistBox.X+srcArtistBox.W)*2)))+4, int(math.Ceil(float64((srcArtistBox.Y+srcArtistBox.H)*2)))+4,
+			)
+			settled := captureForPixelCheck(t, tt, r)
+			mad, peak := regionMAD(t, closeLandImg, settled, r.Min.X, r.Max.X, r.Min.Y, r.Max.Y)
+			if mad > 2.5 || peak > 48 {
+				t.Errorf("close landing popped into truncated artist at rest: MAD=%.2f peak=%d", mad, peak)
+			}
+		})
+	}
+}
+
+func TestArtistExpandedVisualWidth(t *testing.T) {
+	t.Parallel()
+
+	// Untruncated -> untruncated and truncated -> truncated stay on the
+	// standard paths (ok == false).
+	bothFullSrc := flightSrc{Text: "MyGO!!!!!", Size: heroBy, Box: ui.Rect{W: 65}, Truncated: false, TruncKnown: true}
+	bothFullDst := flightText{Size: heroArtist, Box: ui.Rect{W: 72}, Truncated: false, TruncKnown: true, Advance: textAdvance{From: 65, To: 72}}
+	if _, ok := artistExpandedVisualWidth(bothFullSrc, bothFullDst, 0.5); ok {
+		t.Fatal("expected untruncated->untruncated to return ok=false")
+	}
+
+	bothTruncSrc := flightSrc{Text: longHeroArtist, Size: heroBy, Box: ui.Rect{W: 300}, Truncated: true, TruncKnown: true}
+	bothTruncDst := flightText{Size: heroArtist, Box: ui.Rect{W: 620}, Truncated: true, TruncKnown: true, ResizeArtist: true, Advance: textAdvance{From: 640, To: 725}}
+	if _, ok := artistExpandedVisualWidth(bothTruncSrc, bothTruncDst, 0.5); ok {
+		t.Fatal("expected truncated->truncated to return ok=false")
+	}
+
+	// Truncated src -> untruncated dst reaches full advance smoothly by t=0.5.
+	mixSrc := flightSrc{Text: "PROJECT ACES & Bandai Namco Game Music", Size: heroBy, Box: ui.Rect{W: 285}, Truncated: true, TruncKnown: true}
+	mixDst := flightText{Size: heroArtist, Box: ui.Rect{W: 348}, Truncated: false, TruncKnown: true, ResizeArtist: true, Advance: textAdvance{From: 307, To: 348}}
+	for _, tc := range []struct {
+		t    float32
+		want float32
+	}{
+		{0, 285},
+		{0.5, textmorph.Lerp(307, 348, 0.5)},
+		{0.75, textmorph.Lerp(307, 348, 0.75)},
+		{1, 348},
+	} {
+		got, ok := artistExpandedVisualWidth(mixSrc, mixDst, tc.t)
+		if !ok || math.Abs(float64(got-tc.want)) > 0.01 {
+			t.Errorf("srcTrunc->full at t=%.2f: got (%.2f, %v), want (%.2f, true)", tc.t, got, ok, tc.want)
+		}
+	}
+	if mid, ok := artistExpandedVisualWidth(mixSrc, mixDst, 0.25); !ok || mid <= textmorph.Lerp(285, 348, 0.25) {
+		t.Errorf("srcTrunc->full at t=0.25 should lead linear width: got %.2f (ok=%v)", mid, ok)
+	}
+
+	// Symmetric untruncated src -> truncated dst stays full through t=0.5.
+	revSrc := flightSrc{Text: "Medium Artist Name", Size: heroBy, Box: ui.Rect{W: 160}, Truncated: false, TruncKnown: true}
+	revDst := flightText{Size: heroArtist, Box: ui.Rect{W: 140}, Truncated: true, TruncKnown: true, ResizeArtist: true, Advance: textAdvance{From: 160, To: 180}}
+	for _, tc := range []struct {
+		t    float32
+		want float32
+	}{
+		{0, 160},
+		{0.25, textmorph.Lerp(160, 180, 0.25)},
+		{0.5, textmorph.Lerp(160, 180, 0.5)},
+		{1, 140},
+	} {
+		got, ok := artistExpandedVisualWidth(revSrc, revDst, tc.t)
+		if !ok || math.Abs(float64(got-tc.want)) > 0.01 {
+			t.Errorf("full->dstTrunc at t=%.2f: got (%.2f, %v), want (%.2f, true)", tc.t, got, ok, tc.want)
+		}
+	}
+}

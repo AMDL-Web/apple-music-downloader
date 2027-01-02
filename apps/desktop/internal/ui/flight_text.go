@@ -107,16 +107,25 @@ func (a *App) evalDestReg(d *flightDestReg) {
 		if src.Text == d.text {
 			switch d.part {
 			case partArtist:
-				ft.ResizeArtist = artistNeedsCopy(src, ft)
-				ft.Advance = textAdvance{From: src.Box.W, To: dst.W}
-				if ft.ResizeArtist {
+				c := a.uiCtx()
+				srcTrunc := artistEndpointTruncated(c, src.Text, src.Size, src.Box.W, src.Truncated, src.TruncKnown)
+				dstTrunc := artistEndpointTruncated(c, src.Text, ft.Size, dst.W, ft.Truncated, ft.TruncKnown)
+				ft.Truncated, ft.TruncKnown = dstTrunc, true
+				ft.ResizeArtist = srcTrunc || dstTrunc
+				fromAdv := src.Box.W
+				if srcTrunc {
+					fromAdv = c.ShapeText(src.Text, style.FontSize(src.Size), 0).Width
+				}
+				toAdv := dst.W
+				if dstTrunc {
+					toAdv = c.ShapeText(src.Text, style.FontSize(ft.Size), 0).Width
+				}
+				ft.Advance = textAdvance{From: fromAdv, To: toAdv}
+				if dstTrunc {
+					// When the destination itself is ellipsized, keep the single
+					// resized copy all the way to rest so changing width never
+					// reflows adjacent page tags.
 					f.own[d.part] = false
-					// A clipped box measures available room, not tracking.
-					c := a.uiCtx()
-					ft.Advance = textAdvance{
-						From: c.ShapeText(src.Text, style.FontSize(src.Size), 0).Width,
-						To:   c.ShapeText(src.Text, style.FontSize(ft.Size), 0).Width,
-					}
 				}
 			case partTitle:
 				// A title stretches to fill its column. Only fit the actual
@@ -140,21 +149,27 @@ func (a *App) evalDestReg(d *flightDestReg) {
 	}
 }
 
-// artistNeedsCopy reports whether a morphing artist text must stay on the
+func artistEndpointTruncated(c *ui.Context, text string, size, boxW float32, trunc, truncKnown bool) bool {
+	if truncKnown {
+		return trunc
+	}
+	if size <= 0 || boxW <= 0 {
+		return false
+	}
+	if c != nil {
+		return c.ShapeText(text, style.FontSize(size), 0).Width > boxW+0.5
+	}
+	return ui.ShapeText(text, style.FontSize(size), 0).Width > boxW+0.5
+}
+
+// artistNeedsCopy reports whether a morphing artist text must use the
 // dynamically resized copy because either endpoint is ellipsized. When
 // neither endpoint is truncated, partArtist follows the word-flight midpoint
 // handoff so native 15pt/17pt glyphs swap mid-flight instead of popping at
 // rest or on the first close frame.
 func artistNeedsCopy(src flightSrc, dst flightText) bool {
-	srcTrunc := src.Truncated
-	if !src.TruncKnown && src.Size > 0 && src.Box.W > 0 {
-		srcTrunc = ui.ShapeText(src.Text, style.FontSize(src.Size), 0).Width > src.Box.W+0.5
-	}
-	dstTrunc := dst.Truncated
-	if !dst.TruncKnown && dst.Size > 0 && dst.Box.W > 0 {
-		dstTrunc = ui.ShapeText(src.Text, style.FontSize(dst.Size), 0).Width > dst.Box.W+0.5
-	}
-	return srcTrunc || dstTrunc
+	return artistEndpointTruncated(nil, src.Text, src.Size, src.Box.W, src.Truncated, src.TruncKnown) ||
+		artistEndpointTruncated(nil, src.Text, dst.Size, dst.Box.W, dst.Truncated, dst.TruncKnown)
 }
 
 // Both native layers must trace the same edges across the handoff. Optical
@@ -187,7 +202,7 @@ func (a *App) updateTextOwnLines() {
 		if d.kind != destText || f.paired[d.part] != morphs {
 			continue
 		}
-		if f.texts[d.part].ResizeArtist {
+		if f.texts[d.part].ResizeArtist && f.texts[d.part].Truncated {
 			continue
 		}
 		if f.words[d.part] != nil || f.texts[d.part].Advance.Valid() {
@@ -308,11 +323,11 @@ func (a *App) flyTags(row ui.Element, tagFn func() (ui.Element, string, bool), f
 			if f.paired[partTag] == morphs {
 				src := f.src[partTag].Box
 				dst := f.tag.box
-				t := f.travel()
-				curRight := textmorph.Lerp(src.X, dst.X, t) + textmorph.Lerp(src.W, dst.W, f.tagExpand())
+				tx, ty := f.tagPos()
+				curRight := tx + textmorph.Lerp(src.W, dst.W, f.tagExpand())
 				return style.Transform{
 					X: curRight - (dst.X + dst.W),
-					Y: textmorph.Lerp(src.Y, dst.Y, t) - dst.Y,
+					Y: ty - dst.Y,
 				}
 			}
 			if !f.growing() && !f.still {
