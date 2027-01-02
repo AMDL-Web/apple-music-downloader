@@ -96,3 +96,29 @@ test("malformed clock hints, rejected refreshes and lost replies leave the origi
   for (let i = 0; i < 2; i++) assert.equal(await (await wrapped(wrapperUrl)).text(), "original error");
   assert.equal(refreshes, 2);
 });
+
+test("backend-worker emits throttled demo-session-activity only for same-origin wrapper requests", async () => {
+  const activities = [];
+  const self = { location: { origin, href: origin + "/build/hash/worker.js" }, fetch: async () => new Response("ok"), crypto };
+  const port = {
+    start() {},
+    postMessage(msg) {
+      if (msg.type === "demo-session-activity") activities.push(msg);
+    },
+  };
+  vm.runInNewContext(worker, {
+    self, crypto, btoa, URL, Request, Headers, TextEncoder, setTimeout, clearTimeout,
+    importScripts() {}, Go: class {}, fetch: () => new Promise(() => {}),
+  });
+  self.onmessage({ data: { type: "connect", port, wrapperUrl: wrapperUrl + "/", demoSession: true } });
+
+  // External host or Authorization-authenticated calls must NOT signal Demo wrapper activity.
+  await self.fetch("https://hm.amdl.dev/status");
+  await self.fetch(wrapperUrl + "/status", { headers: { Authorization: "Bearer my-key" } });
+  assert.equal(activities.length, 0);
+
+  // First same-origin wrapper request emits activity once; rapid follow-ups are throttled.
+  await self.fetch(wrapperUrl + "/status");
+  await self.fetch(wrapperUrl + "/m3u8?adamId=1");
+  assert.equal(activities.length, 1);
+});

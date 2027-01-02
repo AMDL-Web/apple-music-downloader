@@ -56,6 +56,7 @@
     var prefix = wrapper.pathname.replace(/\/+$/, "");
     var nativeFetch = self.fetch.bind(self);
     var serverClockOffsetSec = 0;
+    var lastActivityNotifiedAt = 0;
     var encoder = new TextEncoder();
 
     async function send(request, url) {
@@ -83,6 +84,10 @@
       }
 
       var startedAt = Date.now();
+      if (cfg.demoSession && (lastActivityNotifiedAt === 0 || startedAt - lastActivityNotifiedAt >= 60000)) {
+        lastActivityNotifiedAt = startedAt;
+        try { post({ type: "demo-session-activity" }); } catch (_) {}
+      }
       // Normalize before the first await so callers can reuse their buffers.
       // Clone before fetch consumes the body, including Request stream bodies.
       var request = new Request(isRequest ? input : url.href, init);
