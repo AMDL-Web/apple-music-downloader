@@ -975,12 +975,18 @@ func (a View) settingsNavigation(available func() bool) {
 			).TrackScroll(navSt)
 			a.BindScrollbar(nav)
 			nav.Children(func() {
-				ui.Column().Role(ui.RoleNavigation).Label(locales.NavSettings()).FocusGroup(ui.Vertical).Style(style.Padding(navPadTop, 10, navPadBottom, 10), style.Gap(2)).Children(func() {
+				ui.Column().Role(ui.RoleNavigation).Label(locales.NavSettings()).FocusGroup(ui.Vertical).Style(style.Padding(navPadTop, uikit.NavRailPadX, navPadBottom, uikit.NavRailPadX), style.Gap(uikit.NavListGap)).Children(func() {
 					settingsGroups(available, func(group settingsNavGroup) {
 						if group.Title != nil {
 							ui.Text(group.Title()).Role(ui.RoleHeading).Level(2).Style(
-								style.FontSize(11.5), style.FontWeight(600), style.TextColor(idle.Get),
-								style.SingleLine(true), style.Padding(12, 10, 3, 10))
+								style.FontSize(11.5), style.FontWeight(600), style.TextColor(func() style.Color {
+									bp := bpMemo.Get()
+									if bp.Inverted || a.Tokens().HasWallpaper {
+										return idle.Get()
+									}
+									return uitheme.AdaptiveInk.Faint
+								}),
+								style.SingleLine(true), style.Padding(12, uikit.NavItemPadX, 3, uikit.NavItemPadX))
 						}
 						for _, p := range group.Pages {
 							if a.ShowSettingsPage(p) {
@@ -1516,16 +1522,26 @@ func (a View) SettingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui
 	active := func() bool {
 		return pageSel.Is(p.Id)
 	}
+	navPal := func() uikit.NavRowPalette {
+		pal := bp()
+		return uikit.WallpaperNavRowPalette(pal.Inverted, pal.Fg, pal.Accent, pal.ActiveBg, pal.HoverBg, idle())
+	}
 	it := ui.ButtonBase().Key("nav-"+p.Id).Label(title).TooltipTruncated().Style(
-		style.Height(30), style.Padding(0, 10, 0, 10), style.Gap(9),
-		style.Radius(uitheme.RadiusControl), style.Align(style.Center),
+		style.Height(uikit.SubNavRowHeight), style.Padding(0, uikit.NavItemPadX, 0, uikit.NavItemPadX), style.Gap(uikit.NavItemGap),
+		style.Radius(uitheme.RadiusFull), style.Align(style.Center), style.Justify(style.Start),
 		style.Cursor(style.CursorPointer),
 		style.Dynamic(func() style.Attr {
-			pal := bp()
+			np := navPal()
 			if active() {
-				return style.Background(pal.ActiveBg)
+				return style.Of(
+					style.Background(np.SelectedBg),
+					style.Pressed(style.Background(np.PressedBg)),
+				)
 			}
-			return style.Hover(style.Background(pal.HoverBg))
+			return style.Of(
+				style.Hover(style.Background(np.HoverBg)),
+				style.Pressed(style.Background(np.PressedBg)),
+			)
 		}),
 	)
 	// A deep link or a scroll of the main pane can select a row well
@@ -1609,10 +1625,11 @@ func (a View) SettingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui
 		}
 	})
 	col := func() style.Color {
+		np := navPal()
 		if active() {
-			return bp().Fg
+			return np.ActiveText
 		}
-		return idle()
+		return np.IdleText
 	}
 	weight := func() style.Weight {
 		if active() {
@@ -1621,13 +1638,14 @@ func (a View) SettingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui
 		return 500
 	}
 	it.Children(func() {
-		ui.Icon(p.Icon).Style(style.FontSize(15), style.TextColor(func() style.Color {
+		ui.Icon(p.Icon).Style(style.FontSize(uikit.NavIconSize), style.NoShrink(true), style.TextColor(func() style.Color {
+			np := navPal()
 			if active() {
-				return bp().Accent
+				return np.ActiveIcon
 			}
-			return idle()
+			return np.IdleIcon
 		}))
-		ui.Text(title).Style(style.FontSize(13), style.FontWeight(weight), style.TextColor(col), style.Grow(1), style.SingleLine(true))
+		ui.Text(title).Style(style.FontSize(uikit.NavLabelSize), style.FontWeight(weight), style.TextColor(col), style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 		type navMarkKey struct {
 			ic  *ui.SVG
 			col style.Color
@@ -1637,7 +1655,7 @@ func (a View) SettingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui
 			return navMarkKey{ic: ic, col: mark}
 		}, func(mk navMarkKey) {
 			if mk.ic != nil {
-				ui.Icon(mk.ic).Style(style.FontSize(13), style.TextColor(mk.col))
+				ui.Icon(mk.ic).Style(style.FontSize(13), style.NoShrink(true), style.TextColor(mk.col))
 			}
 		})
 	})

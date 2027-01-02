@@ -66,9 +66,9 @@ func (a *App) sidebarContent(vib ui.Reader[bool], isDrawer bool) {
 			style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
 			style.Dynamic(func() style.Attr {
 				if a.sidebarCompact() {
-					return style.Padding(0, 10, 8, 10)
+					return style.Padding(0, uikit.NavRailPadX, 8, uikit.NavRailPadX)
 				}
-				return style.Padding(0, 10, 12, 10)
+				return style.Padding(0, uikit.NavRailPadX, 12, uikit.NavRailPadX)
 			}),
 			style.BorderColor(adaptiveInk.Line), style.BorderWidth(0, 1, 0, 0),
 			style.Dynamic(func() style.Attr {
@@ -111,16 +111,16 @@ func (a *App) sidebarContent(vib ui.Reader[bool], isDrawer bool) {
 				style.Height(func() style.Length { return style.Px(controlsBand(bar.Get())) }),
 				style.Dynamic(func() style.Attr {
 					if a.sidebarCompact() {
-						return style.Margin(0, -10, 0, -10)
+						return style.Margin(0, -uikit.NavRailPadX, 0, -uikit.NavRailPadX)
 					}
-					return style.Margin(0, -10, 4, -10)
+					return style.Margin(0, -uikit.NavRailPadX, 4, -uikit.NavRailPadX)
 				}),
 			).DragWindow()
 			navSel := ui.NewSelector(ui.NewMemo(func() Screen {
 				_ = a.sig.screen.Get()
 				return a.navScreen()
 			}))
-			ui.Column().Style(style.Gap(2)).Children(func() {
+			ui.Column().Style(style.Gap(uikit.NavListGap)).Children(func() {
 				a.navItem(navSel, ScreenHome, icHome, "home", locales.NavHome(), nil)
 				a.navItem(navSel, ScreenQueue, icQueue, "queue", locales.NavQueue(), func() string {
 					_ = a.sig.revJobStatus.Get()
@@ -218,7 +218,7 @@ func (a *App) sidebarToggle() {
 			}).
 			Style(
 				style.Width(toggleSize), style.Height(toggleSize),
-				style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Center),
+				style.Radius(radiusFull), style.Align(style.Center), style.Justify(style.Center),
 				style.Position(style.Absolute),
 				style.Left(func() style.Length { return style.Px(uikit.ToggleLeft(bar.Get())) }),
 				style.Top(func() style.Length { return style.Px((controlsBand(bar.Get()) - toggleSize) / 2) }),
@@ -300,19 +300,21 @@ func countText(n int) string {
 	return fmt.Sprint(n)
 }
 
-// navItem is a section of the sidebar: its icon bare, as Settings' own
-// navigation draws them, and its reading.
+// navItem is a section of the sidebar, sharing full-capsule selected
+// semantics (light neutral fill, accent icon, semibold primary label, calm
+// muted idle state) and icon/text geometry with Settings' sub-navigation.
 func (a *App) navItem(navSel *ui.Selector[Screen], s Screen, ic *ui.SVG, key, name string, reading func() string) {
 	isOn := func() bool {
 		return navSel.Is(s)
 	}
+	pal := uikit.DefaultNavRowPalette()
 	item := ui.ButtonBase().Key(key).Label(name).Style(
-		style.Height(28), style.Padding(0, 10, 0, 10), style.Gap(10),
-		style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start),
+		style.Height(uikit.NavRowHeight), style.Padding(0, uikit.NavItemPadX, 0, uikit.NavItemPadX), style.Gap(uikit.NavItemGap),
+		style.Radius(radiusFull), style.Align(style.Center), style.Justify(style.Start),
 		style.Cursor(style.CursorPointer),
-		style.Pressed(style.Background(adaptiveInk.TrackPressed)),
-		style.When(isOn, style.Background(adaptiveInk.Track)),
-		style.When(func() bool { return !isOn() }, style.Hover(style.Background(adaptiveInk.Wash))),
+		style.Pressed(style.Background(pal.PressedBg)),
+		style.When(isOn, style.Background(pal.SelectedBg)),
+		style.When(func() bool { return !isOn() }, style.Hover(style.Background(pal.HoverBg))),
 	)
 	a.registerSidebarNavFocus(s, item)
 	item.OnClick(func() {
@@ -326,18 +328,31 @@ func (a *App) navItem(navSel *ui.Selector[Screen], s Screen, ic *ui.SVG, key, na
 		})
 	}
 	item.Children(func() {
-		ui.Box().Style(style.Width(22), style.Height(22), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-			ui.Icon(ic).Style(style.FontSize(14), style.TextColor(func() style.Color {
+		ui.Icon(ic).Style(style.FontSize(uikit.NavIconSize), style.NoShrink(true), style.TextColor(func() style.Color {
+			if isOn() {
+				return pal.ActiveIcon
+			}
+			return pal.IdleIcon
+		}))
+		ui.Text(name).Style(
+			style.FontSize(uikit.NavLabelSize),
+			style.FontWeight(func() style.Weight {
 				if isOn() {
-					return adaptiveInk.Fg
+					return 600
 				}
-				return adaptiveInk.Muted
-			}))
-		})
-		ui.Text(name).Style(style.FontSize(13), style.TextColor(adaptiveInk.Fg), style.Grow(1), style.SingleLine(true))
+				return 500
+			}),
+			style.TextColor(func() style.Color {
+				if isOn() {
+					return pal.ActiveText
+				}
+				return pal.IdleText
+			}),
+			style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"),
+		)
 		if reading != nil {
 			ui.Show(func() bool { return reading() != "" }, func() {
-				ui.Text(reading).Style(style.Font(MonoFont), style.FontSize(11), style.FontWeight(500), style.FontFeatures("tnum"), style.SingleLine(true), style.TextColor(adaptiveInk.Muted))
+				ui.Text(reading).Style(style.Font(MonoFont), style.FontSize(11), style.FontWeight(500), style.FontFeatures("tnum"), style.NoShrink(true), style.SingleLine(true), style.TextColor(adaptiveInk.Muted))
 			})
 		}
 	})
@@ -584,11 +599,11 @@ func (a *App) updateSlot() {
 				if uk.title == "" {
 					return
 				}
-				softBg, badgeBg, iconFg, subFg, ic := adaptiveInk.AccentSoft, adaptiveInk.Accent, adaptiveInk.AccentInk, adaptiveInk.Accent, icDown
+				softBg, iconFg, subFg, ic := adaptiveInk.AccentSoft, adaptiveInk.Accent, adaptiveInk.Accent, icDown
 				if uk.breaking {
-					softBg, badgeBg, iconFg, subFg, ic = adaptiveInk.BadSoft, adaptiveInk.Bad, adaptiveInk.Raise, adaptiveInk.Bad, icWarn
+					softBg, iconFg, subFg, ic = adaptiveInk.BadSoft, adaptiveInk.Bad, adaptiveInk.Bad, icWarn
 				}
-				card := ui.ButtonBase().Key("update-prompt").Style(a.sidebarCardPadding(), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).Label(uk.title)
+				card := ui.ButtonBase().Key("update-prompt").Style(a.sidebarFooterPadding(), style.Gap(uikit.NavItemGap), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).Label(uk.title)
 				uikit.PaintSideFill(card, softBg, adaptiveInk.Track)
 				card.OnClick(func() {
 					switch {
@@ -611,9 +626,7 @@ func (a *App) updateSlot() {
 					})
 				}
 				card.Children(func() {
-					ui.Box().Style(style.Width(30), style.Height(30), style.Radius(radiusInner), style.Background(badgeBg), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-						ui.Icon(ic).Style(style.FontSize(15), style.TextColor(iconFg))
-					})
+					ui.Icon(ic).Style(style.FontSize(uikit.NavIconSize), style.NoShrink(true), style.TextColor(iconFg))
 					ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 						ui.Text(uk.title).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
 						if uk.sub != "" {
@@ -626,14 +639,28 @@ func (a *App) updateSlot() {
 	})
 }
 
+func (a *App) sidebarFooterDivider() {
+	ui.Box().Style(
+		style.Height(1),
+		style.Background(adaptiveInk.Line),
+		style.Dynamic(func() style.Attr {
+			if a.sidebarCompact() {
+				return style.Margin(0, uikit.NavItemPadX, 3, uikit.NavItemPadX)
+			}
+			return style.Margin(0, uikit.NavItemPadX, 6, uikit.NavItemPadX)
+		}),
+	)
+}
+
 func (a *App) browserDemoCard() {
+	a.sidebarFooterDivider()
 	title := a.BrowserDemo.Title()
 	card := ui.ButtonBase().Key("browser-demo").Label(title).Style(
-		style.Height(50), style.Padding(0, 10), style.Gap(10), style.Radius(radiusControl),
+		a.sidebarFooterPadding(), style.Gap(uikit.NavItemGap),
 		style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
 	)
 	a.registerSidebarFooterFocus(card)
-	uikit.PaintSideFill(card, adaptiveInk.Wash, adaptiveInk.Track)
+	uikit.PaintSideGhost(card, radiusControl)
 	card.OnClick(func() { a.GoSettings("connection") })
 	card.OnHover(func(in bool) {
 		if in {
@@ -645,14 +672,9 @@ func (a *App) browserDemoCard() {
 		card.Tooltip(label)
 	}
 	card.Children(func() {
-		ui.Box().Style(
-			style.Width(30), style.Height(30), style.Radius(radiusInner),
-			style.Background(adaptiveInk.AccentSoft), style.Align(style.Center), style.Justify(style.Center),
-		).Children(func() {
-			ui.Icon(icSliders).Style(style.FontSize(15), style.TextColor(adaptiveInk.Accent))
-		})
+		ui.Icon(icSliders).Style(style.FontSize(uikit.NavIconSize), style.NoShrink(true), style.TextColor(adaptiveInk.Accent))
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.Text(title).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true))
+			ui.Text(title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(adaptiveInk.Fg), style.SingleLine(true), style.Ellipsis("…"))
 			if label != "" {
 				ui.Text(label).Style(style.FontSize(10.5), style.FontFeatures("tnum"),
 					style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
@@ -670,23 +692,24 @@ func (a *App) classicConsoleSlot() {
 	btn := ui.ButtonBase().Key("classic-console").
 		Label(locales.SidebarClassicConsole()).
 		Style(
-			style.Padding(7, 10), style.Margin(0, 0, 6, 0), style.Gap(8),
-			style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start),
+			style.Height(uikit.NavRowHeight), style.Padding(0, uikit.NavItemPadX, 0, uikit.NavItemPadX),
+			style.Margin(0, 0, 4, 0), style.Gap(uikit.NavItemGap),
+			style.Align(style.Center), style.Justify(style.Start),
 			style.Cursor(style.CursorPointer),
 		)
-	uikit.PaintSideFill(btn, adaptiveInk.Wash, adaptiveInk.Track)
+	uikit.PaintSideGhost(btn, radiusFull)
 	btn.OnClick(func() {
 		a.SwitchToClassicConsole()
 	})
 	btn.Children(func() {
-		ui.Icon(icBack).Style(style.FontSize(13), style.TextColor(adaptiveInk.Muted))
-		ui.Text(locales.SidebarClassicConsole()).Style(style.FontSize(12), style.FontWeight(550), style.TextColor(adaptiveInk.Muted), style.SingleLine(true), style.Ellipsis("…"))
+		ui.Icon(icBack).Style(style.FontSize(uikit.NavIconSize), style.NoShrink(true), style.TextColor(adaptiveInk.Muted))
+		ui.Text(locales.SidebarClassicConsole()).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(adaptiveInk.Muted), style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
 	})
 }
 
-// serverCard says where downloads run and whether that place answers; it
-// opens Settings at the connection, and shows selected while Settings is
-// up, as the sidebar's way there.
+// serverCard is the sidebar's lightweight footer status entry: bare icon
+// aligned with the navigation column, host title, and an inline status dot
+// with live status text beneath a quiet hairline divider (no nested box-in-box).
 func (a *App) serverCard() {
 	stateMemo := ui.NewMemo(func() serverStatus {
 		_ = a.sig.revConn.Get()
@@ -695,7 +718,11 @@ func (a *App) serverCard() {
 		return a.serverState()
 	})
 	stateFn := stateMemo.Get
-	card := ui.ButtonBase().Key("server").Style(a.sidebarCardPadding(), style.Gap(10), style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).
+	a.sidebarFooterDivider()
+	card := ui.ButtonBase().Key("server").Style(
+		a.sidebarFooterPadding(), style.Gap(uikit.NavItemGap),
+		style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
+	).
 		Label(locales.SidebarConnectionSettings()).
 		Value(func() string {
 			st := stateFn()
@@ -705,7 +732,7 @@ func (a *App) serverCard() {
 			return st.Host + " · " + st.Word
 		})
 	a.registerSidebarFooterFocus(card)
-	uikit.PaintSideFill(card, adaptiveInk.Wash, adaptiveInk.Track)
+	uikit.PaintSideGhost(card, radiusControl)
 	card.OnClick(func() {
 		if _, hasAlert := a.activeAccountAlert(); hasAlert {
 			a.GoSettings("account")
@@ -719,29 +746,47 @@ func (a *App) serverCard() {
 		}
 	})
 	card.Children(func() {
-		ui.Box().Style(
-			style.Width(30), style.Height(30), style.Radius(radiusInner),
-			style.Background(func() style.Color { return stateFn().Soft }),
-			style.Align(style.Center), style.Justify(style.Center),
-		).Children(func() {
-			ui.Icon(func() *ui.SVG { return stateFn().Icon }).Style(
-				style.FontSize(15),
-				style.TextColor(func() style.Color { return stateFn().Fg }),
-			)
-		})
+		ui.Icon(func() *ui.SVG { return stateFn().Icon }).Style(
+			style.FontSize(uikit.NavIconSize), style.NoShrink(true),
+			style.TextColor(func() style.Color {
+				st := stateFn()
+				if st.Tone == toneWait || st.Tone == toneBad {
+					return st.Fg
+				}
+				return adaptiveInk.Muted
+			}),
+		)
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.Text(func() string { return stateFn().Host }).Style(style.FontSize(12.5), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
-			metaTextFn(func() string { return stateFn().Word }, 10.5).Style(
-				style.TextColor(func() style.Color {
-					st := stateFn()
-					if st.Tone == toneWait || st.Tone == toneBad {
-						return st.Fg
-					}
-					return adaptiveInk.Muted
-				}),
-				style.SingleLine(true),
+			ui.Text(func() string { return stateFn().Host }).TooltipTruncated().Style(
+				style.FontSize(12.5), style.FontWeight(600), style.TextColor(adaptiveInk.Fg),
+				style.SingleLine(true), style.Ellipsis("…"),
 			)
+			ui.Row().Style(style.Align(style.Center), style.Gap(5), style.MinWidth(0)).Children(func() {
+				ui.Box().Style(
+					style.Width(6), style.Height(6), style.Radius(radiusFull), style.NoShrink(true),
+					style.Background(func() style.Color { return stateFn().Fg }),
+				)
+				metaTextFn(func() string { return stateFn().Word }, 10.5).TooltipTruncated().Style(
+					style.TextColor(func() style.Color {
+						st := stateFn()
+						if st.Tone == toneWait || st.Tone == toneBad {
+							return st.Fg
+						}
+						return adaptiveInk.Muted
+					}),
+					style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0),
+				)
+			})
 		})
+	})
+}
+
+func (a *App) sidebarFooterPadding() style.Attr {
+	return style.Dynamic(func() style.Attr {
+		if a.sidebarCompact() {
+			return style.Padding(4, uikit.NavItemPadX)
+		}
+		return style.Padding(7, uikit.NavItemPadX)
 	})
 }
 
