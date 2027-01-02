@@ -138,9 +138,10 @@ export function applyRuntimeEnvOverrides(baseInstance, env = {}) {
       changed.push(["wrapperUrl", parsed]);
     }
   }
-  if (validTurnstileSiteKey(env.AMDL_TURNSTILE_SITE_KEY)) {
-    next.turnstileSiteKey = env.AMDL_TURNSTILE_SITE_KEY;
-    changed.push(["turnstileSiteKey", next.turnstileSiteKey]);
+  const siteKey = env.AMDL_TURNSTILE_SITE_KEY;
+  if (validTurnstileSiteKey(siteKey) && siteKey !== next.turnstileSiteKey) {
+    next.turnstileSiteKey = siteKey;
+    changed.push(["turnstileSiteKey", siteKey]);
   }
   if (typeof env.AMDL_WRAPPER_RATE_LIMIT === "string") {
     const raw = env.AMDL_WRAPPER_RATE_LIMIT.trim();

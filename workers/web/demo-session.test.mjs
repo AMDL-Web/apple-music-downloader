@@ -22,6 +22,18 @@ test("invalid sitekeys cannot enable Turnstile and an empty override turns it of
   assert.notEqual(disabled.overrideRev, enabled.overrideRev);
 });
 
+test("a redundant Turnstile override leaves the cache revision unchanged", () => {
+  const demo = loadInstanceConfig({ profile: "demo" });
+  for (const turnstileSiteKey of ["", siteKey]) {
+    const base = { ...demo, turnstileSiteKey };
+    for (const env of [{}, { AMDL_TITLE: "Custom demo" }]) {
+      const unchanged = applyRuntimeEnvOverrides(base, env);
+      const repeated = applyRuntimeEnvOverrides(base, { ...env, AMDL_TURNSTILE_SITE_KEY: turnstileSiteKey });
+      assert.equal(repeated.overrideRev, unchanged.overrideRev);
+    }
+  }
+});
+
 test("disabled sessions never load a widget or allocate a key", async () => {
   let loads = 0;
   for (const override of [
@@ -73,7 +85,7 @@ test("visible refresh timer, hidden deferral and online catch-up share one key a
   t.after(() => mgr.dispose());
   const key = await mgr.getDpopPrivateKey();
   mgr.startLifecycle();
-  await mgr.ensureSession({ reason: "boot" });
+  await mgr.ensureSession({ reason: "proactive" });
   assert.equal(executions, 0);
   visibility("visible");
   await Promise.resolve();
@@ -107,6 +119,59 @@ test("visible refresh timer, hidden deferral and online catch-up share one key a
   windowObj.dispatchEvent(new Event("online"));
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(executions, 4);
+});
+
+test("hidden tabs defer proactive checks but can start a session and recover concurrent 401s", async t => {
+  const documentObj = { visibilityState: "hidden" };
+  let now = 1000, loads = 0, posts = 0;
+  const mgr = createDemoSessionManager({
+    ...options, documentObj, now: () => now,
+    loadTurnstile() {
+      loads++;
+      return widget(opts => opts.callback("token"));
+    },
+    fetchFn: async () => { posts++; return Response.json({ ok: true, refreshAfterMs: 1000 }); },
+  });
+  t.after(() => mgr.dispose());
+  assert.equal((await mgr.ensureSession({ reason: "proactive" })).ok, false);
+  assert.equal(loads, 0);
+  const startedAt = ++now;
+  const replies = await Promise.all([
+    mgr.refreshSession({ startedAt, reason: "401" }),
+    mgr.refreshSession({ startedAt, reason: "401-ip-change" }),
+  ]);
+  assert.deepEqual(replies, [{ ok: true }, { ok: true }]);
+  assert.equal(posts, 1);
+  assert.equal((await mgr.ensureSession({ reason: "boot" })).ok, true);
+  assert.equal(loads, 2);
+  assert.equal(posts, 2);
+});
+
+test("a proactive load that becomes hidden only proceeds if a 401 joins it", async t => {
+  const documentObj = { visibilityState: "visible" };
+  let loading = Promise.withResolvers();
+  let posts = 0;
+  const mgr = createDemoSessionManager({
+    ...options, documentObj,
+    loadTurnstile: () => loading.promise,
+    fetchFn: async () => { posts++; return Response.json({ ok: true }); },
+  });
+  t.after(() => mgr.dispose());
+  const deferred = mgr.ensureSession({ reason: "proactive" });
+  documentObj.visibilityState = "hidden";
+  loading.resolve(widget(opts => opts.callback("token")));
+  assert.equal((await deferred).ok, false);
+  assert.equal(posts, 0);
+
+  loading = Promise.withResolvers();
+  documentObj.visibilityState = "visible";
+  const scheduled = mgr.ensureSession({ reason: "proactive" });
+  documentObj.visibilityState = "hidden";
+  const recovery = mgr.refreshSession({ reason: "401", startedAt: Date.now() });
+  loading.resolve(widget(opts => opts.callback("token")));
+  assert.equal((await recovery).ok, true);
+  assert.equal((await scheduled).ok, true);
+  assert.equal(posts, 1);
 });
 
 test("blocked loads, stalled widgets and callback errors release callers and dismiss the prompt", async t => {
@@ -155,7 +220,7 @@ test("without Web Crypto the same-origin session still exchanges a token without
   });
   assert.equal(await mgr.getDpopPrivateKey(), null);
   assert.equal((await mgr.ensureSession()).ok, true);
-  assert.deepEqual(payloads, [{ turnstileToken: "test-token", dpopJwk: null }]);
+  assert.deepEqual(payloads, [{ turnstileToken: "test-token" }]);
   mgr.dispose();
 });
 

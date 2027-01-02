@@ -679,7 +679,7 @@ async function init() {
       siteKey: state.turnstileSiteKey,
       wrapperUrl,
       container: $("demo-turnstile"),
-      onInteractiveChange(visible) { sheet.hidden = !visible; },
+      onInteractiveChange(visible) { if (sheet) sheet.hidden = !visible; },
     });
     if (manager.enabled) {
       demoSession = manager;

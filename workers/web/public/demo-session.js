@@ -53,7 +53,7 @@ export function createDemoSessionManager({
 }) {
   const endpoint = sessionEndpoint(wrapperUrl, origin);
   const enabled = Boolean(endpoint && typeof siteKey === "string" && siteKey.trim());
-  let binding, inFlight, controller, refreshTimer;
+  let binding, inFlight, refreshTimer;
   let lastMintedAt = null, refreshAt = null;
   let started = false, disposed = false;
 
@@ -113,8 +113,8 @@ export function createDemoSessionManager({
     }
   }
 
-  async function mint() {
-    controller = new AbortController();
+  async function mint(attempt) {
+    const { controller } = attempt;
     const { signal } = controller;
     const aborted = new Promise((_, reject) => {
       signal.addEventListener("abort", () => reject(signal.reason), { once: true });
@@ -130,7 +130,8 @@ export function createDemoSessionManager({
       const keys = getBinding();
       const loading = loadTurnstile ? loadTurnstile() : loadAPI(documentObj, windowObj, signal);
       const api = await Promise.race([loading, aborted]);
-      if (!visible() || disposed) throw Error("Demo page inactive");
+      if (disposed) throw Error("Demo session disposed");
+      if (attempt.proactive && !visible()) return { ok: false, error: "Demo page hidden" };
 
       deadline(60000, "Turnstile verification");
       const turnstileToken = await verify(api, aborted);
@@ -142,7 +143,7 @@ export function createDemoSessionManager({
         credentials: "same-origin",
         redirect: "error",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ turnstileToken, dpopJwk: key?.jwk ?? null }),
+        body: JSON.stringify({ turnstileToken, dpopJwk: key?.jwk }),
         signal,
       });
       const response = await Promise.race([exchange, aborted]);
@@ -156,26 +157,31 @@ export function createDemoSessionManager({
       return { ok: true };
     } finally {
       clearTimeout(timer);
-      controller = null;
     }
   }
 
   function ensureSession({ reason } = {}) {
     if (!enabled || disposed) return Promise.resolve({ ok: false });
-    if (inFlight) return inFlight;
+    const proactive = reason === "proactive";
+    if (inFlight) {
+      // A playback 401 can join a scheduled check while the script loads.
+      // Keep that shared attempt alive even if the tab has since been hidden.
+      if (!proactive) inFlight.proactive = false;
+      return inFlight.promise;
+    }
     clearTimeout(refreshTimer);
     // Retry a deferred or failed attempt on the next visible/online event.
-    // Hidden tabs rely on sliding renewal from the wrapper.
     refreshAt = 0;
-    if (!visible()) return Promise.resolve({ ok: false, error: "Demo page hidden" });
-    inFlight = mint()
+    if (proactive && !visible()) return Promise.resolve({ ok: false, error: "Demo page hidden" });
+    inFlight = { proactive, controller: new AbortController() };
+    inFlight.promise = mint(inFlight)
       .catch(error => {
         const message = String(error?.message || error);
         if (started && !disposed) console.warn("Demo session failed", reason, message);
         return { ok: false, error: message };
       })
       .finally(() => { inFlight = null; });
-    return inFlight;
+    return inFlight.promise;
   }
 
   function refreshSession({ startedAt, reason } = {}) {
@@ -197,7 +203,7 @@ export function createDemoSessionManager({
   function dispose() {
     disposed = true;
     clearTimeout(refreshTimer);
-    controller?.abort(Error("Demo session disposed"));
+    inFlight?.controller.abort(Error("Demo session disposed"));
     if (started) {
       documentObj?.removeEventListener("visibilitychange", schedule);
       windowObj?.removeEventListener("online", schedule);
