@@ -14,6 +14,15 @@ import (
 // Locale-dependent typography (Latin vs. CJK) is split into separate constant
 // bundles chosen at runtime via isCJK() so live locale switches stay accurate.
 var (
+	// Reserve one row above the content even when the toolbar contains
+	// just a title. The library toolbar can grow to accommodate a second row.
+	StToolbar = style.Of(
+		style.Padding(14, 18, 10, 18), style.MinHeight(ToolbarHeight), style.Align(style.Center), style.GapX(12), style.GapY(8),
+	)
+	StPhoneToolbar = style.Of(
+		style.Padding(12, 16, 8, 16), style.MinHeight(PhoneToolbarHeight), style.Align(style.Center), style.Gap(8),
+	)
+
 	// Typography bundles.
 	StLabelLatin = style.Of(
 		style.FontSize(11), style.FontWeight(600), style.LetterSpacing(0.77),

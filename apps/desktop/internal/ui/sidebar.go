@@ -300,22 +300,17 @@ func countText(n int) string {
 	return fmt.Sprint(n)
 }
 
-// navItem is a section of the sidebar, sharing full-capsule selected
-// semantics (light neutral fill, accent icon, semibold primary label, calm
-// muted idle state) and icon/text geometry with Settings' sub-navigation.
 func (a *App) navItem(navSel *ui.Selector[Screen], s Screen, ic *ui.SVG, key, name string, reading func() string) {
 	isOn := func() bool {
 		return navSel.Is(s)
 	}
-	pal := uikit.DefaultNavRowPalette()
-	item := ui.ButtonBase().Key(key).Label(name).Style(
-		style.Height(uikit.NavRowHeight), style.Padding(0, uikit.NavItemPadX, 0, uikit.NavItemPadX), style.Gap(uikit.NavItemGap),
-		style.Radius(radiusFull), style.Align(style.Center), style.Justify(style.Start),
-		style.Cursor(style.CursorPointer),
-		style.Pressed(style.Background(pal.PressedBg)),
-		style.When(isOn, style.Background(pal.SelectedBg)),
-		style.When(func() bool { return !isOn() }, style.Hover(style.Background(pal.HoverBg))),
-	)
+	item := uikit.NavRow(key, name, ic, uikit.NavRowHeight, isOn, uikit.DefaultNavRowPalette, func() {
+		if reading != nil {
+			ui.Show(func() bool { return reading() != "" }, func() {
+				ui.Text(reading).Style(style.Font(MonoFont), style.FontSize(11), style.FontWeight(500), style.FontFeatures("tnum"), style.NoShrink(true), style.SingleLine(true), style.TextColor(adaptiveInk.Muted))
+			})
+		}
+	})
 	a.registerSidebarNavFocus(s, item)
 	item.OnClick(func() {
 		a.Go(s)
@@ -327,35 +322,6 @@ func (a *App) navItem(navSel *ui.Selector[Screen], s Screen, ic *ui.SVG, key, na
 			}
 		})
 	}
-	item.Children(func() {
-		ui.Icon(ic).Style(style.FontSize(uikit.NavIconSize), style.NoShrink(true), style.TextColor(func() style.Color {
-			if isOn() {
-				return pal.ActiveIcon
-			}
-			return pal.IdleIcon
-		}))
-		ui.Text(name).Style(
-			style.FontSize(uikit.NavLabelSize),
-			style.FontWeight(func() style.Weight {
-				if isOn() {
-					return 600
-				}
-				return 500
-			}),
-			style.TextColor(func() style.Color {
-				if isOn() {
-					return pal.ActiveText
-				}
-				return pal.IdleText
-			}),
-			style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"),
-		)
-		if reading != nil {
-			ui.Show(func() bool { return reading() != "" }, func() {
-				ui.Text(reading).Style(style.Font(MonoFont), style.FontSize(11), style.FontWeight(500), style.FontFeatures("tnum"), style.NoShrink(true), style.SingleLine(true), style.TextColor(adaptiveInk.Muted))
-			})
-		}
-	})
 }
 
 const (

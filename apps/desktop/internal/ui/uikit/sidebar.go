@@ -52,72 +52,63 @@ func HostOf(u string) string {
 // sections, so neither the sections nor the connection card move.
 const NowHeight, NowGap = 56, 8
 
-// Shared desktop navigation rail metrics. Primary sidebar items stay at 28 DIP
-// so the worst-case 560 DIP compact stack (nav + mini-player + footer cards)
-// never shrinks or overflows; Settings sub-navigation uses 30 DIP rows on the
-// same 10 DIP rail/item inset, 15 DIP bare icon, and 9 DIP icon-to-label gap
-// so both rails share one vertical axis and full-capsule silhouette.
+// Keep the primary rows short enough for the mini player and footer in
+// a 560 DIP window. Both sidebars use the same icon and label insets.
 const (
-	NavRailPadX     float32 = 10
-	NavItemPadX     float32 = 10
-	NavItemGap      float32 = 9
-	NavListGap      float32 = 2
-	NavIconSize     float32 = 15
-	NavLabelSize    float32 = 13
-	NavRowHeight    float32 = 28
-	SubNavRowHeight float32 = 30
+	NavRailPadX     = 10
+	NavItemPadX     = 10
+	NavItemGap      = 9
+	NavListGap      = 2
+	NavIconSize     = 15
+	NavRowHeight    = 28
+	SubNavRowHeight = 30
 )
 
-// NavRowPalette defines the unified visual semantics shared by the primary
-// sidebar and the Settings sub-navigation rail: a full-capsule light neutral
-// selection fill, theme-accent active icon, semibold primary active label,
-// and calm muted idle items.
 type NavRowPalette struct {
-	SelectedBg style.Color
-	HoverBg    style.Color
-	PressedBg  style.Color
-	ActiveIcon style.Color
-	ActiveText style.Color
-	IdleIcon   style.Color
-	IdleText   style.Color
+	SelectedBg, HoverBg, PressedBg style.Color
+	ActiveIcon, ActiveText, Idle   style.Color
 }
 
-// DefaultNavRowPalette returns the standard two-level navigation palette.
 func DefaultNavRowPalette() NavRowPalette {
+	ink := &uitheme.AdaptiveInk
 	return NavRowPalette{
-		SelectedBg: uitheme.AdaptiveInk.Track,
-		HoverBg:    uitheme.AdaptiveInk.Wash,
-		PressedBg:  uitheme.AdaptiveInk.TrackPressed,
-		ActiveIcon: uitheme.AdaptiveInk.Accent,
-		ActiveText: uitheme.AdaptiveInk.Fg,
-		IdleIcon:   uitheme.AdaptiveInk.Muted,
-		IdleText:   uitheme.AdaptiveInk.Muted,
+		SelectedBg: ink.Track, HoverBg: ink.Wash, PressedBg: ink.TrackPressed,
+		ActiveIcon: ink.Accent, ActiveText: ink.Fg, Idle: ink.Muted,
 	}
 }
 
-// WallpaperNavRowPalette adapts the shared navigation semantics over a bare
-// wallpaper canvas. When inverted is false, it preserves the exact same light
-// neutral capsule and accent icon as the primary sidebar while keeping the
-// caller's wallpaper-protected idle ink; when inverted is true, it switches to
-// the explicit light/dark contrast palette computed for that wallpaper.
-func WallpaperNavRowPalette(inverted bool, fg, accent, activeBg, hoverBg, idle style.Color) NavRowPalette {
-	if !inverted {
-		p := DefaultNavRowPalette()
-		if idle.IsSet() {
-			p.IdleIcon = idle
-			p.IdleText = idle
-		}
-		return p
-	}
-	return NavRowPalette{
-		SelectedBg: activeBg,
-		HoverBg:    hoverBg,
-		PressedBg:  activeBg.Mix(fg, 0.08),
-		ActiveIcon: accent,
-		ActiveText: fg,
-		IdleIcon:   idle,
-		IdleText:   idle,
-	}
+// NavRow gives both sidebar levels the same selection and hover states.
+// Settings can supply higher-contrast colors when drawn over a wallpaper.
+func NavRow(key, title string, icon *ui.SVG, height float32, selected func() bool, palette func() NavRowPalette, trailing func()) ui.Element {
+	item := ui.ButtonBase().Key(key).Label(title).Style(
+		style.Height(height), style.Padding(0, NavItemPadX), style.Gap(NavItemGap),
+		style.Radius(uitheme.RadiusFull), style.Align(style.Center), style.Justify(style.Start),
+		StPointerCursor,
+		style.Dynamic(func() style.Attr {
+			p := palette()
+			pressed := style.Pressed(style.Background(p.PressedBg))
+			if selected() {
+				return style.Of(style.Background(p.SelectedBg), pressed)
+			}
+			return style.Of(style.Hover(style.Background(p.HoverBg)), pressed)
+		}),
+	)
+	item.Children(func() {
+		ui.Icon(icon).Style(style.FontSize(NavIconSize), style.NoShrink(true), style.TextColor(func() style.Color {
+			p := palette()
+			return Pick(selected(), p.ActiveIcon, p.Idle)
+		}))
+		ui.Text(title).Style(
+			style.FontSize(13), style.FontWeight(func() style.Weight { return Pick[style.Weight](selected(), 600, 500) }),
+			style.TextColor(func() style.Color {
+				p := palette()
+				return Pick(selected(), p.ActiveText, p.Idle)
+			}),
+			style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"),
+		)
+		trailing()
+	})
+	return item
 }
 
 // PaintSideFill paints a sidebar row or card's resting, hover, and pressed

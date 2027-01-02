@@ -1001,10 +1001,6 @@ func numberWidth(f *ConfigField) float32 {
 		w += uikit.FieldUnitGap + u
 	}
 	w = max(w, minNumberWidth)
-	// Give short values and localised units a common leading edge.
-	if !uikit.PhoneLayout() {
-		w = max(w, uikit.SettingsChoiceWidth/2)
-	}
 	if f.section == "library_sync" {
 		w = max(w, 110)
 	}
@@ -1106,6 +1102,11 @@ func (a View) textField(f *ConfigField, savedFn func() string, width float32, of
 	box, in := uikit.FieldBoxUnitLabeled(f.Key, f.Label(), sig, f.placeholder, true, f.Unit())
 	if width > 0 {
 		box.Style(style.Grow(0), style.Width(width))
+	}
+	// Keep number fields in one column on desktop. Bind the breakpoint
+	// to the frame so resizing preserves the edit and the caret.
+	if f.Kind == fieldNumber {
+		box.Style(style.When(func() bool { return !a.IsPhone() }, style.MinWidth(uikit.SettingsChoiceWidth/2)))
 	}
 	box.Style(
 		style.Background(func() style.Color {

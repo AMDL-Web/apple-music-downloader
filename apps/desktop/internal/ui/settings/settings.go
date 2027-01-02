@@ -1524,26 +1524,29 @@ func (a View) SettingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui
 	}
 	navPal := func() uikit.NavRowPalette {
 		pal := bp()
-		return uikit.WallpaperNavRowPalette(pal.Inverted, pal.Fg, pal.Accent, pal.ActiveBg, pal.HoverBg, idle())
+		colors := uikit.DefaultNavRowPalette()
+		colors.Idle = idle()
+		if pal.Inverted {
+			colors.SelectedBg, colors.HoverBg = pal.ActiveBg, pal.HoverBg
+			colors.PressedBg = pal.ActiveBg.Mix(pal.Fg, 0.08)
+			colors.ActiveIcon, colors.ActiveText = pal.Accent, pal.Fg
+		}
+		return colors
 	}
-	it := ui.ButtonBase().Key("nav-"+p.Id).Label(title).TooltipTruncated().Style(
-		style.Height(uikit.SubNavRowHeight), style.Padding(0, uikit.NavItemPadX, 0, uikit.NavItemPadX), style.Gap(uikit.NavItemGap),
-		style.Radius(uitheme.RadiusFull), style.Align(style.Center), style.Justify(style.Start),
-		style.Cursor(style.CursorPointer),
-		style.Dynamic(func() style.Attr {
-			np := navPal()
-			if active() {
-				return style.Of(
-					style.Background(np.SelectedBg),
-					style.Pressed(style.Background(np.PressedBg)),
-				)
+	it := uikit.NavRow("nav-"+p.Id, title, p.Icon, uikit.SubNavRowHeight, active, navPal, func() {
+		type navMarkKey struct {
+			ic  *ui.SVG
+			col style.Color
+		}
+		ui.DynamicOn(func() navMarkKey {
+			ic, mark := a.NavMark(p.Id)
+			return navMarkKey{ic: ic, col: mark}
+		}, func(mk navMarkKey) {
+			if mk.ic != nil {
+				ui.Icon(mk.ic).Style(style.FontSize(13), style.NoShrink(true), style.TextColor(mk.col))
 			}
-			return style.Of(
-				style.Hover(style.Background(np.HoverBg)),
-				style.Pressed(style.Background(np.PressedBg)),
-			)
-		}),
-	)
+		})
+	}).TooltipTruncated()
 	// A deep link or a scroll of the main pane can select a row well
 	// outside a short navigation pane. Keep it clear of edge fades while
 	// leaving manual nav scrolling alone.
@@ -1623,41 +1626,6 @@ func (a View) SettingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui
 				f.FocusSectionSeq = wantSeq
 			}
 		}
-	})
-	col := func() style.Color {
-		np := navPal()
-		if active() {
-			return np.ActiveText
-		}
-		return np.IdleText
-	}
-	weight := func() style.Weight {
-		if active() {
-			return 600
-		}
-		return 500
-	}
-	it.Children(func() {
-		ui.Icon(p.Icon).Style(style.FontSize(uikit.NavIconSize), style.NoShrink(true), style.TextColor(func() style.Color {
-			np := navPal()
-			if active() {
-				return np.ActiveIcon
-			}
-			return np.IdleIcon
-		}))
-		ui.Text(title).Style(style.FontSize(uikit.NavLabelSize), style.FontWeight(weight), style.TextColor(col), style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
-		type navMarkKey struct {
-			ic  *ui.SVG
-			col style.Color
-		}
-		ui.DynamicOn(func() navMarkKey {
-			ic, mark := a.NavMark(p.Id)
-			return navMarkKey{ic: ic, col: mark}
-		}, func(mk navMarkKey) {
-			if mk.ic != nil {
-				ui.Icon(mk.ic).Style(style.FontSize(13), style.NoShrink(true), style.TextColor(mk.col))
-			}
-		})
 	})
 }
 

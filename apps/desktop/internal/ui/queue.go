@@ -1356,7 +1356,7 @@ func (a *App) queueScreen(_ bool) {
 								})
 								return
 							}
-							ui.Row().Style(style.Padding(14, 18, 10, 18), style.Gap(12), style.Align(style.Center)).Children(func() {
+							ui.Row().Style(uikit.StToolbar).Children(func() {
 								uikit.Display(locales.NavQueue(), 22).Style(style.SingleLine(true))
 								uikit.SegmentedRoomFn("tabs", a.sig.tab, tabLabels, tabRooms, tabColors)
 								ui.Spacer()

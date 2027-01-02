@@ -53,6 +53,9 @@ const (
 // is how far from the end of a group shown alone its next page is read.
 const GroupRow, LoadAhead = 30, 600
 
+// ToolbarHeight includes the insets above and below a single row.
+const ToolbarHeight, PhoneToolbarHeight = GroupRow + 24, 38 + 20
+
 // SnapAnimatedHeight aligns a height animation's residual offset from target to
 // whole physical pixels so sibling elements beneath the container advance in
 // pixel lockstep instead of crossing independent sub-pixel rounding thresholds

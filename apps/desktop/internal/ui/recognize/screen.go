@@ -39,9 +39,6 @@ const (
 	recognizeCollapsedEditions  = 3
 	RecognizeMicUIThrottleDelay = 60 * time.Millisecond
 	RecognizeCaptureLead        = 15 * time.Millisecond
-	recognizeHeaderHeight       = 54
-	recognizePhoneHeaderHeight  = 58
-	recognizeHeaderPadX         = 18
 )
 
 func (a View) SystemAudioSupported() bool {
@@ -147,15 +144,12 @@ func (a View) RecognizeScreen() {
 	})
 
 	headerHeight := func() float32 {
-		return uikit.Pick[float32](a.IsPhone(), recognizePhoneHeaderHeight, recognizeHeaderHeight)
+		return uikit.Pick[float32](a.IsPhone(), uikit.PhoneToolbarHeight, uikit.ToolbarHeight)
 	}
 	ui.Show(offline.Get, a.OfflineBanner)
-	ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Dynamic(func() style.Attr {
-		if a.IsPhone() {
-			return style.Of(style.Height(recognizePhoneHeaderHeight), style.Padding(12, 16, 8, 16))
-		}
-		return style.Of(style.Height(recognizeHeaderHeight), style.Padding(14, recognizeHeaderPadX, 10, recognizeHeaderPadX))
-	})).Children(func() {
+	ui.Row().Style(style.Dynamic(func() style.Attr {
+		return uikit.Pick(a.IsPhone(), uikit.StPhoneToolbar, uikit.StToolbar)
+	}), style.Gap(8)).Children(func() {
 		ui.Show(func() bool { return match.Get() != nil }, func() {
 			recognizeTool(locales.NavRecognize(), uitheme.IcBack, false).OnClick(func() {
 				s.ResetRecognize()
