@@ -2278,7 +2278,7 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 					}
 					b := ui.ButtonBase().Key("focus-hero-"+jobID).Label(focusLbl).Tooltip(focusLbl).Style(
 						style.Width(28), style.Height(28), style.NoShrink(true),
-						style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Center),
+						style.Radius(radiusFull), style.Align(style.Center), style.Justify(style.Center),
 						style.Cursor(style.CursorPointer),
 						style.Background(func() style.Color {
 							if isHero.Get() {

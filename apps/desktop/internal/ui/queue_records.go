@@ -294,7 +294,7 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 			renderResumeBtn := func() {
 				b := ui.ButtonBase().Key("resume-"+ref.ID).Label(locales.ActionResume()).Tooltip(locales.ActionResume()).Style(
 					style.Width(28), style.Height(28), style.NoShrink(true),
-					style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Center),
+					style.Radius(radiusFull), style.Align(style.Center), style.Justify(style.Center),
 					style.Cursor(style.CursorPointer),
 					style.Hover(style.Background(adaptiveInk.Track)),
 				).OnClick(func() {

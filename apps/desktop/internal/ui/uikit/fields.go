@@ -118,7 +118,7 @@ func FieldBoxSecretLabeled(key, label string, value *ui.Signal[string], shown *u
 					}
 					return style.Of(style.Width(26), style.Height(26))
 				}),
-				style.Radius(uitheme.RadiusInner),
+				style.Radius(uitheme.RadiusFull),
 				style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
 				StPointerCursor, style.Hover(style.Background(uitheme.AdaptiveInk.Wash)),
 			).OnClick(func() {

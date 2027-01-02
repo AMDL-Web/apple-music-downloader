@@ -120,13 +120,10 @@ func videoTheaterBottomVignette(ground s.Color, hasWallpaper bool) ui.LinearGrad
 func videoTheaterTopBtn(text string, ic *ui.SVG, off bool, rooms ...string) ui.Element {
 	fg := s.RGB(244, 245, 250)
 	b := ui.ButtonBase().Disabled(off).Style(
-		s.Height(30), s.Padding(0, 11, 0, 11), s.Gap(6),
-		s.Radius(radiusControl), s.Align(s.Center), s.Justify(s.Center),
-		uikit.StPointerCursor,
+		uikit.StBtnPlain, s.Padding(0, 12),
 		s.Background(s.RGBA(14, 16, 24, 0.46)),
-		s.BorderWidth(1), s.BorderColor(s.RGBA(255, 255, 255, 0.20)),
 		s.Hover(s.Background(s.RGBA(14, 16, 24, 0.70))),
-		s.Pressed(s.Scale(0.97)),
+		s.Pressed(s.Background(s.RGBA(14, 16, 24, 0.82)), s.Scale(0.97)),
 	)
 	if text == "" && ic != nil {
 		b.Style(s.Width(30), s.Padding(0))
