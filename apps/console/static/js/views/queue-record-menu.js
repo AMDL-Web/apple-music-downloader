@@ -6,10 +6,10 @@
 // ahead of the feed's resource_updated or resource_deleted.
 
 import { html, useState } from '../ui/preact.js';
-import { pauseRecord, resumeRecord, resetRecord, deleteRecord, cancelDownload } from '../api.js';
+import { createDownload, pauseRecord, resumeRecord, resetRecord, deleteRecord, cancelDownload } from '../api.js';
 import { recordTitle, resetNote, retryScope, replacementNote } from '../lib/records.js';
 import { useResetPreview } from './reset-preview.js';
-import { recordMenu, recordLink } from '../lib/queue-rows.js';
+import { recordMenu, recordLink, wholeAlbumLink } from '../lib/queue-rows.js';
 import { actionError } from '../lib/jobactions.js';
 import { useApp, copyText } from '../ui/components.js';
 import { ConfirmDialog } from '../ui/dialogs.js';
@@ -47,7 +47,9 @@ export function RecordMenu({ row, href, onLeaving, place, onMove }) {
     else if (id === 'top' || id === 'bottom') onMove(id);
     else if (id === 'copy') copyText(app, link);
     else if (id === 'remove') setAsk({ id });
-    else if (id === 'again') preview([{ kind, id: r.id }], ([slots]) => setAsk({ id, slots }));
+    else if (id === 'remaining') {
+      act(() => createDownload({ urls: [wholeAlbumLink(r, app.defaultStorefront)] }), 'Album added');
+    } else if (id === 'again') preview([{ kind, id: r.id }], ([slots]) => setAsk({ id, slots }));
     else if (id === 'pause') {
       onLeaving(row.id);
       // A run under way is cancelled, which pauses its record, as Activity always did.

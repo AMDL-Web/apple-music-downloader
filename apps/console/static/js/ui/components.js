@@ -99,7 +99,7 @@ export function JobProgress({ job }) {
       role="progressbar"
       aria-label=${video ? 'Music video' : 'Tracks'}
       aria-valuemin="0"
-      aria-valuemax=${video ? 100 : p.total}
+      aria-valuemax=${video ? 100 : p.total || undefined}
       aria-valuenow=${p.indeterminate ? undefined : video ? Math.round(p.fraction * 100) : p.done}
       aria-valuetext=${p.aria}
     >

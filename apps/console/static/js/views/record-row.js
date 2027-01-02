@@ -22,7 +22,7 @@ export const RecordRow = memo(function RecordRow({ kind, record, href, selected,
   const palette = artPalette(recordPalette(record));
   const { view, flags } = recordView(record, runStatus);
   const video = kind === 'music-videos';
-  const sub = video ? videoSubtitle(record) : recordSub(record);
+  const sub = video ? videoSubtitle(record) : [recordSub(record), kind === 'albums' && 'Album'].filter(Boolean).join(' · ');
   const specs = video ? videoSpecs(videoFile(record)) : '';
   const onClick = onSelect
     ? (e) => {

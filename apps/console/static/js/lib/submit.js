@@ -131,6 +131,7 @@ export function handledUrls(pairs) {
 // The preview fields a job row shows before Apple names the job: the same
 // names on LookupResponse and Job.
 const PREVIEW_KEYS = [
+  'type',
   'title',
   'artist_name',
   'curator_name',
@@ -154,7 +155,7 @@ export function previewSeed(data) {
 
 /** `job` with the preview's fields where the job has none yet (its own win once it resolves). */
 export function seedJob(job, preview) {
-  if (!job || !preview) return job;
+  if (!job || !preview || !job.type || job.type !== preview.type) return job;
   const out = { ...job };
   for (const key of PREVIEW_KEYS) if (!out[key] && preview[key]) out[key] = preview[key];
   return out;

@@ -2,6 +2,7 @@
 // {icon, role, label, detail?} view, so color is never the only cue.
 // Roles are the status token families in css/tokens.css.
 
+import { albumTotal } from './album-coverage.js';
 import { errorSummary } from './format.js';
 
 const clamp01 = (v) => (typeof v === 'number' && v > 0 ? Math.min(1, v) : 0);
@@ -266,8 +267,22 @@ export function connectionView(state) {
  * queued one that has not either waits, with an empty bar and no text, as it
  * is not resolving anything yet.
  */
+function displayCounts(job) {
+  const p = job?.album_progress;
+  if (!p) return jobCounts(job);
+  const done = p.tracks_done || 0;
+  return { total: albumTotal(p), done, completed: done, skipped: 0, failed: 0, cancelled: 0 };
+}
+
 export function jobProgress(job) {
-  const c = jobCounts(job);
+  const c = displayCounts(job);
+  if (job?.album_progress) {
+    const working = job.status === 'running' && c.total > 0;
+    const live = working ? job.album_progress.in_flight || 0 : 0;
+    const fraction = c.total ? clamp01((c.done + live) / c.total) : 0;
+    const text = `${c.done}/${c.total || '—'}`;
+    return { ...c, working, indeterminate: !c.total, fraction, text, aria: `${text} tracks` };
+  }
   const indeterminate = c.total === 0 && Boolean(job) && job.status === 'running';
   const waiting = c.total === 0 && Boolean(job) && job.status === 'queued';
   const working = Boolean(job) && job.status === 'running' && c.total > 0;
@@ -306,7 +321,7 @@ const CELL_ROLES = { completed: 'success', skipped: 'skipped', failed: 'danger',
  * @returns {{state: string, role: string}[] | null}
  */
 export function progressCells(job) {
-  const c = jobCounts(job);
+  const c = displayCounts(job);
   if (c.total === 0 || c.total > CELL_MAX) return null;
   const out = [];
   const push = (state, n) => {
@@ -330,7 +345,7 @@ const LEGEND_LABELS = { completed: 'saved', skipped: 'on disk', failed: 'failed'
  * @returns {{state: string, role: string, n: number, label: string}[] | null}
  */
 export function progressLegend(job) {
-  const c = jobCounts(job);
+  const c = displayCounts(job);
   if (c.total === 0) return null;
   let left = c.total;
   const take = (n) => {

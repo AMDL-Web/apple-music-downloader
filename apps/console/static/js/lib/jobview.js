@@ -2,6 +2,7 @@
 // (views/queue-row.js, views/drawer*.js) only draw what these return.
 
 import { jobTitle, jobSubtitle, typeLabel, isUnresolved, linkLabel, unresolvedHint, errorSummary, codecLabel, codecMeaning, bytes, trackLength } from './format.js';
+import { canExpand, partialView } from './album-coverage.js';
 import { jobCounts, jobStatusView, activityView } from './status.js';
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -38,7 +39,7 @@ export function activeFirst(jobs) {
  */
 export function rowView(job, defaultStorefront = '', record = null) {
   const c = jobCounts(job);
-  const view = jobStatusView(job);
+  const view = job.status === 'completed' && canExpand(job.album_progress) ? partialView(job.album_progress) : jobStatusView(job);
   const failed = job.status === 'failed';
   const progress = job.status === 'queued' || job.status === 'running';
   const unresolved = isUnresolved(job);
@@ -60,9 +61,9 @@ export function rowView(job, defaultStorefront = '', record = null) {
       parts.push('MV');
       const length = trackLength(job.duration_ms || record?.duration_ms);
       if (length) parts.push(length);
-    } else if (job.type && job.type !== 'album') parts.push(typeLabel(job.type));
+    } else if (job.type && (job.type !== 'album' || job.album_progress || job.resource?.kind === 'album')) parts.push(typeLabel(job.type));
     if (job.storefront && defaultStorefront && job.storefront.toLowerCase() !== defaultStorefront.toLowerCase()) parts.push(job.storefront.toUpperCase());
-    if (!video && !progress && c.total > 0) {
+    if (!video && !job.album_progress && !progress && c.total > 0) {
       if (job.status === 'completed' && c.failed === 0) parts.push(plural(c.total, 'track', 'tracks'));
       else if (c.done > 0 || c.failed > 0) parts.push(`${c.done} of ${plural(c.total, 'track', 'tracks')}${c.failed > 0 ? `, ${c.failed} failed` : ''}`);
     }
