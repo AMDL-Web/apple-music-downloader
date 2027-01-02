@@ -12,18 +12,7 @@ import (
 	"amdl/apps/desktop/locales"
 )
 
-// Homepage AMDL!!!!! wordmark geometry (Google equal-height ratio mapped to
-// AMDL's 720×64 DIP desktop search bar):
-//   - Embedded transparent PNGs are 894×270 (596×180 SVG units, uniform across
-//     all 6 variants with ~15 DIP transparent shadow padding below baseline).
-//   - 433×131 DIP canvas renders ~383×103..116 DIP visible artwork (~1.8-1.9×
-//     search bar height), matching Google's scaled 125px height footprint.
-//   - Bottom offset 12 DIP + 15 DIP canvas bottom pad + 8 DIP homeTop = 35 DIP
-//     visual gap above the search pill.
 const (
-	homeLogoBaseW       = float32(433)
-	homeLogoBaseH       = float32(131)
-	homeLogoGap         = float32(12)
 	homeLogoCloseSize   = float32(26)
 	homeLogoSwitchDur   = 190 * time.Millisecond
 	homeLogoSwitchAlpha = 140 * time.Millisecond
@@ -31,22 +20,43 @@ const (
 	homeLogoCloseDur    = 140 * time.Millisecond
 )
 
-// homeLogoRect returns the responsive canvas DIP width and height for the
-// homepage wordmark given the live search field width and idle lift height.
-// Returns (0, 0) when the window is too cramped to display the wordmark cleanly.
-func homeLogoRect(fieldW, liftH float32, phone bool) (float32, float32) {
-	maxRatio := float32(0.62)
+type homeLogoLayout struct {
+	w, h, bottom float32
+}
+
+// Calibrate the shared canvas to style 6 so cycling styles never moves the
+// hit targets. Its visible artwork spans 817 px with 38 transparent rows below.
+func homeLogoRect(fieldW, liftH float32, phone bool) homeLogoLayout {
+	const topClearance = 8
 	if phone {
-		maxRatio = 0.82
+		// Keep the phone's wider mark and tighter vertical budget.
+		const bottom = 12
+		maxW, maxH := fieldW*0.82, liftH-topClearance-bottom
+		if maxW < 140 || maxH < 44 {
+			return homeLogoLayout{}
+		}
+		scale := min(1, maxW/433, maxH/131)
+		return homeLogoLayout{
+			w:      float32(math.Round(float64(433 * scale))),
+			h:      float32(math.Round(float64(131 * scale))),
+			bottom: bottom,
+		}
 	}
-	maxW := fieldW * maxRatio
-	availH := liftH - homeLogoGap - 8
-	if maxW < 140 || availH < 44 {
-		return 0, 0
+
+	const inkWidth, bottomPad = 817, 38
+	const gap = 32 - homeTop
+	scale := min(fieldW*0.47/inkWidth, (liftH-topClearance-gap)/(brand.WordmarkHeight-bottomPad))
+	if brand.WordmarkHeight*scale < 44 {
+		return homeLogoLayout{}
 	}
-	scale := min(float32(1), min(maxW/homeLogoBaseW, availH/homeLogoBaseH))
-	return float32(math.Round(float64(homeLogoBaseW * scale))),
-		float32(math.Round(float64(homeLogoBaseH * scale)))
+	// Round height up so Contain never narrows the artwork to fit a
+	// rounded-down canvas on compact windows.
+	w := math.Round(float64(brand.WordmarkWidth * scale))
+	return homeLogoLayout{
+		w:      float32(w),
+		h:      float32(math.Ceil(w * brand.WordmarkHeight / brand.WordmarkWidth)),
+		bottom: float32(math.Round(float64(gap - bottomPad*scale))),
+	}
 }
 
 // homeLogoStyle returns the active normalized AMDL!!!!! wordmark style (1..6),
@@ -149,6 +159,9 @@ func (a *App) homeWordmark(fieldWidth, centerLift func() float32, liftProg *ui.A
 		return min(1, (p-0.32)/0.68)
 	}
 
+	layout := func() homeLogoLayout {
+		return homeLogoRect(fieldWidth(), centerLift(), a.isPhone())
+	}
 	shown := func() bool {
 		if dockFade() <= 0.005 {
 			return false
@@ -156,20 +169,10 @@ func (a *App) homeWordmark(fieldWidth, centerLift func() float32, liftProg *ui.A
 		if !a.homeLogoVisible() && visProg.Get() <= 0.005 {
 			return false
 		}
-		w, h := homeLogoRect(fieldWidth(), centerLift(), a.isPhone())
-		return w > 0 && h > 0
+		return layout().w > 0
 	}
 
 	ui.Show(shown, func() {
-		wFn := func() float32 {
-			w, _ := homeLogoRect(fieldWidth(), centerLift(), a.isPhone())
-			return w
-		}
-		hFn := func() float32 {
-			_, h := homeLogoRect(fieldWidth(), centerLift(), a.isPhone())
-			return h
-		}
-
 		// Positioned above the search pill inside lift so toggling visibility
 		// leaves the search field anchored with 0px vertical shift.
 		wrap := ui.Box().Key("home-wordmark").Group().OnHover(func(in bool) {
@@ -177,11 +180,11 @@ func (a *App) homeWordmark(fieldWidth, centerLift func() float32, liftProg *ui.A
 		}).Style(
 			style.Position(style.Absolute),
 			style.Left(func() style.Length {
-				return style.Px(float32(math.Round(float64((fieldWidth() - wFn()) / 2))))
+				return style.Px(float32(math.Round(float64((fieldWidth() - layout().w) / 2))))
 			}),
-			style.Bottom(homeLogoGap),
-			style.Width(func() style.Length { return style.Px(wFn()) }),
-			style.Height(func() style.Length { return style.Px(hFn()) }),
+			style.Bottom(func() style.Length { return style.Px(layout().bottom) }),
+			style.Width(func() style.Length { return style.Px(layout().w) }),
+			style.Height(func() style.Length { return style.Px(layout().h) }),
 			style.Opacity(func() float32 {
 				return visProg.Get() * dockFade()
 			}),

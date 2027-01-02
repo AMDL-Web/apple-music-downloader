@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image"
 	"testing"
 	"time"
 
@@ -9,6 +10,45 @@ import (
 	"amdl/apps/desktop/internal/brand"
 	"amdl/apps/desktop/locales"
 )
+
+func TestHomeWordmarkDesktopProportions(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	a, _ := newTestApp(remoteSettings())
+	a.Screen, a.FlatBackdrop = ScreenHome, true
+	tt := stillTester(a.View, 1280, 800)
+	t.Cleanup(tt.Close)
+	const scale = 2
+	tt.SetScale(scale)
+	for _, width := range []float32{1280, 680} {
+		tt.Resize(width, 800)
+		tt.Frame()
+		field := visibleTarget(t, tt, ui.RoleTextField, locales.HomePlaceholder())
+		pill := enclosingGlassBorder(t, tt, width, "search field", field)
+		mark := visibleTarget(t, tt, ui.RoleButton, locales.HomeLogoSwitch())
+
+		// Compare with the flat background at the transparent corner. Include
+		// both white strokes and colored shadows, but not the canvas padding.
+		area := image.Rect(int(mark.X*scale), int(mark.Y*scale), int((mark.X+mark.W)*scale), int((mark.Y+mark.H)*scale))
+		img := testRegion(t, tt, area)
+		bg := img.RGBAAt(area.Min.X, area.Min.Y)
+		var ink image.Rectangle
+		for y := area.Min.Y; y < area.Max.Y; y++ {
+			for x := area.Min.X; x < area.Max.X; x++ {
+				if colorDeltaMax(img.RGBAAt(x, y), bg) > 20 {
+					ink = ink.Union(image.Rect(x, y, x+1, y+1))
+				}
+			}
+		}
+		if w := float32(ink.Dx()) / scale; abs32(w-pill.W*0.47) > 1 {
+			t.Errorf("visible wordmark width %.1f DIP, want 47%% of %.1f", w, pill.W)
+		}
+		if gap := pill.Y - float32(ink.Max.Y)/scale; abs32(gap-32) > 1 {
+			t.Errorf("visible wordmark gap %.1f DIP, want 32", gap)
+		}
+	}
+}
 
 func TestHomeWordmarkDefaultClickHoverCloseAndSettings(t *testing.T) {
 	t.Parallel()
@@ -23,17 +63,14 @@ func TestHomeWordmarkDefaultClickHoverCloseAndSettings(t *testing.T) {
 	tt.SetScale(2)
 	tt.Frame()
 
-	// Default style is 6 (Kinetic Pop) and rendered at Google equal-height
-	// geometry directly above the search pill without overlapping it.
+	// The idle field stays anchored whether or not the wordmark is visible.
 	if got := a.homeLogoStyle(); got != brand.DefaultWordmark {
 		t.Fatalf("default homeLogoStyle = %d, want %d", got, brand.DefaultWordmark)
 	}
 	markRect := visibleTarget(t, tt, ui.RoleButton, locales.HomeLogoSwitch())
 	fieldRect := visibleTarget(t, tt, ui.RoleTextField, locales.HomePlaceholder())
-	if abs32(markRect.W-homeLogoBaseW) > 1 || abs32(markRect.H-homeLogoBaseH) > 1 {
-		t.Fatalf("wordmark rect = %.1fx%.1f, want %.1fx%.1f", markRect.W, markRect.H, homeLogoBaseW, homeLogoBaseH)
-	}
 	pillRect := enclosingGlassBorder(t, tt, 1280, "search field", fieldRect)
+	assertCenterY(t, "idle search field", pillRect, 800*0.46)
 	if markRect.Y+markRect.H > pillRect.Y {
 		t.Fatalf("wordmark bottom %.1f overlaps search pill top %.1f", markRect.Y+markRect.H, pillRect.Y)
 	}

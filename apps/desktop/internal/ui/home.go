@@ -186,7 +186,8 @@ func (a *App) home(page func() float32) {
 		h := winSize.Get().Height
 		title := max(52, titleBar.Get().Height)
 		fh := float32(fieldHeight)
-		ratio := float32(0.42)
+		// Keep the same anchor when the wordmark is dismissed or restored.
+		ratio := float32(0.46)
 		if a.isPhone() {
 			fh = mobileFieldHeight
 			ratio = 0.28
