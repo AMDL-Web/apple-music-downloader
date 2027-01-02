@@ -256,9 +256,17 @@ export function connectionView(state) {
   }
 }
 
+function displayCounts(job) {
+  const p = job?.album_progress;
+  if (!p) return jobCounts(job);
+  const done = p.tracks_done || 0;
+  return { total: albumTotal(p), done, completed: done, skipped: 0, failed: 0, cancelled: 0 };
+}
+
 /**
  * Segmented progress of a job: done (completed + skipped), failed, of total.
- * While a job runs, one measure fills it from start to end: the job's overall
+ * Album records show release coverage across runs. For other jobs,
+ * while a job runs, one measure fills it from start to end: the job's overall
  * progress (Job.progress, the mean of its tracks' stage-weighted progress,
  * which counts a finished track whole), and the text is its percentage; a
  * count would stand still for a whole track and, once the first track
@@ -267,13 +275,6 @@ export function connectionView(state) {
  * queued one that has not either waits, with an empty bar and no text, as it
  * is not resolving anything yet.
  */
-function displayCounts(job) {
-  const p = job?.album_progress;
-  if (!p) return jobCounts(job);
-  const done = p.tracks_done || 0;
-  return { total: albumTotal(p), done, completed: done, skipped: 0, failed: 0, cancelled: 0 };
-}
-
 export function jobProgress(job) {
   const c = displayCounts(job);
   if (job?.album_progress) {

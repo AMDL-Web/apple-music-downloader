@@ -294,7 +294,7 @@ export function recordMenu(r, run = null, place = {}, link = '') {
   if (r && r.paused && r.state !== 'complete' && !active) ids.push('resume');
   else if (active || (r && r.state !== 'complete')) ids.push('pause');
   if (!active && recordFailed(r)) ids.push('retry');
-  if (canExpand(r)) ids.push('remaining');
+  if (canExpand(run?.album_progress || r)) ids.push('remaining');
   if (!active && r && r.tracks_done) ids.push('again');
   if (link || (r && r.url)) ids.push('-', 'copy');
   if (!active) ids.push('-', 'remove');

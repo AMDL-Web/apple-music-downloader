@@ -3,6 +3,8 @@
 // the album page, kept live by the feed's resource_updated messages. The
 // records decide; nothing here reads the disk. No DOM.
 
+import { albumTotal } from './album-coverage.js';
+
 /** A record's key: "album:<id>" or "playlist:<id>"; '' without one. */
 export const resourceKey = (r) => (r && r.kind && r.id ? `${r.kind}:${r.id}` : '');
 
@@ -44,21 +46,21 @@ export function resourceMark(resource, songState, tracks) {
   }
   const done = Math.max(0, Number(r.tracks_done) || 0);
   const wanted = Math.max(done, Number(r.tracks_wanted) || 0);
-  const songsOnly = r.kind === 'album' && r.wanted_all === false && Number(tracks) > 0;
-  const total = songsOnly ? Math.max(wanted, Number(tracks) - withheld) : wanted;
+  const songsOnly = r.kind === 'album' && r.wanted_all === false;
+  const total = songsOnly ? albumTotal({ ...r, release_track_count: r.release_track_count || Number(tracks) }) : wanted;
   const base = { done, total, withheld, job, resource: ref };
   // The run of a record that wants only some of the album's tracks does not
   // take the rest; the backend accepts the album's add then, so it reads
   // partial and its Download adds the rest.
-  if (job) return { state: songsOnly && total > wanted ? 'partial' : 'active', ...base };
+  if (job) return { state: songsOnly && (!total || total > wanted) ? 'partial' : 'active', ...base };
   if (r.paused && r.state !== 'complete') return { state: 'paused', ...base };
-  if (r.state === 'complete' && done < total) return { state: 'partial', ...base };
+  if (r.state === 'complete' && (done < total || (songsOnly && !total))) return { state: 'partial', ...base };
   if (r.state === 'complete' || r.state === 'partial') return { state: r.state, ...base };
   return null;
 }
 
 /** "9/12": a partial mark's done tracks of its wanted ones. */
-export const markFraction = (mark) => `${mark.done}/${mark.total}`;
+export const markFraction = (mark) => `${mark.done}/${mark.total || '—'}`;
 
 /** The files a Download again of a marked item replaces; 0 when it has none. */
 export const markedFiles = (mark) => (mark && (mark.state === 'complete' || mark.state === 'partial') ? mark.done : 0);
@@ -74,6 +76,7 @@ export function markFields(kind, id, record) {
     tracks_wanted: r.tracks_wanted || 0,
     withheld_count: r.withheld_count || 0,
     wanted_all: r.wanted_all !== false,
+    ...(r.release_track_count ? { release_track_count: r.release_track_count } : {}),
     paused: Boolean(r.paused),
     ...(kind === 'music-video' ? { file: r.file } : {}),
     ...(r.active_job_id ? { active_job_id: r.active_job_id } : {}),

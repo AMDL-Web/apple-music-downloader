@@ -22,7 +22,7 @@ import { slotChoices, CHOICE_LABEL } from '../lib/download-ask.js';
 import { alacDamageView, codecFallbackView, fallbackSummary } from '../lib/status.js';
 import { buildHash } from '../lib/route.js';
 import { artistIdFromUrl } from '../lib/links.js';
-import { useApp, Artwork, Badge, Button, Empty, ErrorNote, SkeletonRows, StatusText, Chip, Icon } from '../ui/components.js';
+import { useApp, Artwork, Badge, JobProgress, Button, Empty, ErrorNote, SkeletonRows, StatusText, Chip, Icon } from '../ui/components.js';
 import { ConfirmDialog } from '../ui/dialogs.js';
 import { MenuButton } from '../ui/menu.js';
 import { JobRow } from './queue-row.js';
@@ -81,12 +81,19 @@ function useRecord(app, kind, id) {
           (m.type === 'download_upserted' && m.job && m.job.resource && m.job.resource.id === id),
       );
       if (!mine) return;
-      clearTimeout(timer.current);
-      timer.current = setTimeout(() => setStamp((n) => n + 1), REFRESH_MS);
+      // Progress ticks may arrive faster than REFRESH_MS. Keep the first
+      // deadline so a steady stream cannot postpone updates until completion.
+      if (timer.current === null) {
+        timer.current = setTimeout(() => {
+          timer.current = null;
+          setStamp((n) => n + 1);
+        }, REFRESH_MS);
+      }
     });
     return () => {
       off();
       clearTimeout(timer.current);
+      timer.current = null;
     };
   }, [key]);
   return [state, () => setStamp((n) => n + 1)];
@@ -292,6 +299,9 @@ function RecordBody({ kind, record, runs, reload, onClose, upload }) {
         </div>
       </div>
     </header>
+    ${kind === 'albums' && (run || canExpand(record))
+      ? html`<${JobProgress} job=${{ ...run, type: 'album', album_progress: run?.album_progress || record }} />`
+      : null}
 
     ${fbSummary && fbSummary.isDowngrade
       ? html`<div class="notice" data-role="warning"><${Icon} name="triangle-alert" /><div class="notice-body">${fbSummary.banner}</div></div>`

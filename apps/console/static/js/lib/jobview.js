@@ -34,14 +34,15 @@ export function activeFirst(jobs) {
  * standing in for a title; `sub` the second line ("Artist", plus the type
  * unless it is an album, the storefront unless it is `defaultStorefront`, and
  * the track count of a finished job); `reason` a failed job's one-line error;
- * `progress` whether the row draws the progress bar (queued and running only);
+ * `progress` whether the row draws the progress bar (live runs and partial albums);
  * `iconOnly` whether the status is the icon alone (a plain completed job).
  */
 export function rowView(job, defaultStorefront = '', record = null) {
   const c = jobCounts(job);
-  const view = job.status === 'completed' && canExpand(job.album_progress) ? partialView(job.album_progress) : jobStatusView(job);
+  const partial = job.status === 'completed' && canExpand(job.album_progress);
+  const view = partial ? partialView(job.album_progress) : jobStatusView(job);
   const failed = job.status === 'failed';
-  const progress = job.status === 'queued' || job.status === 'running';
+  const progress = partial || job.status === 'queued' || job.status === 'running';
   const unresolved = isUnresolved(job);
   const parts = [];
   let title;
