@@ -11,12 +11,13 @@ const options = { origin, siteKey, wrapperUrl, container: {} };
 
 test("invalid sitekeys cannot enable Turnstile and an empty override turns it off", () => {
   const demo = loadInstanceConfig({ profile: "demo" });
+  const baseDisabled = { ...demo, turnstileSiteKey: "" };
   for (const key of ["short", " " + siteKey, siteKey + "\n", "a".repeat(129), null, 12345678]) {
     assert.throws(() => validateInstanceConfig({ ...demo, turnstileSiteKey: key }), /turnstileSiteKey/);
-    const { instance } = applyRuntimeEnvOverrides(demo, { AMDL_TURNSTILE_SITE_KEY: key });
+    const { instance } = applyRuntimeEnvOverrides(baseDisabled, { AMDL_TURNSTILE_SITE_KEY: key });
     assert.equal(instance.turnstileSiteKey, "");
   }
-  const enabled = applyRuntimeEnvOverrides(demo, { AMDL_TURNSTILE_SITE_KEY: siteKey });
+  const enabled = applyRuntimeEnvOverrides(baseDisabled, { AMDL_TURNSTILE_SITE_KEY: siteKey });
   const disabled = applyRuntimeEnvOverrides(enabled.instance, { AMDL_TURNSTILE_SITE_KEY: "" });
   assert.equal(disabled.instance.turnstileSiteKey, "");
   assert.notEqual(disabled.overrideRev, enabled.overrideRev);

@@ -267,7 +267,8 @@ test("Worker renders 4-locale HTML from v1/index.json, caches without Vary, and 
   assert.match(firstHTML, /v2\.6\.4/);
   assert.match(firstHTML, /21\.77 MB/);
   assert.match(firstHTML, new RegExp(`<input type="radio" name="build" value="${latestId}" data-channel="main" checked>`));
-  assert.match(firstHTML, /零 Cookie/);
+  assert.match(firstHTML, /无跟踪 Cookie/);
+  assert.match(firstHTML, /"turnstileSiteKey":"0x4AAAAAAHNl6YKcltmQQrAi"/);
   assert.match(firstHTML, /demo\.amdl\.dev\/wrapper/);
   assert.match(firstHTML, /"wrapperUrl":"https:\/\/demo\.amdl\.dev\/wrapper"/);
   assert.match(firstHTML, /"wrapperRateLimit":5/);
@@ -322,7 +323,7 @@ test("Worker renders 4-locale HTML from v1/index.json, caches without Vary, and 
   const en = await get("/", { "Accept-Language": "en-US" });
   const enHTML = await en.text();
   assert.match(enHTML, /<html lang="en">/);
-  assert.match(enHTML, /Zero cookies/);
+  assert.match(enHTML, /No tracking cookies/);
   assert.equal(indexReads, 3);
 
   // 5) /versions.json respects instance channel order (demo: main > stable > rc), marks split bundles, and filters self-hosted.
