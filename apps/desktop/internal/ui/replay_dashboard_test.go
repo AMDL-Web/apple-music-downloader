@@ -1033,6 +1033,7 @@ func TestReplayDashboardLoadingSkeletonGeometryParity(t *testing.T) {
 	if !ok || segLoad.H <= 0 {
 		t.Fatalf("replay-period-seg-skeleton missing or empty during initial load: %+v ok=%v", segLoad, ok)
 	}
+	checkPaintedCapsule(t, tt, "period skeleton", segLoad)
 	monthLoad, ok := elBounds("replay-month-scroll")
 	if !ok || monthLoad.H != 28 {
 		t.Fatalf("replay-month-scroll missing or wrong height during initial load: %+v ok=%v", monthLoad, ok)
@@ -1059,6 +1060,7 @@ func TestReplayDashboardLoadingSkeletonGeometryParity(t *testing.T) {
 	if !ok {
 		t.Fatal("replay-period-select not mounted after index load")
 	}
+	checkPaintedCapsule(t, tt, "period selector", segLoaded)
 	assertNear("period strip Y (skeleton vs loaded)", segLoad.Y, segLoaded.Y, 1)
 	assertNear("period strip H (skeleton vs loaded)", segLoad.H, segLoaded.H, 1)
 	monthStill, ok := elBounds("replay-month-scroll")

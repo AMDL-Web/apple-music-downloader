@@ -10,7 +10,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/listening"
-	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/themes"
@@ -54,72 +53,6 @@ func TestRecognizeHeaderMatchesLibraryDesktopAlignment(t *testing.T) {
 	if abs32(recTitle.Y-libTitle.Y) > 0.5 || abs32(recTitle.H-libTitle.H) > 0.5 {
 		t.Errorf("Recognize title vertical bounds (Y=%.1f, H=%.1f), want Library (Y=%.1f, H=%.1f)",
 			recTitle.Y, recTitle.H, libTitle.Y, libTitle.H)
-	}
-	assertNoTesterDiagnostics(t, tt)
-}
-
-func TestRecognizeHistoryPopoverPanelFrameOverWallpaper(t *testing.T) {
-	t.Parallel()
-	ui.TakeTurn(t)
-
-	a, _ := newTestApp(remoteSettings())
-	a.Screen = ScreenRecognize
-	a.Store.Conn.Phase = client.Live
-	a.Store.SetActiveTheme(themes.Selection{ThemeID: "album-glass"})
-	const title = "Previous song"
-	a.Store.Recognize.History = []store.RecognizeHistoryEntry{{
-		Source: "mic",
-		Result: client.RecognizeResult{
-			Matched: true,
-			Match:   client.RecognizeMatch{Matched: true, Title: title, Artist: "Artist"},
-		},
-	}}
-
-	tt := stillTester(a.View, 1280, 800)
-	defer tt.Close()
-	tt.SetScale(2)
-	tt.Frame()
-
-	if err := tt.Click(locales.RecognizeHistory()); err != nil {
-		t.Fatal(err)
-	}
-	tt.Advance(time.Second)
-
-	header := visibleTarget(t, tt, ui.RoleButton, locales.RecognizeClearHistory())
-	row := visibleTarget(t, tt, ui.RoleButton, title)
-	scene := tt.Scene()
-	var sawFill, sawShadow bool
-	for _, op := range scene.Ops {
-		b := op.Transform.Bounds(op.Rect)
-		if op.Radii[0] == 0 || op.Color.A == 0 || b.W >= float32(scene.Width)/2 ||
-			!b.Contains(header.Center().X*scene.Scale, header.Center().Y*scene.Scale) ||
-			!b.Contains(row.Center().X*scene.Scale, row.Center().Y*scene.Scale) {
-			continue
-		}
-		if op.Blur > 0 {
-			sawShadow = true
-			continue
-		}
-		sawFill = true
-		if op.Color.A != 255 {
-			t.Errorf("history panel fill alpha %d, want 255 (opaque over wallpaper)", op.Color.A)
-		}
-		if op.Border[0] <= 0 || op.BorderColor.A == 0 {
-			t.Errorf("history panel missing PopoverPanelFrame hairline border: border=%v color=%+v", op.Border, op.BorderColor)
-		}
-		break
-	}
-	if !sawFill {
-		t.Fatal("missing opaque fill op around recognize history header and row")
-	}
-	if !sawShadow {
-		t.Fatal("missing PopoverPanelFrame elevation shadow around recognize history panel")
-	}
-
-	tt.ClickAt(row.Center())
-	tt.Advance(time.Second)
-	if a.Store.Recognize.Result == nil || a.Store.Recognize.Result.Match.Title != title {
-		t.Fatalf("clicking history row did not restore match: %+v", a.Store.Recognize.Result)
 	}
 	assertNoTesterDiagnostics(t, tt)
 }
@@ -196,35 +129,7 @@ func TestMiniPlayerSideRightPopoverOpaqueAndEmbeddedUnframed(t *testing.T) {
 		if probeA.X < sidebarWidth {
 			t.Fatalf("%s did not pop right of sidebar: %v (sidebarWidth=%d)", name, probeA, sidebarWidth)
 		}
-		sc := tt.Scene()
-		var sawFill, sawShadow bool
-		for _, op := range sc.Ops {
-			b := op.Transform.Bounds(op.Rect)
-			if op.Radii[0] == 0 || op.Color.A == 0 || b.W >= float32(sc.Width)/2 ||
-				!b.Contains(probeA.Center().X*sc.Scale, probeA.Center().Y*sc.Scale) ||
-				!b.Contains(probeB.Center().X*sc.Scale, probeB.Center().Y*sc.Scale) {
-				continue
-			}
-			if op.Blur > 0 {
-				sawShadow = true
-				continue
-			}
-			if !sawFill {
-				sawFill = true
-				if op.Color.A != 255 {
-					t.Errorf("%s right-popover fill alpha %d, want 255 (opaque over wallpaper)", name, op.Color.A)
-				}
-				if op.Border[0] <= 0 || op.BorderColor.A == 0 {
-					t.Errorf("%s right-popover missing PopoverPanelFrame hairline border: border=%v color=%+v", name, op.Border, op.BorderColor)
-				}
-			}
-		}
-		if !sawFill {
-			t.Fatalf("%s right-popover missing opaque fill op", name)
-		}
-		if !sawShadow {
-			t.Fatalf("%s right-popover missing PopoverPanelFrame elevation shadow", name)
-		}
+		assertOpaquePopover(t, tt, name, probeA, probeB)
 		tt.Key(0, ui.KeyEscape)
 		tt.Advance(time.Second)
 		trig, ok := tt.AccessByRole(ui.RoleButton, triggerLabel)

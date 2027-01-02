@@ -17,20 +17,25 @@ import (
 func checkActionCapsule(t *testing.T, tt *ui.Tester, role ui.AccessRole, label string) ui.Rect {
 	t.Helper()
 	r := visibleTarget(t, tt, role, label)
+	checkPaintedCapsule(t, tt, label, r)
+	return r
+}
+
+func checkPaintedCapsule(t *testing.T, tt *ui.Tester, label string, r ui.Rect) {
+	t.Helper()
 	scene := tt.Scene()
 	for _, op := range scene.Ops {
-		if op.Color.A == 0 || op.Radii[0] == 0 {
+		if op.Blur > 0 || op.Color.A == 0 || op.Radii[0] == 0 {
 			continue
 		}
 		b := ui.Rect(op.Transform.Bounds(op.Rect))
 		if abs32(b.X-r.X*scene.Scale) <= .5 && abs32(b.Y-r.Y*scene.Scale) <= .5 &&
 			abs32(b.X+b.W-(r.X+r.W)*scene.Scale) <= .5 && abs32(b.Y+b.H-(r.Y+r.H)*scene.Scale) <= .5 {
 			assertCapsuleCorners(t, label, b, op.Radii)
-			return r
+			return
 		}
 	}
 	t.Errorf("%q: no painted face matching %v DIP", label, r)
-	return r
 }
 
 func TestDesktopNavigationContours(t *testing.T) {
@@ -108,19 +113,46 @@ func TestRecognitionHistoryOpaqueOverWallpaper(t *testing.T) {
 	// transparent card here allows sharp text from the page to show through.
 	header := visibleTarget(t, tt, ui.RoleButton, locales.RecognizeClearHistory())
 	row := visibleTarget(t, tt, ui.RoleButton, title)
+	assertOpaquePopover(t, tt, "history", header, row)
+	tt.ClickAt(row.Center())
+	tt.Advance(time.Second)
+	if a.Store.Recognize.Result == nil || a.Store.Recognize.Result.Match.Title != title {
+		t.Fatal("selecting a history row did not restore the match")
+	}
+	assertNoTesterDiagnostics(t, tt)
+}
+
+// The shadow can cover both probes too. Inspect the opaque surface and
+// the blurred layer separately, independent of their order in the scene.
+func assertOpaquePopover(t *testing.T, tt *ui.Tester, name string, a, b ui.Rect) {
+	t.Helper()
 	scene := tt.Scene()
+	var fill, shadow bool
 	for _, op := range scene.Ops {
-		b := op.Transform.Bounds(op.Rect)
-		if op.Radii[0] > 0 && op.Color.A > 0 && b.W < float32(scene.Width)/2 &&
-			b.Contains(header.Center().X*scene.Scale, header.Center().Y*scene.Scale) &&
-			b.Contains(row.Center().X*scene.Scale, row.Center().Y*scene.Scale) {
-			if op.Color.A != 255 {
-				t.Errorf("history panel alpha %d, want fully opaque", op.Color.A)
-			}
-			return
+		r := op.Transform.Bounds(op.Rect)
+		if op.Radii[0] == 0 || op.Color.A == 0 || r.W >= float32(scene.Width)/2 ||
+			!r.Contains(a.Center().X*scene.Scale, a.Center().Y*scene.Scale) ||
+			!r.Contains(b.Center().X*scene.Scale, b.Center().Y*scene.Scale) {
+			continue
+		}
+		if op.Blur > 0 {
+			shadow = true
+			continue
+		}
+		if fill {
+			continue
+		}
+		fill = true
+		if op.Color.A != 255 {
+			t.Errorf("%s panel alpha %d, want fully opaque", name, op.Color.A)
+		}
+		if op.Border[0] <= 0 || op.BorderColor.A == 0 {
+			t.Errorf("%s is missing the popover outline", name)
 		}
 	}
-	t.Fatal("missing panel around the history row and its header")
+	if !fill || !shadow {
+		t.Errorf("%s popover: painted surface %v, shadow %v", name, fill, shadow)
+	}
 }
 
 // The trailing button must follow the same arc and inset as the field, even
