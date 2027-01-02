@@ -12,6 +12,7 @@ import (
 	"amdl/apps/desktop/internal/testkit"
 	"amdl/internal/client"
 	"amdl/internal/domain"
+	"amdl/internal/themes"
 )
 
 func assertCloseFlightPairsFromFirstMove(t *testing.T, tt *ui.Tester, a *App, wantScreen Screen, wantGrow bool) {
@@ -85,7 +86,16 @@ func TestAlbumReturnFlightPreservedAfterArtistDrillIn(t *testing.T) {
 				TrackCount: 1,
 			}
 
+			activeTheme := tc.themeID
+			if activeTheme == "" {
+				activeTheme = "default"
+			}
 			a, run := demoOver(t, map[string]http.HandlerFunc{
+				"GET /api/v1/themes": func(w http.ResponseWriter, _ *http.Request) {
+					testkit.Reply(w, http.StatusOK, themes.Snapshot{
+						Active: themes.Selection{ThemeID: activeTheme},
+					})
+				},
 				"GET /api/v1/apple-library/albums": appleAlbums([]domain.AppleLibraryItem{libItem}),
 				"GET /api/v1/albums/1707001460": func(w http.ResponseWriter, r *http.Request) {
 					testkit.Reply(w, http.StatusOK, client.Album{
@@ -114,10 +124,7 @@ func TestAlbumReturnFlightPreservedAfterArtistDrillIn(t *testing.T) {
 			a.PageMotion = true
 			a.FlatBackdrop = true
 			s := a.Store
-			run(func() bool { return s.Loaded })
-			if tc.themeID != "" {
-				s.Themes.Active.ThemeID = tc.themeID
-			}
+			run(func() bool { return s.Loaded && s.Themes.Loaded })
 
 			a.Go(ScreenLibrary)
 			tt := ui.NewTester(a.View, 1280, 800)

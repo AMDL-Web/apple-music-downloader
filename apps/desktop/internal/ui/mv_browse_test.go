@@ -530,6 +530,8 @@ func TestMVPreviewOnlyNotHijackedByHistoricalFailedRunOnSnapshotReplay(t *testin
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/mv-new-run":
 			_ = json.NewEncoder(w).Encode(client.DownloadDetail{Job: newRun})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/downloads/mv-new-run/events":
+			<-r.Context().Done()
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}

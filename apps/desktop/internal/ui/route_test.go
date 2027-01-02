@@ -168,7 +168,7 @@ func TestApplyRouteColdStartFetchesDataAfterConnect(t *testing.T) {
 				Downloads: page, Total: total, Limit: len(page), EventCursor: 10,
 				StatusCounts: domain.JobStatusCounts{Total: total, Completed: total},
 			})
-		case "/api/v1/downloads/events":
+		case "/api/v1/downloads/events", "/api/v1/downloads/job_cold_42/events":
 			<-r.Context().Done()
 		case "/api/v1/downloads/job_cold_42":
 			select {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -304,18 +305,61 @@ func TestMigration12ScalesLinearlyOnLargeCleanHistory(t *testing.T) {
 		return path
 	}
 
+	assertLinearPlans := func(t *testing.T, raw *sql.DB) {
+		t.Helper()
+		for _, tc := range []struct {
+			name  string
+			query string
+		}{
+			{
+				name:  "fallbackExists",
+				query: `SELECT EXISTS(SELECT 1 FROM run_events WHERE type = 'codec_fallback' AND item_id <> '' LIMIT 1)`,
+			},
+			{
+				name:  "scanFallbackEvents",
+				query: `SELECT item_id, payload FROM run_events WHERE type = 'codec_fallback' AND item_id <> '' ORDER BY id ASC`,
+			},
+			{
+				name:  "scanCompletedEvents",
+				query: `SELECT item_id, payload FROM run_events WHERE type = 'item_completed' AND item_id <> '' ORDER BY id ASC`,
+			},
+		} {
+			plan := explainPlan(t, raw, tc.query)
+			if !strings.Contains(plan, "idx_run_events_type_id") || strings.Contains(plan, "TEMP B-TREE") {
+				t.Fatalf("%s query plan is not an indexed linear scan via idx_run_events_type_id:\n%s", tc.name, plan)
+			}
+		}
+	}
+
+	migrateV12Only := func(t *testing.T, path string) {
+		t.Helper()
+		raw, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+		raw.SetMaxOpenConns(1)
+		assertLinearPlans(t, raw)
+		if err := migrateWith(context.Background(), raw, 12, migrationEnv{
+			downloadsDir: "/music",
+			now:          time.Date(2026, 11, 8, 0, 0, 0, 0, time.UTC),
+		}); err != nil {
+			t.Fatalf("migrate schema 11 -> 12: %v", err)
+		}
+		if got := userVersion(t, raw); got != 12 {
+			t.Fatalf("user_version after v12 step = %d, want 12", got)
+		}
+	}
+
 	t.Run("zero fallback events short-circuits immediately", func(t *testing.T) {
 		t.Parallel()
 		path := seedCleanHistory(t, false)
-		start := time.Now()
+		migrateV12Only(t, path)
 		store, err := Open(path)
 		if err != nil {
-			t.Fatalf("open schema 11: %v", err)
+			t.Fatalf("open migrated schema 12: %v", err)
 		}
 		defer store.Close()
-		if elapsed := time.Since(start); elapsed > 5*time.Second {
-			t.Fatalf("clean-history migration took %s, expected fast linear migration", elapsed)
-		}
 		if got := userVersion(t, store.db); got != latestSchemaVersion() {
 			t.Fatalf("user_version = %d, want %d", got, latestSchemaVersion())
 		}
@@ -324,15 +368,12 @@ func TestMigration12ScalesLinearlyOnLargeCleanHistory(t *testing.T) {
 	t.Run("large clean history with one fallback backfills linearly", func(t *testing.T) {
 		t.Parallel()
 		path := seedCleanHistory(t, true)
-		start := time.Now()
+		migrateV12Only(t, path)
 		store, err := Open(path)
 		if err != nil {
-			t.Fatalf("open schema 11: %v", err)
+			t.Fatalf("open migrated schema 12: %v", err)
 		}
 		defer store.Close()
-		if elapsed := time.Since(start); elapsed > 5*time.Second {
-			t.Fatalf("mixed-history migration took %s, expected fast linear migration", elapsed)
-		}
 		file, err := store.GetFile(context.Background(), domain.FileKey{
 			OwnerKind: domain.ResourceAlbum, OwnerID: "alb-scale", SongID: "song-unowned", Slot: domain.SlotMain,
 		})

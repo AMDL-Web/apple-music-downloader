@@ -110,6 +110,10 @@ func OpenPath(t testing.TB, opts db.Options) (*db.Store, string) {
 	if err != nil {
 		t.Fatalf("dbtest: open copy: %v", err)
 	}
-	t.Cleanup(func() { _ = store.Close() })
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("dbtest: close store: %v", err)
+		}
+	})
 	return store, path
 }
