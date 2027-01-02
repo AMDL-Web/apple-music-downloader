@@ -131,7 +131,7 @@ func (a *App) recordRow(ref domain.ResourceRef, initial *store.Record, compact f
 			return rowCoverState{url: r.Artwork.URL, pal: pal, color: 1, dim: 0}
 		})
 		a.inScreen(ScreenQueue, func() {
-			a.flySourceCover(cover, from, radiusInner, 1, 0, 0, style.Color{}, func() string { return curRecord().Artwork.URL })
+			a.flySourceCover(cover, from, radiusInner, 1, 0, 0, uikit.LightCoverBorder(), func() string { return curRecord().Artwork.URL })
 		})
 		ui.DynamicOn(a.isPhone, func(phone bool) {
 			if phone {
@@ -385,6 +385,7 @@ func (a *App) rowCover(read func() rowCoverState) ui.Element {
 				Placeholder:     ground,
 				Size:            44,
 				Radius:          radiusInner,
+				Border:          uikit.LightCoverBorder(),
 				Color:           st.color,
 				Dim:             st.dim,
 			}

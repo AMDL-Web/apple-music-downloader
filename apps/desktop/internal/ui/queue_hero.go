@@ -670,7 +670,7 @@ func (a *App) heroCover(curJob func() *store.Job, size float32, compact bool, sh
 	})
 	b.Children(func() {
 		a.inScreen(ScreenQueue, func() {
-			a.flySourceCoverFn(show(), from, radiusCover, nil, nil, func() float32 { return 1 }, func() bool {
+			a.flySourceCoverFn(show(), from, radiusCover, nil, nil, func() float32 { return 1 }, s.Color{}, func() bool {
 				return !compact && a.motionActive(curJob().MotionArtworkURL)
 			}, func() string { return curJob().ArtworkURL })
 		})

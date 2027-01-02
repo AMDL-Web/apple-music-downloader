@@ -59,6 +59,45 @@ func queueWallShadowFixture(t *testing.T, preset string) (*App, *ui.Tester, stri
 	return a, tt, heroJob.ID, wallJob.ID
 }
 
+// The edge visible around a pale thumbnail should also be present when the
+// cover starts moving, and should vanish along with other edges in the dark.
+func TestQueueThumbnailEdgesMatchFlight(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt, _, id := queueWallShadowFixture(t, "")
+	ref := domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-wall"}
+	a.Store.SeedQueue([]store.Record{{Ref: ref, Name: "B-side", ResolvedAt: true, ActivityAt: time.Now()}})
+	a.Sync()
+	tt.SetScale(2)
+	tt.Advance(time.Second)
+	sc := tt.Scene()
+	for _, key := range []string{"wall:" + id, a.recordFrom(ref)} {
+		var source *flightSourceReg
+		for _, reg := range a.fly.sources {
+			if reg.from == key && reg.part == partCover {
+				source = reg
+				break
+			}
+		}
+		if source == nil {
+			t.Fatalf("%s thumbnail not mounted", key)
+		}
+		r := source.el.Bounds()
+		var alpha uint8
+		for _, op := range sc.Ops {
+			b := op.Transform.Bounds(op.Rect)
+			if op.Border[0] == sc.Scale && b.Contains(r.Center().X*sc.Scale, r.Center().Y*sc.Scale) &&
+				abs32(b.W-r.W*sc.Scale) <= 1 && abs32(b.H-r.H*sc.Scale) <= 1 {
+				alpha = op.BorderColor.A
+			}
+		}
+		if alpha == 0 || alpha != lightThemeRef.Resolve(source.border).A || darkThemeRef.Resolve(source.border).A != 0 {
+			t.Errorf("%s at %v: visible edge alpha %d, flight edge light/dark %d/%d", key, r, alpha,
+				lightThemeRef.Resolve(source.border).A, darkThemeRef.Resolve(source.border).A)
+		}
+	}
+}
+
 // TestQueueWallFlightKeepsHeroBackdropShadow ensures that opening and closing a
 // Queue recentWall cover under a wallpaper theme (non-grow flight) keeps
 // Queue's resting Hero cover shadow smoothly tied to the Queue layer's opacity

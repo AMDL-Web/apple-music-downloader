@@ -318,8 +318,9 @@ func (a *App) wallCover(item *ui.Store[wallJobSnap], size float32) {
 		)
 		// A lifted cover's shadow is a hero cover's at its size, which the
 		// page's cover keeps as it leaves.
+		edge := uikit.LightCoverBorder()
 		a.inScreen(ScreenQueue, func() {
-			a.flySourceCoverFn(frame, source, radiusControl, nil, nil, lift.Peek, func() bool {
+			a.flySourceCoverFn(frame, source, radiusControl, nil, nil, lift.Peek, edge, func() bool {
 				return (hover.Peek() || (a.fly.moving && a.fly.from == source)) && a.motionActive(coverMemo.Peek().motionURL)
 			}, func() string { return coverMemo.Peek().artURL })
 		})
@@ -347,6 +348,7 @@ func (a *App) wallCover(item *ui.Store[wallJobSnap], size float32) {
 					Placeholder:     ParsePalette(cv.bg, "", "", "", "").Bg,
 					Size:            size,
 					Radius:          radiusControl,
+					Border:          edge,
 					Color:           1,
 					Video:           video,
 					HoldVideo:       holdMotion,

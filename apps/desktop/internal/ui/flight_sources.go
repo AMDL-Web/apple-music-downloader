@@ -246,7 +246,7 @@ func (a *App) flySourceCover(el ui.Element, from string, radius, tone, dim, shad
 // flySourceCoverFn is flySourceCover whose tone, dim, shadow, motion-video
 // state and artwork URL are read live on each flight frame (for heroes,
 // retained rows and lifted wall covers).
-func (a *App) flySourceCoverFn(el ui.Element, from string, radius float32, toneFn, dimFn, shadowFn func() float32, hasVideoFn func() bool, artFn func() string) {
+func (a *App) flySourceCoverFn(el ui.Element, from string, radius float32, toneFn, dimFn, shadowFn func() float32, border s.Color, hasVideoFn func() bool, artFn func() string) {
 	a.registerSource(&flightSourceReg{
 		el:         el,
 		from:       from,
@@ -257,6 +257,7 @@ func (a *App) flySourceCoverFn(el ui.Element, from string, radius float32, toneF
 		toneFn:     toneFn,
 		dimFn:      dimFn,
 		shadowFn:   shadowFn,
+		border:     border,
 		hasVideoFn: hasVideoFn,
 		artFn:      artFn,
 	})
