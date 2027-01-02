@@ -569,7 +569,7 @@ func (a *App) updateSlot() {
 				if uk.breaking {
 					softBg, iconFg, subFg, ic = adaptiveInk.BadSoft, adaptiveInk.Bad, adaptiveInk.Bad, icWarn
 				}
-				card := ui.ButtonBase().Key("update-prompt").Style(a.sidebarFooterPadding(), style.Gap(uikit.NavItemGap), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).Label(uk.title)
+				card := ui.ButtonBase().Key("update-prompt").Style(a.sidebarCardPadding(), style.Gap(uikit.NavItemGap), style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer)).Label(uk.title)
 				uikit.PaintSideFill(card, softBg, adaptiveInk.Track)
 				card.OnClick(func() {
 					switch {
@@ -605,24 +605,19 @@ func (a *App) updateSlot() {
 	})
 }
 
-func (a *App) sidebarFooterDivider() {
-	ui.Box().Style(
-		style.Height(1),
-		style.Background(adaptiveInk.Line),
-		style.Dynamic(func() style.Attr {
-			if a.sidebarCompact() {
-				return style.Margin(0, uikit.NavItemPadX, 3, uikit.NavItemPadX)
-			}
-			return style.Margin(0, uikit.NavItemPadX, 6, uikit.NavItemPadX)
-		}),
+// Keep the separator out of layout so a mini player or a progress card
+// immediately above the footer doesn't lose vertical space.
+func sidebarFooterDivider() {
+	ui.Box().PassThrough(true).Style(
+		style.Position(style.Absolute), style.Top(0), style.Height(1),
+		style.Left(uikit.NavItemPadX), style.Right(uikit.NavItemPadX), style.Background(adaptiveInk.Line),
 	)
 }
 
 func (a *App) browserDemoCard() {
-	a.sidebarFooterDivider()
 	title := a.BrowserDemo.Title()
 	card := ui.ButtonBase().Key("browser-demo").Label(title).Style(
-		a.sidebarFooterPadding(), style.Gap(uikit.NavItemGap),
+		style.Height(50), style.Padding(0, uikit.NavItemPadX), style.Gap(uikit.NavItemGap),
 		style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
 	)
 	a.registerSidebarFooterFocus(card)
@@ -638,6 +633,7 @@ func (a *App) browserDemoCard() {
 		card.Tooltip(label)
 	}
 	card.Children(func() {
+		sidebarFooterDivider()
 		ui.Icon(icSliders).Style(style.FontSize(uikit.NavIconSize), style.NoShrink(true), style.TextColor(adaptiveInk.Accent))
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(adaptiveInk.Fg), style.SingleLine(true), style.Ellipsis("…"))
@@ -673,9 +669,7 @@ func (a *App) classicConsoleSlot() {
 	})
 }
 
-// serverCard is the sidebar's lightweight footer status entry: bare icon
-// aligned with the navigation column, host title, and an inline status dot
-// with live status text beneath a quiet hairline divider (no nested box-in-box).
+// serverCard opens connection settings, or the account page for a login alert.
 func (a *App) serverCard() {
 	stateMemo := ui.NewMemo(func() serverStatus {
 		_ = a.sig.revConn.Get()
@@ -684,9 +678,8 @@ func (a *App) serverCard() {
 		return a.serverState()
 	})
 	stateFn := stateMemo.Get
-	a.sidebarFooterDivider()
 	card := ui.ButtonBase().Key("server").Style(
-		a.sidebarFooterPadding(), style.Gap(uikit.NavItemGap),
+		a.sidebarCardPadding(), style.Gap(uikit.NavItemGap),
 		style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
 	).
 		Label(locales.SidebarConnectionSettings()).
@@ -712,6 +705,7 @@ func (a *App) serverCard() {
 		}
 	})
 	card.Children(func() {
+		sidebarFooterDivider()
 		ui.Icon(func() *ui.SVG { return stateFn().Icon }).Style(
 			style.FontSize(uikit.NavIconSize), style.NoShrink(true),
 			style.TextColor(func() style.Color {
@@ -747,15 +741,6 @@ func (a *App) serverCard() {
 	})
 }
 
-func (a *App) sidebarFooterPadding() style.Attr {
-	return style.Dynamic(func() style.Attr {
-		if a.sidebarCompact() {
-			return style.Padding(4, uikit.NavItemPadX)
-		}
-		return style.Padding(7, uikit.NavItemPadX)
-	})
-}
-
 // sidebarCompact reports when the window is near its 560 DIP minimum height
 // so the footer cards (connection, update, maintenance) trim vertical padding
 // and keep the worst-case 6-nav + mini-player + 4-card stack inside 560 DIP
@@ -768,9 +753,9 @@ func (a *App) sidebarCompact() bool {
 func (a *App) sidebarCardPadding() style.Attr {
 	return style.Dynamic(func() style.Attr {
 		if a.sidebarCompact() {
-			return style.Padding(4, 10)
+			return style.Padding(4, uikit.NavItemPadX)
 		}
-		return style.Padding(9, 10)
+		return style.Padding(9, uikit.NavItemPadX)
 	})
 }
 
