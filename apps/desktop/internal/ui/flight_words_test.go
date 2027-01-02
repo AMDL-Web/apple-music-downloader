@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"image"
 	"math"
 	"strings"
@@ -340,4 +341,149 @@ func TestWordMorphTitleAndQualityTagZeroPopCJK(t *testing.T) {
 	setTestLocale(t, "zh-Hans")
 	ui.TakeTurn(t)
 	runWordMorphTitleZeroPopCheck(t, "zh-Hans")
+}
+
+// TestHeroTitleTruncatedToFullRevealsMidFlight verifies that a 2-line title
+// truncated on line 2 of the Queue hero ("ACE COMBAT 2\n(Original Soundtra…")
+// yet untruncated on the Album detail page ("ACE COMBAT 2\n(Original Soundtrack)")
+// widens a line-locked copy to full width and hands off to the native detail
+// title at mid-flight (t=0.5) on Open, and hands back at t=0.5 on Close before
+// landing, eliminating the late textSwap (0.88 / 0.12) snap in both directions.
+func TestHeroTitleTruncatedToFullRevealsMidFlight(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+
+	const (
+		albumTitle = "ACE COMBAT 2 (Original Soundtrack)"
+		artistName = "PROJECT ACES & Bandai Namco Game Music"
+	)
+
+	// Derive a window width where Queue hero truncates line 2 ("(Original Soundtra…")
+	// while the wider Detail page fits "(Original Soundtrack)" untruncated across
+	// Linux, macOS, and Windows system fonts.
+	var line2W float32
+	measure := stillTester(func() {
+		line2W = ui.ShapeText("(Original Soundtrack)", displayStyleFor(albumTitle, heroTitle), 0).Width
+	}, 600, 100)
+	measure.Frame()
+	measure.Close()
+	winW := max(float32(940), float32(math.Round(float64(line2W)+620)))
+
+	a, _ := newTestApp(remoteSettings())
+	a.Theme = "light"
+	a.PageMotion = true
+	a.FlatBackdrop = true
+	a.Screen = ScreenQueue
+
+	now := time.Now()
+	started := now.Add(-15 * time.Second)
+	jobID := "j-ac2-title"
+	items := make([]domain.JobItem, 35)
+	for i := range items {
+		items[i] = domain.JobItem{
+			ID: fmt.Sprintf("it-%d", i+1), JobID: jobID, Index: i + 1,
+			Title: fmt.Sprintf("Track %d", i+1), AdamID: fmt.Sprintf("t-%d", i+1),
+			Status: domain.ItemCompleted, Codec: "alac", BitDepth: 16, SampleRate: 44100, FileSize: 20_000_000,
+		}
+	}
+	job := domain.Job{
+		ID: jobID, Type: "album", Status: domain.JobCompleted,
+		Input:        "https://music.apple.com/jp/album/ace-combat-2/1706238852",
+		ResourceKind: domain.ResourceAlbum, ResourceID: "1706238852",
+		Title: albumTitle, ArtistName: artistName,
+		Storefront: "jp", TotalItems: 35, CompletedItems: 35,
+		StartedAt: &started, FinishedAt: &now,
+	}
+	a.Store.ApplySnapshot(client.DownloadList{
+		StatusCounts: domain.JobStatusCounts{Completed: 1, Total: 1},
+		Downloads:    []domain.Job{job},
+	})
+	a.Store.Job(jobID).Items = items
+	a.Sync()
+
+	tt := ui.NewTester(a.View, winW, 800)
+	defer tt.Close()
+	tt.SetScale(2)
+	tt.SetDark(false)
+	for range 6 {
+		tt.Advance(20 * time.Millisecond)
+	}
+
+	a.openingFrom(heroFrom(a.Store.Job(jobID)))
+	a.OpenJob(jobID)
+	a.Store.Search.Album.Status = store.SearchReady
+	a.Store.Search.Album.Album = client.Album{
+		ID: "1706238852", Title: albumTitle, ArtistName: artistName,
+		Storefront: "jp", TrackCount: 35, DiscCount: 1,
+	}
+	a.Sync()
+	tt.Frame()
+
+	sawResizeTitle := false
+	sawOpenMidHandoff := false
+	for step := range 60 {
+		tt.Advance(16 * time.Millisecond)
+		f := &a.fly
+		if !f.moving {
+			if f.q == 1 {
+				break
+			}
+			continue
+		}
+		if f.paired[partTitle] != morphs {
+			continue
+		}
+		if f.texts[partTitle].ResizeTitle {
+			sawResizeTitle = true
+		}
+		tv := f.travel()
+		if tv >= 0.55 && tv < 0.85 {
+			if !f.own[partTitle] {
+				t.Fatalf("open step %d (q=%.4f t=%.4f): truncated-to-full title waited past mid-flight to hand off (own=false, resize=%v)",
+					step, f.q, tv, f.texts[partTitle].ResizeTitle)
+			}
+			sawOpenMidHandoff = true
+		}
+	}
+	if !sawResizeTitle || !sawOpenMidHandoff {
+		t.Fatalf("expected ResizeTitle and mid-flight Open handoff (resize=%v handoff=%v src=%+v dst=%+v)",
+			sawResizeTitle, sawOpenMidHandoff, a.fly.src[partTitle], a.fly.texts[partTitle])
+	}
+	if a.fly.moving || a.fly.q != 1 {
+		t.Fatalf("open did not settle: moving=%v q=%.3f", a.fly.moving, a.fly.q)
+	}
+
+	// Close flight: must keep full destination title above t=0.55 and hand back
+	// to the narrowing copy by t<=0.45 (well before landing at t=0.12).
+	a.Back()
+	a.Sync()
+	tt.Frame()
+	sawCloseMidHandoff := false
+	for step := range 60 {
+		tt.Advance(16 * time.Millisecond)
+		f := &a.fly
+		if !f.moving {
+			if f.q == 0 {
+				break
+			}
+			continue
+		}
+		if f.paired[partTitle] != morphs {
+			continue
+		}
+		tv := f.travel()
+		if tv >= 0.15 && tv <= 0.45 {
+			if f.own[partTitle] {
+				t.Fatalf("close step %d (q=%.4f t=%.4f): title stayed on full destination layer past mid-flight (own=true)",
+					step, f.q, tv)
+			}
+			sawCloseMidHandoff = true
+		}
+	}
+	if !sawCloseMidHandoff {
+		t.Fatal("expected mid-flight Close handoff back to narrowing title copy")
+	}
+	if a.fly.moving || a.fly.q != 0 || a.Screen != ScreenQueue {
+		t.Fatalf("close did not settle on Queue: screen=%v moving=%v q=%.3f", a.Screen, a.fly.moving, a.fly.q)
+	}
 }

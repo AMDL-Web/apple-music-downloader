@@ -409,8 +409,8 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		started := gpuDiffFixedNow.Add(-13 * time.Second)
 		finished := gpuDiffFixedNow
 		const (
-			jobID      = "j-gpu-ac8"
-			albumTitle = "ACE COMBAT 8: Wings of Theve Selected Tracks"
+			jobID      = "j-gpu-ac2"
+			albumTitle = "ACE COMBAT 2 (Original Game Soundtrack)"
 			artistName = "PROJECT ACES & Bandai Namco Game Music"
 		)
 		items := make([]domain.JobItem, 11)
@@ -428,8 +428,8 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		}
 		job := domain.Job{
 			ID: jobID, Type: "album", Status: domain.JobCompleted,
-			Input:        "https://music.apple.com/cn/album/ace-combat-8/1800000001",
-			ResourceKind: domain.ResourceAlbum, ResourceID: "1800000001",
+			Input:        "https://music.apple.com/cn/album/ace-combat-2/1706238852",
+			ResourceKind: domain.ResourceAlbum, ResourceID: "1706238852",
 			Title: albumTitle, ArtistName: artistName,
 			ArtistURL:  "https://music.apple.com/cn/artist/project-aces/1600000001",
 			Storefront: "cn", TotalItems: 11, CompletedItems: 11,
@@ -442,7 +442,7 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		a.Store.Job(jobID).Items = items
 		a.Sync()
 
-		tt := ui.NewTester(a.View, 1280, 800)
+		tt := ui.NewTester(a.View, 1120, 800)
 		gpuDiffConfigureTester(tt, theme, scale, false)
 		for range 4 {
 			tt.Advance(20 * time.Millisecond)
@@ -452,7 +452,7 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		a.OpenJob(jobID)
 		a.Store.Search.Album.Status = store.SearchReady
 		a.Store.Search.Album.Album = client.Album{
-			ID: "1800000001", Title: albumTitle, ArtistName: artistName,
+			ID: "1706238852", Title: albumTitle, ArtistName: artistName,
 			ArtistID: "1600000001", Storefront: "cn", TrackCount: 11, DiscCount: 1,
 			ArtistCredits: []client.ArtistCredit{
 				{ID: "1600000001", Name: "PROJECT ACES"},
@@ -471,8 +471,8 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 
 		sess.capture(tt, gpuDiffCaptureOpts{
 			ID: "queue-hero-artist-flight-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "queue", "roundtrip"},
-			Description: "Desktop 1280x800 Queue hero after truncated-to-full artist Open/Close flight roundtrip",
-			Width:       1280, Height: 800, Theme: theme,
+			Description: "Desktop 1120x800 Queue hero after truncated-to-full title & artist Open/Close flight roundtrip",
+			Width:       1120, Height: 800, Theme: theme,
 		})
 		tt.Close()
 	}

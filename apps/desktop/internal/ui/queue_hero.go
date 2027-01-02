@@ -313,7 +313,8 @@ func (a *App) heroSideOpacity(from string) s.Attr {
 	return ui.LiveOpacity(func() float32 {
 		_ = a.sig.fly.Get()
 		f := &a.fly
-		if !f.moving || f.still || f.from != from || !f.words[partTitle].JoinsLine() {
+		clears := f.words[partTitle].JoinsLine() || (f.paired[partTitle] == morphs && f.texts[partTitle].ResizeTitle)
+		if !f.moving || f.still || f.from != from || !clears {
 			return 1
 		}
 		return 1 - textmorph.Smoothstep(0, crossover+.10, f.q)

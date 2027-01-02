@@ -44,6 +44,8 @@ type FlightText struct {
 	TruncKnown   bool
 	Advance      TextAdvance // native, unellipsized widths, not the column widths
 	ResizeArtist bool        // keep the ellipsis on a single independently sized copy
+	ResizeTitle  bool        // widen a line-locked ellipsized title copy to full by mid-flight
+	Wrapped      string      // explicit newline-locked text for a resizing title copy
 }
 
 type TextAdvance struct{ From, To float32 }

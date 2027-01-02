@@ -13,6 +13,9 @@ type titleWrapKey struct {
 	lines                                    int
 }
 type titleWrap struct {
-	key   titleWrapKey
-	words *wordFlight
+	key     titleWrapKey
+	words   *wordFlight
+	advance textAdvance
+	wrapped string
+	resize  bool
 }

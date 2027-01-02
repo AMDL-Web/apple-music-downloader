@@ -70,10 +70,11 @@ const (
 	// going out, they are gone before the screen under starts to show
 	// (cross), so that no word of the page is left over one of the screen.
 	inParts, outParts = 0.3, 0.72
-	// textSwap is how far from its end of the way a text that morphs
-	// changes from its match's lines to the page's, or back: late, where
-	// the two nearly coincide, and while it still moves.
-	textSwap = 0.12
+	// textSwap is how far from its end of the way a fallback text that morphs
+	// without matched line/advance tracking swaps to the other side's lines:
+	// at mid-flight (0.5) so ellipsis or line-break changes never pop during
+	// the landing deceleration tail.
+	textSwap = 0.5
 	// coverVideoFrom and coverVideoTo bound the sqrt(lead) progress interval
 	// over which a motion cover crossfades toward or from a static source cover.
 	// Using sqrt(t) counteracts the spring's fast initial drop so the crossfade
