@@ -281,8 +281,11 @@ export function jobProgress(job) {
     const working = job.status === 'running' && c.total > 0;
     const live = working ? job.album_progress.in_flight || 0 : 0;
     const fraction = c.total ? clamp01((c.done + live) / c.total) : 0;
+    const percent = working ? Math.min(99, Math.round(fraction * 100)) : 0;
     const text = `${c.done}/${c.total || '—'}`;
-    return { ...c, working, indeterminate: !c.total, fraction, text, aria: `${text} tracks` };
+    let aria = c.total ? `${c.done} of ${c.total} tracks` : `${c.done} of unknown tracks`;
+    if (working) aria += `, ${percent}% done`;
+    return { ...c, working, indeterminate: !c.total, fraction, text, aria };
   }
   const indeterminate = c.total === 0 && Boolean(job) && job.status === 'running';
   const waiting = c.total === 0 && Boolean(job) && job.status === 'queued';

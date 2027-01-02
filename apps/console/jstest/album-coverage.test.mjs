@@ -9,10 +9,13 @@ import { recordMenu, wholeAlbumLink } from '../static/js/lib/queue-rows.js';
 const selection = { id: '10', wanted_all: false, tracks_wanted: 1, tracks_done: 0, release_track_count: 12, in_flight: 0.5 };
 test('album bar advances across the run boundary and never claims completion for unknown releases', () => {
   const job = { type: 'album', title: 'Midnights', artist_name: 'Taylor Swift', total_items: 1, progress: 0.5, status: 'running', album_progress: selection };
-  assert.equal(jobProgress(job).fraction, 0.5 / 12);
+  const liveProg = jobProgress(job);
+  assert.equal(liveProg.fraction, 0.5 / 12);
+  assert.equal(liveProg.aria, '0 of 12 tracks, 4% done');
   assert.equal(progressCells(job).length, 12);
   const settled = { ...job, status: 'completed', progress: 1, album_progress: { ...selection, tracks_done: 1, in_flight: 0 } };
   assert.equal(jobProgress(settled).fraction, 1 / 12);
+  assert.equal(jobProgress(settled).aria, '1 of 12 tracks');
   assert.equal(rowView(settled).sub, 'Taylor Swift · Album');
   assert.ok(rowView(settled).progress);
   assert.match(rowView(settled).view.label, /1 of 12/);
