@@ -382,10 +382,8 @@ type App struct {
 	// it, in the view that does: a render beside the window binds the
 	// field too, which an unaddressed Handle.Focus refuses.
 	focusField bool
-	// suppressReturnSuggest holds the search term whose autocomplete menu
-	// stays closed across an automatic return-to-Home field focus (e.g. Back
-	// from an album), cleared on any query edit, blur, or intentional focus.
-	suppressReturnSuggest string
+	// restoredQuery is consumed by the first suggestion request after Back.
+	restoredQuery         string
 	set                   settingsForm
 	mobileSettingsPending string
 	su                    setupForm
@@ -838,7 +836,6 @@ func (a *App) enterScreenNow(s Screen, focusHome bool) {
 	if s == ScreenHome && focusHome {
 		a.requestFieldFocus()
 	} else if s == ScreenHome {
-		a.suppressReturnSuggest = ""
 		a.focusField = false
 	}
 	if s == ScreenSettings && a.Settings.Mode == "" && !a.set.PinSet {
@@ -875,7 +872,6 @@ func (a *App) goHomeRoot(focusHome bool) {
 	if focusHome {
 		a.requestFieldFocus()
 	} else {
-		a.suppressReturnSuggest = ""
 		a.focusField = false
 	}
 	a.Sync()
@@ -1081,15 +1077,13 @@ func (a *App) Back() {
 		if ret.hitKey != "" && keyed {
 			a.searchSel = ret.hitKey
 			a.searchKeyed = true
-			a.suppressReturnSuggest = ""
 			a.focusField = false
 			retCopy := detailReturnTarget{hitKey: ret.hitKey, artistLayer: ret.artistLayer, keyed: true, seq: a.inputSeq}
 			a.pendingDetailReturn = &retCopy
 			a.pendingDetailReturnTo = ScreenHome
 		} else if a.autoFocusHome() {
-			a.requestFieldFocusOnReturn()
+			a.focusSearchField(a.Store.Search.Term)
 		} else {
-			a.suppressReturnSuggest = ""
 			a.focusField = false
 		}
 	}

@@ -2067,27 +2067,13 @@ func (a *App) keyedRing() bool {
 // requestFieldFocus moves keyboard focus to home's search field and clears
 // competing search-bar/grid focus flags.
 func (a *App) requestFieldFocus() {
-	a.suppressReturnSuggest = ""
-	a.focusField = true
-	a.focusGrid = false
-	a.focusTabs = false
-	a.focusArtistBack = false
-	a.tabsKeyed = false
-	a.backKeyed = false
-	a.Sync()
+	a.focusSearchField("")
 }
 
-// requestFieldFocusOnReturn focuses home's search field when returning from a
-// detail page without automatically reopening suggestions for an unchanged term.
-func (a *App) requestFieldFocusOnReturn() {
-	term := ""
-	if a.Store != nil {
-		term = ui.Untrack(func() string {
-			t, _ := a.searchText()
-			return t
-		})
-	}
-	a.suppressReturnSuggest = term
+// Back restores the keyboard to an existing query. Only the next focus
+// should skip suggestions, and only if the query still matches the results.
+func (a *App) focusSearchField(restoredQuery string) {
+	a.restoredQuery = restoredQuery
 	a.focusField = true
 	a.focusGrid = false
 	a.focusTabs = false

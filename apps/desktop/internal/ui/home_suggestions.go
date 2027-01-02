@@ -112,22 +112,16 @@ func (a *App) fieldSuggestions(in *ui.TextAreaElement, height func() float32) {
 			a.cancelSuggestions()
 			a.cancelSuggestions = nil
 		}
-		if q.term == "" || q.term == committed {
+		restored := prev.term == "" && q.term == a.restoredQuery
+		if q.term != "" {
+			a.restoredQuery = ""
+		}
+		if q.term == "" || q.term == committed || restored {
 			committed = ""
 			if menu.Peek() != nil {
 				menu.Set(nil)
 			}
 			return
-		}
-		if a.suppressReturnSuggest != "" {
-			suppressed := a.suppressReturnSuggest
-			a.suppressReturnSuggest = ""
-			if q.term == suppressed && prev.term == "" {
-				if menu.Peek() != nil {
-					menu.Set(nil)
-				}
-				return
-			}
 		}
 		if prev.term != "" && (q.region != prev.region || q.conn != prev.conn) {
 			if menu.Peek() != nil {
