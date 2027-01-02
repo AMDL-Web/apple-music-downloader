@@ -464,6 +464,19 @@ func (a *App) appleList() {
 		}
 	}
 
+	filterOrPeriod := func() {
+		ui.DynamicOn(a.isLibraryReplayTracked, func(inReplay bool) {
+			if inReplay {
+				a.replayPeriodSelect()
+				return
+			}
+			// A filter with no matches is still an active input. Only hide
+			// the idle field once the collection is known to be empty.
+			ui.Show(func() bool {
+				return curFilter() != "" || curState() != "empty"
+			}, func() { a.appleFilterFieldWith(curFilter, filterCache) })
+		})
+	}
 	ui.DynamicOn(a.isPhone, func(phone bool) {
 		appleTabs := []string{
 			locales.SearchGroupAlbums(),
@@ -483,13 +496,7 @@ func (a *App) appleList() {
 					})
 				}).Style(style.Width(style.Fill))
 				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
-					ui.DynamicOn(a.isLibraryReplayTracked, func(inReplay bool) {
-						if inReplay {
-							a.replayPeriodSelect()
-							return
-						}
-						a.appleFilterFieldWith(curFilter, filterCache)
-					})
+					filterOrPeriod()
 					a.appleAccounts()
 				})
 			})
@@ -498,13 +505,7 @@ func (a *App) appleList() {
 		ui.Row().Style(style.Padding(0, libraryPadX, 10, libraryPadX), style.ZIndex(1), style.Gap(8), style.Align(style.Center)).Children(func() {
 			uikit.Segmented("apple", f.appleSig, appleTabs, nil)
 			ui.Spacer()
-			ui.DynamicOn(a.isLibraryReplayTracked, func(inReplay bool) {
-				if inReplay {
-					a.replayPeriodSelect()
-					return
-				}
-				a.appleFilterFieldWith(curFilter, filterCache)
-			})
+			filterOrPeriod()
 			a.appleAccounts()
 		})
 	})

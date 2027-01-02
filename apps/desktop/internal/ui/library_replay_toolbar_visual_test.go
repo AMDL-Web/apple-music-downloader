@@ -144,6 +144,34 @@ func TestLibraryFilterCapsuleFocusRingAndZeroJitter(t *testing.T) {
 	}
 }
 
+func TestLibraryFilterFollowsCollectionNotMatchingCount(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt, _ := bulkApp(t, 2, 1280)
+	defer tt.Close()
+	field := locales.LibraryFilterAlbums()
+	tt.ClickAt(visibleTarget(t, tt, ui.RoleTextField, field).Center())
+	tt.Type("unmatched")
+	tt.Frame()
+	visibleTarget(t, tt, ui.RoleButton, locales.LibraryClearFilter())
+	// Keep the escape route even if the library empties during filtering.
+	list := &a.Store.Library.Apple
+	saved := *list
+	list.Items, list.Total = nil, 0
+	bumpSignal(a.sig.revLibrary)
+	tt.Frame()
+	clear := visibleTarget(t, tt, ui.RoleButton, locales.LibraryClearFilter())
+	tt.ClickAt(clear.Center())
+	tt.Frame()
+	if n, ok := tt.AccessByRole(ui.RoleTextField, field); ok && !n.Offscreen {
+		t.Error("empty library with no query should not offer filtering")
+	}
+	*list = saved
+	bumpSignal(a.sig.revLibrary)
+	tt.Frame()
+	visibleTarget(t, tt, ui.RoleTextField, field)
+}
+
 func TestReplayPeriodSelectCapsule(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
