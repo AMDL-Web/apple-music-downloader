@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { validTurnstileSiteKey } from "./runtime-config.mjs";
 import {
   DEFAULT_ALLOWED_HOSTS,
   DEFAULT_ALLOWED_ORIGINS,
@@ -205,6 +206,10 @@ export function validateInstanceConfig(raw) {
     }
     wrapperUrl = parsed.href.replace(/\/+$/, "");
   }
+  const { turnstileSiteKey = "" } = raw;
+  if (!validTurnstileSiteKey(turnstileSiteKey)) {
+    fail("turnstileSiteKey must be empty or contain 8–128 letters, digits, underscores or hyphens");
+  }
   const defaultTheme = typeof raw.defaultTheme === "string" ? raw.defaultTheme.trim() : "";
   if (defaultTheme && !BUILTIN_THEMES.includes(defaultTheme)) {
     fail(`Unknown defaultTheme: ${defaultTheme}`);
@@ -240,6 +245,7 @@ export function validateInstanceConfig(raw) {
     onboarding,
     channels,
     wrapperUrl,
+    turnstileSiteKey,
     wrapperRateLimit,
     defaultTheme,
     defaultAtmos,
@@ -271,6 +277,7 @@ export function loadInstanceConfig({ profile = "", configPath = "" } = {}) {
     if (process.env.AMDL_WEB_UPSTREAM_ORIGIN !== undefined) parsed.upstreamOrigin = process.env.AMDL_WEB_UPSTREAM_ORIGIN.trim();
     if (process.env.AMDL_WEB_ZONE !== undefined) parsed.zone = process.env.AMDL_WEB_ZONE.trim();
     if (process.env.AMDL_WEB_ORIGIN !== undefined) parsed.origin = process.env.AMDL_WEB_ORIGIN.trim();
+    if (process.env.AMDL_TURNSTILE_SITE_KEY !== undefined) parsed.turnstileSiteKey = process.env.AMDL_TURNSTILE_SITE_KEY;
   }
   return validateInstanceConfig(parsed);
 }

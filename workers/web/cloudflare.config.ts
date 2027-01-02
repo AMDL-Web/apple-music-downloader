@@ -40,6 +40,7 @@ const runtimeConfig = {
   onboarding: cfg.onboarding,
   channels: cfg.channels,
   wrapperUrl: cfg.wrapperUrl,
+  turnstileSiteKey: cfg.turnstileSiteKey,
   wrapperRateLimit: cfg.wrapperRateLimit,
   defaultTheme: cfg.defaultTheme,
   defaultAtmos: cfg.defaultAtmos,

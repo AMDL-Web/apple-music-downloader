@@ -10,6 +10,7 @@
   "onboarding": "none",
   "channels": ["stable"],
   "wrapperUrl": "",
+  "turnstileSiteKey": "",
   "wrapperRateLimit": null,
   "defaultTheme": "album-glass",
   "defaultAtmos": "",

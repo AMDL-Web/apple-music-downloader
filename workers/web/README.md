@@ -34,6 +34,7 @@ Your one-click deployment starts with clean `stable`-channel defaults from `wran
 | `AMDL_DEFAULT_ATMOS` | `""` | Initial Dolby Atmos playback mode before the user saves playback preferences (`""`/`off`, `ec3`, `headphones`, `speakers`). |
 | `AMDL_UPSTREAM_ORIGIN` | `https://demo.amdl.dev` | Upstream AMDL build origin (`http(s)://host`, no path). Set to `""` only when using your own bound `BUILDS` R2 bucket. |
 | `AMDL_WRAPPER_URL` | `""` | Optional credential-free `http(s)://` URL of a remote decryption wrapper seeded once on fresh browser DB init. |
+| `AMDL_TURNSTILE_SITE_KEY` | `""` | Optional public Turnstile sitekey for a same-origin wrapper with demo session support. Leave empty to disable. |
 | `AMDL_REPO_URL` | `""` | Optional repository URL to display a GitHub link button on the launcher. |
 | `AMDL_ONBOARDING` | `none` | `"none"` (concise single-step launcher) or `"privacy"` (4-step walkthrough). |
 | `AMDL_WRAPPER_RATE_LIMIT` | `""` | Optional total requests/second limit (`0`–`1000`, `0` = unlimited) for the remote decryption backend, seeded once on fresh browser DB init (AMDL defaults to `5`). |
@@ -88,6 +89,7 @@ Copy `profiles/self-hosted.json` to `my-instance.json`, set `bucket` to your R2 
     "stable": 7200
   },
   "wrapperUrl": "",
+  "turnstileSiteKey": "",
   "wrapperRateLimit": null,
   "defaultTheme": "album-glass",
   "wisp": {
@@ -128,6 +130,7 @@ Both `workers/web/cloudflare.config.ts` and `workers/web/publish.mjs` validate t
 - **`bucket` / `upstreamOrigin`:** At least one must be set. When `bucket` is empty, `cloudflare.config.ts` omits the R2 binding entirely.
 - **`origin` & `zone`:** Must be set together (enables custom domain binding, disables `workers.dev`, sets `PAGE_CACHE_TTL=31536000`, and enables active edge cache purge) or both left `""` (`PAGE_CACHE_TTL=60`).
 - **`updateCheckIntervals`:** Optional per-channel background check intervals in seconds (integer `>= 60`; defaults `{ stable: 7200, rc: 1800, main: 900 }`).
+- **`turnstileSiteKey`** enables Turnstile for a same-origin `wrapperUrl` such as `https://amdl.example.com/wrapper`. The wrapper must serve `POST /wrapper/_session`, verify the `demo-wrapper` action and issue the anti-abuse session cookie. Keep the secret key on that service. The browser shares only the public signing key and keeps the private key in memory. Deploy a compatible app build before setting the public sitekey in the profile or via `AMDL_TURNSTILE_SITE_KEY`.
 - **`seedConfig`:** Optional portable export (`{ "schema": 1, "config": { ... } }`) applied once on fresh browser DB init (never overwrites saved user settings). Allowed sections: `catalog`, `download`, `library_sync`, `apple_library`. Blocked keys/sections (`server`, `database`, `wrapper`, `simulate`, `logging`, `tools`, `catalog.proxy`, `download.downloads_dir`, `download.temp_dir`, `download.media_cdn_ip`, `download.artist_separator`) fail validation.
 - **Deploy-time env overrides:** `AMDL_WEB_CONFIG`, `AMDL_WEB_PROFILE`, `AMDL_WEB_WORKER`, `AMDL_WEB_DOMAIN`, `AMDL_WEB_BUCKET`, `AMDL_WEB_UPSTREAM_ORIGIN`, `AMDL_WEB_ORIGIN`, `AMDL_WEB_ZONE`, plus `GITHUB_TOKEN` for `publish-release`.
 

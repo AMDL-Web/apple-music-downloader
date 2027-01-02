@@ -11,11 +11,102 @@
   var booted = false;
   var activeCacheName = "";
   var activeCacheKey = "";
+  var refreshSeq = 0;
+  var pendingRefreshes = new Map();
 
   function post(message, transfer) {
     (commandPort || self).postMessage(message, transfer || []);
   }
   self.__amdlWorkerPost = post;
+
+  function refreshSession(startedAt, signal) {
+    return new Promise(function (resolve) {
+      var seq = ++refreshSeq;
+      // Allow for script load, interactive verification and the session POST.
+      var timer = setTimeout(cancel, 90000);
+      function finish(ok) {
+        clearTimeout(timer);
+        pendingRefreshes.delete(seq);
+        signal.removeEventListener("abort", cancel);
+        resolve(ok);
+      }
+      function cancel() { finish(false); }
+      if (signal.aborted) return cancel();
+      signal.addEventListener("abort", cancel, { once: true });
+      pendingRefreshes.set(seq, finish);
+      try {
+        post({ type: "demo-session-refresh", seq: seq, startedAt: startedAt, reason: "401" });
+      } catch (_) {
+        cancel();
+      }
+    });
+  }
+
+  function base64url(bytes) {
+    return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }
+
+  function installDemoFetch(cfg) {
+    if (!cfg.wrapperUrl || !(cfg.demoSession || cfg.dpopPrivateKey)) return;
+    var wrapper;
+    try { wrapper = new URL(cfg.wrapperUrl); } catch (_) { return; }
+    if (wrapper.origin !== self.location.origin || !/^https?:$/.test(wrapper.protocol) ||
+        wrapper.username || wrapper.password || wrapper.search || wrapper.hash) return;
+
+    var prefix = wrapper.pathname.replace(/\/+$/, "");
+    var nativeFetch = self.fetch.bind(self);
+    var serverClockOffsetSec = 0;
+    var encoder = new TextEncoder();
+
+    async function send(request, url) {
+      if (cfg.dpopPrivateKey) {
+        var ts = Math.floor(Date.now() / 1000) + serverClockOffsetSec;
+        var nonce = base64url(self.crypto.getRandomValues(new Uint8Array(16)));
+        var payload = ["v1", request.method.toUpperCase(), url.pathname + url.search, ts, nonce].join("\n");
+        var signature = await self.crypto.subtle.sign(
+          { name: "ECDSA", hash: "SHA-256" }, cfg.dpopPrivateKey, encoder.encode(payload)
+        );
+        request.headers.set("X-Demo-Proof", ["v1", ts, nonce, base64url(new Uint8Array(signature))].join("."));
+      }
+      return nativeFetch(request);
+    }
+
+    self.fetch = async function (input, init) {
+      var isRequest = input instanceof Request;
+      var url = new URL(isRequest ? input.url : input, self.location.href);
+      var path = url.pathname;
+      if (url.origin !== wrapper.origin || url.protocol !== wrapper.protocol ||
+          (path !== prefix && !path.startsWith(prefix + "/")) || path.startsWith("/build/") ||
+          /^\/(?:_session|admin|_admin)(?:\/|$)/.test(path.slice(prefix.length)) ||
+          (isRequest && input.headers.has("Authorization")) || new Headers(init?.headers).has("Authorization")) {
+        return nativeFetch(input, init);
+      }
+
+      var startedAt = Date.now();
+      // Normalize before the first await so callers can reuse their buffers.
+      // Clone before fetch consumes the body, including Request stream bodies.
+      var request = new Request(isRequest ? input : url.href, init);
+      var retry = request.clone();
+      try {
+        var response = await send(request, url);
+        if (response.status !== 401) return response;
+        var reason = response.headers.get("X-Demo-Auth");
+        if (reason === "dpop-clock-skew" && cfg.dpopPrivateKey) {
+          var raw = response.headers.get("X-Server-Time");
+          if (!/^-?\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) return response;
+          serverClockOffsetSec = Number(raw) - Math.floor(Date.now() / 1000);
+        } else if (reason === "refresh" && cfg.demoSession) {
+          if (!await refreshSession(startedAt, request.signal)) return response;
+        } else {
+          return response;
+        }
+        response.body?.cancel().catch(function () {});
+        return await send(retry, url);
+      } finally {
+        if (retry.body && !retry.bodyUsed) retry.body.cancel().catch(function () {});
+      }
+    };
+  }
 
   function fail(err) {
     if (activeCacheName && activeCacheKey && typeof caches !== "undefined") {
@@ -59,6 +150,11 @@
       commandPort.onmessage = function (event) { dispatch(event && event.data); };
       commandPort.start();
       boot(message).catch(fail);
+      return;
+    }
+    if (message.type === "demo-session-refreshed") {
+      var finish = pendingRefreshes.get(message.seq);
+      if (finish) finish(message.ok === true);
       return;
     }
     if (message.type === "fs-set-dir" || message.type === "fs-download-job" ||
@@ -139,6 +235,7 @@
   }
 
   async function boot(cfg) {
+    installDemoFetch(cfg);
     activeCacheName = cfg.cacheName || "";
     activeCacheKey = cfg.backendCacheKey || "";
     if (cfg.database) {

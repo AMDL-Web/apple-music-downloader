@@ -261,8 +261,24 @@
     showError(workerFatal);
   }
 
+  async function refreshDemoSession(msg) {
+    var reply = { type: "demo-session-refreshed", seq: msg.seq, ok: false, error: "" };
+    try {
+      var result = await window.__amdlDemo.refreshWrapperSession({ startedAt: msg.startedAt, reason: msg.reason });
+      reply.ok = result?.ok === true;
+      reply.error = String(result?.error || "");
+    } catch (err) {
+      reply.error = String(err?.message || err);
+    }
+    if (port) port.postMessage(reply);
+  }
+
   function handleWorkerMessage(msg) {
     if (!msg || typeof msg !== "object") return;
+    if (msg.type === "demo-session-refresh") {
+      void refreshDemoSession(msg);
+      return;
+    }
     if (msg.type === "backend-progress") {
       workerLoaded = msg.loaded || 0;
       if (msg.total) workerTotal = msg.total;
@@ -515,6 +531,8 @@
       backendCacheKey: demo && demo.backendCacheKey ? demo.backendCacheKey : "",
       seedConfig: demo && demo.seedConfig ? JSON.stringify(demo.seedConfig) : "",
       wrapperUrl: demo && typeof demo.wrapperUrl === "string" ? demo.wrapperUrl : "",
+      dpopPrivateKey: demo?.dpopPrivateKey || null,
+      demoSession: Boolean(demo && typeof demo.refreshWrapperSession === "function"),
       wrapperRateLimit: demo && typeof demo.wrapperRateLimit === "number" ? demo.wrapperRateLimit : null,
       defaultTheme: demo && typeof demo.defaultTheme === "string" ? demo.defaultTheme : "",
       dirHandle: dir.handle || null,

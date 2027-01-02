@@ -66,6 +66,12 @@ function normalizeUpstreamBuilds(list) {
   return live;
 }
 
+function pageCSP(turnstile) {
+  const challenge = turnstile ? " https://challenges.cloudflare.com" : "";
+  const frame = turnstile ? ` frame-src 'self'${challenge};` : "";
+  return `default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://static.cloudflareinsights.com${challenge};${frame} style-src 'self' 'unsafe-inline'; connect-src 'self' wss: https: http://localhost:* http://127.0.0.1:*; worker-src 'self' blob:; img-src 'self' https: data: blob:; media-src 'self' https: blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'`;
+}
+
 export const pageHeaders = {
   "Content-Type": "text/html; charset=utf-8",
   // Edge cache holds SSR pages per locale and is invalidated both by active
@@ -76,7 +82,7 @@ export const pageHeaders = {
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
   "X-Frame-Options": "DENY",
-  "Content-Security-Policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; connect-src 'self' wss: https: http://localhost:* http://127.0.0.1:*; worker-src 'self' blob:; img-src 'self' https: data: blob:; media-src 'self' https: blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'",
+  "Content-Security-Policy": pageCSP(false),
 };
 
 export const unavailable = (status = 404) =>
@@ -372,6 +378,7 @@ export async function serveBuild(request, bucket, cache, ctx, options = {}) {
       byteLen = Number(cached.headers.get("X-Demo-Bytes") || cached.headers.get("Content-Length") || 0) || 0;
     }
     const headers = new Headers(pageHeaders);
+    if (instance?.turnstileSiteKey) headers.set("Content-Security-Policy", pageCSP(true));
     const etag = cached.headers.get("ETag");
     if (etag) headers.set("ETag", etag);
     headers.set("X-Demo-Cache", cacheStatus);
