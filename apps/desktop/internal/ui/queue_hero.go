@@ -431,9 +431,6 @@ func (a *App) heroNames(curJob func() *store.Job, kickerFn func() string, hc her
 		})
 	}
 	renderTags := func(wrap bool) {
-		if curJob().ResourceKind == domain.ResourceAlbum && curJob().ArtistName != "" {
-			metaTextFn(func() string { return "· " + locales.KindAlbum() }, heroBy).Style(s.TextColor(hc.meta.Get), s.SingleLine(true), s.NoShrink(true))
-		}
 		if curJob().IsMusicVideo() {
 			trail := metaTextFn(func() string {
 				_ = a.sig.revJobStatus.Get()
