@@ -398,6 +398,85 @@ func runGPUDiffDeepCoverageSuites(sess *gpuDiffSession, theme string) {
 		tt.Close()
 	}
 
+	// D3. Queue hero truncated-to-full artist flight roundtrip (flight.go, flight_text.go, flight_copies.go)
+	if sess.wantSuite("desktop", []string{"core", "queue", "album", "roundtrip"}, "queue-hero-artist-flight-1280") {
+		a, _ := newTestApp(remoteSettings())
+		a.Theme = theme
+		a.PageMotion = true
+		a.FlatBackdrop = true
+		a.Screen = ScreenQueue
+
+		started := gpuDiffFixedNow.Add(-13 * time.Second)
+		finished := gpuDiffFixedNow
+		const (
+			jobID      = "j-gpu-ac2"
+			albumTitle = "ACE COMBAT 2 (Original Game Soundtrack)"
+			artistName = "PROJECT ACES & Bandai Namco Game Music"
+		)
+		items := make([]domain.JobItem, 11)
+		for i := range items {
+			it := domain.JobItem{
+				ID: fmt.Sprintf("it-%d", i+1), JobID: jobID, Index: i + 1,
+				Title: fmt.Sprintf("Track %d", i+1), AdamID: fmt.Sprintf("t-%d", i+1),
+				Status: domain.ItemCompleted, DurationMS: 220_000,
+				Codec: "alac", BitDepth: 16, SampleRate: 44100, FileSize: 39_000_000,
+			}
+			if i == 10 {
+				it.ALACDamage = &domain.ALACDamage{DamagedEscapeFrames: 1}
+			}
+			items[i] = it
+		}
+		job := domain.Job{
+			ID: jobID, Type: "album", Status: domain.JobCompleted,
+			Input:        "https://music.apple.com/cn/album/ace-combat-2/1706238852",
+			ResourceKind: domain.ResourceAlbum, ResourceID: "1706238852",
+			Title: albumTitle, ArtistName: artistName,
+			ArtistURL:  "https://music.apple.com/cn/artist/project-aces/1600000001",
+			Storefront: "cn", TotalItems: 11, CompletedItems: 11,
+			StartedAt: &started, FinishedAt: &finished,
+		}
+		a.Store.ApplySnapshot(client.DownloadList{
+			StatusCounts: domain.JobStatusCounts{Completed: 1, Total: 1},
+			Downloads:    []domain.Job{job},
+		})
+		a.Store.Job(jobID).Items = items
+		a.Sync()
+
+		tt := ui.NewTester(a.View, 1120, 800)
+		gpuDiffConfigureTester(tt, theme, scale, false)
+		for range 4 {
+			tt.Advance(20 * time.Millisecond)
+		}
+
+		a.openingFrom(heroFrom(a.Store.Job(jobID)))
+		a.OpenJob(jobID)
+		a.Store.Search.Album.Status = store.SearchReady
+		a.Store.Search.Album.Album = client.Album{
+			ID: "1706238852", Title: albumTitle, ArtistName: artistName,
+			ArtistID: "1600000001", Storefront: "cn", TrackCount: 11, DiscCount: 1,
+			ArtistCredits: []client.ArtistCredit{
+				{ID: "1600000001", Name: "PROJECT ACES"},
+				{ID: "1600000002", Name: "Bandai Namco Game Music"},
+			},
+		}
+		a.Sync()
+		tt.Frame()
+		stepFlightToRest(tt, func() bool { return a.fly.moving }, func() float32 { return a.fly.q })
+
+		a.Back()
+		a.Sync()
+		tt.Frame()
+		stepFlightToRest(tt, func() bool { return a.fly.moving }, func() float32 { return a.fly.q })
+		tt.Frame()
+
+		sess.capture(tt, gpuDiffCaptureOpts{
+			ID: "queue-hero-artist-flight-1280", Group: "desktop", Kind: "screen", Tags: []string{"core", "queue", "roundtrip"},
+			Description: "Desktop 1120x800 Queue hero after truncated-to-full title & artist Open/Close flight roundtrip",
+			Width:       1120, Height: 800, Theme: theme,
+		})
+		tt.Close()
+	}
+
 	// E. Catalog Album + Download Options Modal (page.go, album.go, download.go)
 	if sess.wantSuite("desktop", []string{"core", "album", "modals", "actions", "hover"}, "catalog-album-1280", "catalog-album-download-modal-1280", "catalog-album-replace-1280", "album-detail-track-hover-1280", "album-detail-track-rest-1280") {
 		// The running album replays its timestamped queue event separately

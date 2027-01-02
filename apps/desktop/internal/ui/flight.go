@@ -70,10 +70,11 @@ const (
 	// going out, they are gone before the screen under starts to show
 	// (cross), so that no word of the page is left over one of the screen.
 	inParts, outParts = 0.3, 0.72
-	// textSwap is how far from its end of the way a text that morphs
-	// changes from its match's lines to the page's, or back: late, where
-	// the two nearly coincide, and while it still moves.
-	textSwap = 0.12
+	// textSwap is how far from its end of the way a fallback text that morphs
+	// without matched line/advance tracking swaps to the other side's lines:
+	// at mid-flight (0.5) so ellipsis or line-break changes never pop during
+	// the landing deceleration tail.
+	textSwap = 0.5
 	// coverVideoFrom and coverVideoTo bound the sqrt(lead) progress interval
 	// over which a motion cover crossfades toward or from a static source cover.
 	// Using sqrt(t) counteracts the spring's fast initial drop so the crossfade
@@ -1107,6 +1108,35 @@ func (f *flight) tagExpand() float32 {
 	return textmorph.TagMorphExpand(f.src[partTag].Box.W, f.tag.box.W, f.travel())
 }
 
+// tagPos returns the live window coordinates of a morphing quality tag. When a
+// same-row artist widens ahead of linear travel to finish un-ellipsizing by
+// mid-flight (or stays full through mid-flight before narrowing), keep the tag
+// smoothly spaced beside the artist's live right edge so they never collide.
+func (f *flight) tagPos() (float32, float32) {
+	src, dst := f.src[partTag].Box, f.tag.box
+	t := f.travel()
+	x := textmorph.Lerp(src.X, dst.X, t)
+	y := textmorph.Lerp(src.Y, dst.Y, t)
+	if f.paired[partArtist] == morphs && f.src[partArtist].Ok && f.texts[partArtist].Box.W > 0 {
+		srcA, dstA := f.src[partArtist], f.texts[partArtist]
+		sameSrcRow := math.Abs(float64((src.Y+src.H/2)-(srcA.Box.Y+srcA.Box.H/2))) <= float64(max(srcA.Box.H, src.H))*0.6 &&
+			src.X >= srcA.Box.X+srcA.Box.W-1
+		sameDstRow := math.Abs(float64((dst.Y+dst.H/2)-(dstA.Box.Y+dstA.Box.H/2))) <= float64(max(dstA.Box.H, dst.H))*0.6 &&
+			dst.X >= dstA.Box.X+dstA.Box.W-1
+		if sameSrcRow && sameDstRow {
+			if visW, ok := artistExpandedVisualWidth(srcA, dstA, t); ok {
+				g0 := src.X - (srcA.Box.X + srcA.Box.W)
+				g1 := dst.X - (dstA.Box.X + dstA.Box.W)
+				clearX := textmorph.Lerp(srcA.Box.X, dstA.Box.X, t) + visW + textmorph.Lerp(g0, g1, t)
+				if clearX > x {
+					x = clearX
+				}
+			}
+		}
+	}
+	return x, y
+}
+
 // pillPos returns the live window coordinates of a flying shared trailing pill
 // (partALAC or partFallback), gliding linearly between its hero and page rects
 // while clamping strictly clear of the morphing quality tag (and any preceding
@@ -1117,7 +1147,8 @@ func (f *flight) pillPos(part flightPart) (float32, float32) {
 	x := textmorph.Lerp(src.X, dst.X, t)
 	y := textmorph.Lerp(src.Y, dst.Y, t)
 	if f.paired[partTag] == morphs && f.src[partTag].Ok && f.tag.box.W > 0 {
-		tagRight := textmorph.Lerp(f.src[partTag].Box.X, f.tag.box.X, t) + textmorph.Lerp(f.src[partTag].Box.W, f.tag.box.W, f.tagExpand())
+		tx, _ := f.tagPos()
+		tagRight := tx + textmorph.Lerp(f.src[partTag].Box.W, f.tag.box.W, f.tagExpand())
 		minX := tagRight + 10
 		if part == partFallback && f.paired[partALAC] == flies && f.src[partALAC].Ok && f.pills[partALAC].box.W > 0 {
 			alacX, _ := f.pillPos(partALAC)
@@ -1147,8 +1178,9 @@ func (f *flight) heroAnchorDelta(parts ...flightPart) (float32, float32, bool) {
 				continue
 			}
 			src, dst := f.src[partTag].Box, f.tag.box
-			curRight := textmorph.Lerp(src.X, dst.X, t) + textmorph.Lerp(src.W, dst.W, f.tagExpand())
-			return curRight - (src.X + src.W), textmorph.Lerp(src.Y, dst.Y, t) - src.Y, true
+			tx, ty := f.tagPos()
+			curRight := tx + textmorph.Lerp(src.W, dst.W, f.tagExpand())
+			return curRight - (src.X + src.W), ty - src.Y, true
 		case partALAC, partFallback:
 			if f.paired[p] != flies || !f.src[p].Ok || f.src[p].Box.W <= 0 || f.pills[p].box.W <= 0 {
 				continue

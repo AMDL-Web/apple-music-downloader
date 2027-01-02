@@ -106,13 +106,13 @@ func (a *App) flightCopies() {
 					style.Position(style.Absolute),
 					style.Left(func() style.Length {
 						_ = a.sig.fly.Get()
-						o, t := origin(), f.travel()
-						return style.Offset(textmorph.Lerp(f.src[partTag].Box.X, f.tag.box.X, t) - o.X)
+						tx, _ := f.tagPos()
+						return style.Offset(tx - origin().X)
 					}),
 					style.Top(func() style.Length {
 						_ = a.sig.fly.Get()
-						o, t := origin(), f.travel()
-						return style.Offset(textmorph.Lerp(f.src[partTag].Box.Y, f.tag.box.Y, t) - o.Y)
+						_, ty := f.tagPos()
+						return style.Offset(ty - origin().Y)
 					}),
 					style.Width(func() style.Length {
 						_ = a.sig.fly.Get()
@@ -328,6 +328,7 @@ func (a *App) flightCopies() {
 					mode    int // 0=none, 1=words, 2=single
 					from    string
 					text    string
+					wrapped string
 					words   int
 					srcSize float32
 					dstSize float32
@@ -354,6 +355,9 @@ func (a *App) flightCopies() {
 					if part == partArtist {
 						tk.srcSize = f.src[part].Size
 						tk.dstSize = f.texts[part].Size
+					} else if part == partTitle {
+						tk.wrapped = f.texts[part].Wrapped
+						tk.srcSize = f.src[part].Size
 					}
 					return tk
 				}, func(tk textCopyKey) {
@@ -408,11 +412,24 @@ func (a *App) flightCopies() {
 							}),
 						).Children(func() {
 							var copyEl ui.Element
-							if part == partArtist {
+							switch {
+							case part == partArtist:
 								// Inline links resolve the window accent outside the queue's
 								// theme, overriding the flight color. Only fly the byline.
 								copyEl = ui.Text(tk.text).Style(style.SingleLine(true), style.Ellipsis("…"))
-							} else {
+							case part == partTitle && tk.wrapped != "":
+								// Lock line breaks while widening a truncated-to-full title so
+								// line 2 reveals cleanly without pulling words onto line 1.
+								maxLines := src0.MaxLines
+								if maxLines <= 0 {
+									maxLines = 2
+								}
+								copyEl = ui.Text(tk.wrapped).Style(
+									displayStyleFor(tk.text, src0.Size),
+									style.MaxLines(maxLines),
+									style.Ellipsis("…"),
+								)
+							default:
 								copyEl = src0.Build()
 							}
 							copyEl.Style(
@@ -426,13 +443,38 @@ func (a *App) flightCopies() {
 								style.Width(func() style.Length {
 									_ = a.sig.fly.Get()
 									src, dst, t := f.src[part], f.texts[part], f.travel()
-									if part != partArtist || dst.Box.W <= 0 {
+									if dst.Box.W <= 0 {
+										return style.Px(src.Box.W)
+									}
+									if part == partTitle && dst.ResizeTitle && dst.Advance.Valid() {
+										if t >= 0.5 {
+											return style.Px(dst.Advance.From + 1)
+										}
+										u := textmorph.Unit(t / 0.5)
+										e := 1 - (1-u)*(1-u)
+										fullVis := textmorph.Lerp(dst.Advance.From, dst.Advance.To, t)
+										visW := textmorph.Lerp(src.Box.W, fullVis, e)
+										return style.Px(visW / dst.Advance.Scale(t, false))
+									}
+									if part != partArtist {
 										return style.Px(src.Box.W)
 									}
 									if dst.ResizeArtist && dst.Advance.Valid() {
+										activeDst := useDst()
+										if visW, ok := artistExpandedVisualWidth(src, dst, t); ok {
+											srcTrunc := artistEndpointTruncated(nil, src.Text, src.Size, src.Box.W, src.Truncated, src.TruncKnown)
+											if (srcTrunc && t >= 0.5) || (!srcTrunc && t <= 0.5) {
+												base := max(src.Box.W, artistFullSrc)
+												if activeDst {
+													base = max(dst.Box.W, artistFullDst)
+												}
+												return style.Px(base + 1)
+											}
+											return style.Px(visW / dst.Advance.Scale(t, activeDst))
+										}
 										// Layout in the active font's coordinates so the
 										// visible right edge follows the available room.
-										w := textmorph.Lerp(src.Box.W, dst.Box.W, t) / dst.Advance.Scale(t, useDst())
+										w := textmorph.Lerp(src.Box.W, dst.Box.W, t) / dst.Advance.Scale(t, activeDst)
 										return style.Px(w)
 									}
 									sc := float32(1)
@@ -535,6 +577,31 @@ func (a *App) flyBadges(origin func() ui.Rect) {
 			box.Children(func() { build() })
 		})
 	}
+}
+
+// artistExpandedVisualWidth returns the eased visual width of a mixed-
+// truncation morphing artist (truncated at one endpoint, untruncated at the
+// other) so it finishes un-ellipsizing by mid-flight (t=0.5) with C1-smooth
+// motion instead of remaining clipped through deceleration and popping on the
+// final frame. Returns (_, false) when neither or both endpoints are truncated.
+func artistExpandedVisualWidth(src flightSrc, dst flightText, t float32) (float32, bool) {
+	if !dst.ResizeArtist || !dst.Advance.Valid() {
+		return 0, false
+	}
+	srcTrunc := artistEndpointTruncated(nil, src.Text, src.Size, src.Box.W, src.Truncated, src.TruncKnown)
+	dstTrunc := artistEndpointTruncated(nil, src.Text, dst.Size, dst.Box.W, dst.Truncated, dst.TruncKnown)
+	if srcTrunc == dstTrunc {
+		return 0, false
+	}
+	fullVis := textmorph.Lerp(dst.Advance.From, dst.Advance.To, t)
+	if srcTrunc {
+		u := textmorph.Unit(t / 0.5)
+		e := 1 - (1-u)*(1-u)
+		return textmorph.Lerp(src.Box.W, fullVis, e), true
+	}
+	u := textmorph.Unit((t - 0.5) / 0.5)
+	e := u * u
+	return textmorph.Lerp(fullVis, dst.Box.W, e), true
 }
 
 // artistFlightWidth returns the unscaled layout width of the morphing
