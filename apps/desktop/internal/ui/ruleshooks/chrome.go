@@ -17,18 +17,28 @@ const (
 	presetOptionHMob float32 = 40
 )
 
-// presetGroup keeps the same label-to-options vertical rhythm across both the
-// Hooks and Processing Rules preset pickers.
-func presetGroup(label string, build func()) {
+// Keep rows balanced in both pickers, without stretching a lone shortcut
+// such as Custom across a whole settings card.
+func presetGroup(label string, n int, compactCols int, narrow func() bool, build func()) {
 	ui.Column().Style(style.Gap(presetLabelGap)).Children(func() {
 		uikit.Label(label)
-		build()
+		if n == 1 {
+			ui.Row().Children(build)
+			return
+		}
+		cols := presetGridCols(n)
+		ui.Box().Style(style.Columns(func() style.TrackList {
+			if uikit.PhoneLayout() || narrow() {
+				return style.Repeat(min(cols, compactCols), style.Fr(1))
+			}
+			return style.Repeat(cols, style.Fr(1))
+		}), style.Gap(presetItemsGap)).Children(build)
 	})
 }
 
 // presetOption renders a lightweight, borderless capsule option shared by the
 // Hooks and Processing Rules preset pickers. Left-aligned icon and text keep a
-// steady horizontal gravity in both multi-column grids and wrapped option rows.
+// common starting edge in each column.
 func presetOption(key, title string, ic *ui.SVG, tint style.Color, onClick func()) ui.Element {
 	b := ui.ButtonBase().Key(key).Label(title).Style(
 		uikit.StBtnPlain,

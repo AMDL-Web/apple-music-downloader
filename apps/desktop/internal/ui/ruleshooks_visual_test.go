@@ -55,6 +55,17 @@ func TestRulesAndHooksPickersShareLightweightVisualLanguage(t *testing.T) {
 
 	ntfyInline, _ := paintedBorderlessCapsule(t, htt, ui.RoleButton, "ntfy")
 	plexInline, _ := paintedBorderlessCapsule(t, htt, ui.RoleButton, "Plex")
+	// Both surfaces should place six notification services in two rows
+	// of three and four media services in two rows of two.
+	checkSecondRow := func(first ui.Rect, label string) {
+		t.Helper()
+		second := visibleTarget(t, htt, ui.RoleButton, label)
+		if second.Y < first.Y+first.H || abs32(first.X-second.X) > .5 || abs32(first.W-second.W) > .5 {
+			t.Errorf("%q should start an aligned second row, first=%v second=%v", label, first, second)
+		}
+	}
+	checkSecondRow(ntfyInline, "Discord")
+	checkSecondRow(plexInline, "Emby")
 	customInline, _ := paintedBorderlessCapsule(t, htt, ui.RoleButton, locales.HookCustom())
 	notifyHeading, ok := htt.Find(smallCapsLabel(locales.HookGroupNotify()))
 	if !ok {
@@ -76,6 +87,8 @@ func TestRulesAndHooksPickersShareLightweightVisualLanguage(t *testing.T) {
 		t.Fatal("missing Add hook dialog")
 	}
 	ntfyModal, _ := paintedBorderlessCapsule(t, htt, ui.RoleButton, "ntfy")
+	checkSecondRow(ntfyModal, "Discord")
+	checkSecondRow(visibleTarget(t, htt, ui.RoleButton, "Plex"), "Emby")
 	customModal, _ := paintedBorderlessCapsule(t, htt, ui.RoleButton, locales.HookCustom())
 	if customModal.W >= dlg.Bounds.W*0.5 {
 		t.Errorf("Custom hook preset in modal stretched to %.1f DIP (dialog width %.1f DIP)", customModal.W, dlg.Bounds.W)

@@ -762,23 +762,19 @@ func (a View) rulePresetGrid(d *RuleSheet, pickFn func(id string)) {
 			ui.Box().Style(style.Grow(1))
 			a.rulePromptButton()
 		})
-		presetGroup(locales.RulePresets(), func() {
-			ui.Box().Style(style.Columns(func() style.TrackList {
-				if a.IsPhone() || ui.Current().Size().Get().Width < 600 {
-					return style.Repeat(1, style.Fr(1))
+		presets := RulePresets()
+		presetGroup(locales.RulePresets(), len(presets), 1, func() bool {
+			return ui.Current().Size().Get().Width < 600
+		}, func() {
+			for _, p := range presets {
+				id := p.ID
+				title := rulePresetLabel(p)
+				ic, tile := ruleLook(string(outputrule.KindCleanup))
+				if len(p.Document.Actions) > 0 && p.Document.Actions[0].IsTag() {
+					ic, tile = ruleLook(string(outputrule.KindTags))
 				}
-				return style.Repeat(2, style.Fr(1))
-			}), style.Gap(presetItemsGap)).Children(func() {
-				for _, p := range RulePresets() {
-					id := p.ID
-					title := rulePresetLabel(p)
-					ic, tile := ruleLook(string(outputrule.KindCleanup))
-					if len(p.Document.Actions) > 0 && p.Document.Actions[0].IsTag() {
-						ic, tile = ruleLook(string(outputrule.KindTags))
-					}
-					presetOption("rule-preset-"+id, title, ic, tile, func() { pickFn(id) })
-				}
-			})
+				presetOption("rule-preset-"+id, title, ic, tile, func() { pickFn(id) })
+			}
 		})
 	})
 }

@@ -618,20 +618,30 @@ func (a View) presetGrid(adding bool, pick func(id string)) {
 				if len(items) == 0 {
 					continue
 				}
-				presetGroup(g.label, func() {
-					ui.Row().Style(style.Gap(presetItemsGap), style.Wrap(true)).Children(func() {
-						for _, p := range items {
-							ic, tile := hookLook(p.Kind, p.ID == execPresetID)
-							id := p.ID
-							presetOption("preset-"+p.ID, HookPresetName(p), ic, tile, func() {
-								pick(id)
-							})
-						}
-					})
+				presetGroup(g.label, len(items), 2, func() bool { return a.SettingsWidth() < 500 }, func() {
+					for _, p := range items {
+						ic, tile := hookLook(p.Kind, p.ID == execPresetID)
+						id := p.ID
+						presetOption("preset-"+p.ID, HookPresetName(p), ic, tile, func() {
+							pick(id)
+						})
+					}
 				})
 			}
 		})
 	})
+}
+
+// Match the console's columns and avoid leaving the fourth option by itself.
+func presetGridCols(n int) int {
+	switch {
+	case n <= 1:
+		return 1
+	case n == 2 || n == 4:
+		return 2
+	default:
+		return 3
+	}
 }
 
 // OpenHookSheet opens the add-hook sheet for preset ("" opens the preset picker).
