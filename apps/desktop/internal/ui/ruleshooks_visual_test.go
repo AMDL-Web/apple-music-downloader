@@ -218,6 +218,43 @@ func TestHookSheetDescriptionOrderChipsAndCircularBack(t *testing.T) {
 	}
 }
 
+func TestRulePickerBackPreservesInputModality(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	_, tt, _ := rulesApp(t)
+	defer tt.Close()
+	clickRule(t, tt, locales.RuleAddRule())
+	for _, keyboard := range []bool{false, true} {
+		clickRule(t, tt, locales.RulePresetYearOnly())
+		if keyboard {
+			if err := tt.Focus(locales.ActionBack()); err != nil {
+				t.Fatal(err)
+			}
+			tt.Key(0, ui.KeyEnter)
+			tt.Advance(300 * time.Millisecond)
+		} else {
+			clickRule(t, tt, locales.ActionBack())
+		}
+		target := locales.RuleCustom()
+		if !tt.Focused(target) {
+			t.Fatalf("keyboard=%t: missing focus on picker after Back", keyboard)
+		}
+		r := visibleTarget(t, tt, ui.RoleButton, target)
+		sc := tt.Scene()
+		ring := false
+		for _, op := range sc.Ops {
+			b := op.Transform.Bounds(op.Rect)
+			if op.Border[0] > 0 && op.Color.A == 0 && b.W > r.W*sc.Scale && b.W < (r.W+10)*sc.Scale &&
+				b.Contains(r.Center().X*sc.Scale, r.Center().Y*sc.Scale) {
+				ring = true
+			}
+		}
+		if ring != keyboard {
+			t.Errorf("keyboard=%t: focus ring after Back=%t", keyboard, ring)
+		}
+	}
+}
+
 func TestRuleEditorAndListCircularIconActions(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)

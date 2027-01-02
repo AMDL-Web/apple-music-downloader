@@ -756,7 +756,7 @@ func (a View) rulePresetGrid(d *RuleSheet, pickFn func(id string)) {
 			customBtn := uikit.Button(uikit.ButtonPlain, locales.RuleCustom(), uitheme.IcPlus).Key("rule-custom").OnClick(func() { pickFn(customRuleChoice) })
 			if d != nil && d.focusFirst {
 				d.focusFirst = false
-				customBtn.AutoFocus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+				customBtn.AutoFocus(ui.FocusOptions{PreventScroll: true})
 			}
 			uikit.Button(uikit.ButtonPlain, locales.RuleImport(), nil).Key("rule-import").OnClick(func() { pickFn(importRuleChoice) })
 			ui.Box().Style(style.Grow(1))
