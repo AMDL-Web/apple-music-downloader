@@ -318,7 +318,7 @@ func (a View) hookRow(item *ui.Store[HookSnap]) {
 			presetKind = initE.PresetKind
 		}
 		ic, tile := hookLook(presetKind, command)
-		ui.Box().Style(style.Width(30), style.Height(30), style.NoShrink(true), style.Radius(uitheme.RadiusInner), style.Background(tile.Alpha(0.16)), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+		uikit.IconWell(30, tile.Alpha(0.16)).Children(func() {
 			ui.Icon(ic).Style(style.FontSize(15), style.TextColor(tile))
 		})
 	}
@@ -607,40 +607,24 @@ func (a View) presetGrid(adding bool, pick func(id string)) {
 			label string
 			kind  string
 		}{{locales.HookGroupNotify(), "notify"}, {locales.HookGroupRefresh(), "library"}, {locales.HookGroupOther(), "custom"}}
-		ui.Column().Style(style.Gap(14)).Children(func() {
+		ui.Column().Style(style.Gap(presetGroupGap)).Children(func() {
 			for _, g := range groups {
-				ui.Column().Style(style.Gap(8)).Children(func() {
-					uikit.Label(g.label)
-					// Up to three a row, one width; 1 takes the full row and 2 or 4
-					// split into two columns so a group does not leave a lone
-					// trailing button (e.g. 2+2 instead of 3+1).
-					cols := presetGridCols(countPresets(presets, g.kind))
-					ui.Box().Style(style.Columns(func() style.TrackList {
-						if a.IsPhone() || a.SettingsWidth() < 500 {
-							return style.Repeat(1, style.Fr(1))
-						}
-						return style.Repeat(cols, style.Fr(1))
-					}), style.Gap(8)).Children(func() {
-						for _, p := range presets {
-							if p.Kind != g.kind {
-								continue
-							}
+				var items []client.HookPreset
+				for _, p := range presets {
+					if p.Kind == g.kind {
+						items = append(items, p)
+					}
+				}
+				if len(items) == 0 {
+					continue
+				}
+				presetGroup(g.label, func() {
+					ui.Row().Style(style.Gap(presetItemsGap), style.Wrap(true)).Children(func() {
+						for _, p := range items {
 							ic, tile := hookLook(p.Kind, p.ID == execPresetID)
 							id := p.ID
-							name := HookPresetName(p)
-							b := ui.ButtonBase().Key("preset-"+p.ID).Label(name).Style(
-								style.Height(36), style.Padding(0, 12, 0, 12), style.Gap(8),
-								style.Radius(uitheme.RadiusControl), style.Align(style.Center),
-								style.Background(uitheme.AdaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(uitheme.AdaptiveInk.Line2),
-								style.Cursor(style.CursorPointer),
-								style.Hover(style.Background(uitheme.AdaptiveInk.Track)),
-							)
-							b.OnClick(func() {
+							presetOption("preset-"+p.ID, HookPresetName(p), ic, tile, func() {
 								pick(id)
-							})
-							b.Children(func() {
-								ui.Icon(ic).Style(style.FontSize(14), style.TextColor(tile))
-								ui.Text(name).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true))
 							})
 						}
 					})
@@ -648,31 +632,6 @@ func (a View) presetGrid(adding bool, pick func(id string)) {
 			}
 		})
 	})
-}
-
-// countPresets is how many of presets are of kind.
-func countPresets(presets []client.HookPreset, kind string) int {
-	n := 0
-	for _, p := range presets {
-		if p.Kind == kind {
-			n++
-		}
-	}
-	return n
-}
-
-// presetGridCols picks a balanced column count (up to 3) for a preset group:
-// 1 spans the full row, 2 or 4 use two columns (avoiding a 3+1 orphan row),
-// and all other counts use three columns.
-func presetGridCols(n int) int {
-	switch {
-	case n <= 1:
-		return 1
-	case n == 2 || n == 4:
-		return 2
-	default:
-		return 3
-	}
 }
 
 // OpenHookSheet opens the add-hook sheet for preset ("" opens the preset picker).
@@ -931,7 +890,7 @@ func (a View) HookDialog() {
 				if a.IsPhone() {
 					return style.Of(style.Width(style.Fill), style.Padding(16), style.Gap(14))
 				}
-				return style.Of(style.Width(480), style.Padding(uitheme.PadCard+4), style.Gap(18))
+				return style.Of(style.Width(480), style.Padding(uitheme.PadCard+4), style.Gap(16))
 			}),
 		)
 		isPicking := func() bool {
@@ -948,14 +907,7 @@ func (a View) HookDialog() {
 				picking := isPicking()
 				return d.Preset != "" && (d.Editing == "" || d.Replace) || picking && d.Replace
 			}, func() {
-				b := ui.ButtonBase().Key("hook-back").Label(locales.ActionBack()).Disabled(slowFn).Style(
-					style.Width(28), style.Height(28), style.Radius(uitheme.RadiusControl),
-					style.Align(style.Center), style.Justify(style.Center),
-					style.Cursor(style.CursorPointer),
-					style.Hover(style.Background(uitheme.AdaptiveInk.Track)),
-					style.Disabled(style.Opacity(0.45)),
-				)
-				b.OnClick(func() {
+				sheetBackButton("hook-back", slowFn, func() {
 					if d.Busy {
 						return
 					}
@@ -968,9 +920,6 @@ func (a View) HookDialog() {
 					}
 					d.Preset, d.Err = "", ""
 					a.Sync()
-				})
-				b.Children(func() {
-					ui.Icon(uitheme.IcBack).Style(style.FontSize(14), style.TextColor(uitheme.AdaptiveInk.Muted))
 				})
 			})
 			ui.Text(sheetTitle).Style(style.FontSize(15), style.FontWeight(650), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1))
@@ -1324,7 +1273,7 @@ func (a View) hookForm(d *HookSheet) {
 		if d.Editing != "" && !d.Replace && d.Preset != execPresetID {
 			p := a.hookPreset(d.Kind)
 			e := a.hookEntry(d.Editing)
-			uikit.InsetRow("", style.Padding(8, 8, 8, 12), style.Background(uitheme.AdaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(uitheme.AdaptiveInk.Line)).Children(func() {
+			uikit.InsetRow("", style.Padding(8, 8, 8, 12)).Children(func() {
 				ic, tile := hookLook(p.Kind, false)
 				ui.Icon(ic).Style(style.FontSize(14), style.TextColor(tile))
 				uikit.MetaText(HookPresetName(p)+" · "+strings.TrimPrefix(strings.TrimPrefix(e.Origin, "https://"), "http://"), 12).Style(style.SingleLine(true), style.Ellipsis("…"), style.Grow(1), style.Shrink(1), style.MinWidth(0))
@@ -1392,7 +1341,18 @@ func (a View) hookForm(d *HookSheet) {
 			}
 		}
 		ui.Column().Style(style.Gap(8)).Children(func() {
-			formLabel(locales.HookRunsWhen())
+			ui.Column().Style(style.Gap(2)).Children(func() {
+				formLabel(locales.HookRunsWhen())
+				ui.Text(locales.HookQueuedExclusiveHint()).TooltipTruncated().Style(
+					style.FontSize(11.5), style.TextColor(uitheme.AdaptiveInk.Faint),
+					style.Dynamic(func() style.Attr {
+						if a.IsPhone() {
+							return style.Of(style.SingleLine(false), style.LineHeight(1.4))
+						}
+						return style.Of(style.SingleLine(true), style.Ellipsis("…"))
+					}),
+				)
+			})
 			ui.Row().Style(style.Gap(6), style.Wrap(true)).Children(func() {
 				for _, evItem := range hookEvents {
 					ev := evItem
@@ -1422,7 +1382,6 @@ func (a View) hookForm(d *HookSheet) {
 					})
 				}
 			})
-			ui.Text(locales.HookQueuedExclusiveHint()).Style(style.FontSize(11.5), style.TextColor(uitheme.AdaptiveInk.Faint), style.SingleLine(true), style.Ellipsis("…"))
 		})
 		ui.Column().Style(style.Gap(8)).Children(func() {
 			formLabel(locales.HookSystemAlerts())
@@ -1520,15 +1479,16 @@ func (a View) hookEntry(name string) client.HookEntry {
 func ChoiceChip(key, text string, on func() bool, onClick func()) {
 	b := ui.ButtonBase().Key(key).Role(ui.RoleToggleButton).Label(text).Checked(on).Style(
 		style.Height(28), style.Padding(0, 12, 0, 12), style.Radius(uitheme.RadiusFull),
-		style.Align(style.Center), style.Cursor(style.CursorPointer),
-		style.BorderWidth(1),
+		style.Align(style.Center), uikit.StPointerCursor,
 		style.Dynamic(func() style.Attr {
 			if on() {
-				// The border stays, in the fill's color: a chip's box is the same
-				// chosen or not, so the chips beside it do not move.
-				return style.Of(style.Background(uitheme.AdaptiveInk.Pill), style.BorderColor(uitheme.AdaptiveInk.Pill))
+				return style.Of(style.Background(uitheme.AdaptiveInk.Pill))
 			}
-			return style.Of(style.Background(uitheme.AdaptiveInk.Raise2), style.BorderColor(uitheme.AdaptiveInk.Line2), style.Hover(style.Background(uitheme.AdaptiveInk.Track)))
+			return style.Of(
+				style.Background(uitheme.AdaptiveInk.Wash),
+				style.Hover(style.Background(uitheme.AdaptiveInk.Track)),
+				style.Pressed(style.Background(uitheme.AdaptiveInk.TrackPressed)),
+			)
 		}),
 	)
 	b.OnClick(onClick)

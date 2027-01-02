@@ -376,7 +376,7 @@ func (a View) ruleConditions(d *RuleSheet) {
 		}
 		ui.DynamicOn(a.IsPhone, func(phone bool) {
 			if phone {
-				uikit.InsetWell(key, style.Width(style.Fill), style.Padding(8), style.Gap(8), style.Background(uitheme.AdaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(uitheme.AdaptiveInk.Line)).Children(func() {
+				uikit.InsetWell(key, style.Width(style.Fill), style.Padding(8), style.Gap(8)).Children(func() {
 					renderFieldSel(true)
 					ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 						renderOpSel(true)
@@ -399,18 +399,13 @@ func (a View) ruleConditions(d *RuleSheet) {
 }
 
 func ruleIcon(key, title string, ic *ui.SVG, disabled bool, fn func()) {
-	ui.ButtonBase().Key(key).Label(title).Tooltip(title).Disabled(disabled).Style(
-		style.Dynamic(func() style.Attr {
-			if uikit.PhoneLayout() {
-				return style.Of(style.Width(32), style.Height(32))
-			}
-			return style.Of(style.Width(26), style.Height(26))
-		}),
-		style.Radius(uitheme.RadiusControl),
-		style.Align(style.Center), style.Justify(style.Center),
-		style.Cursor(uikit.Pick(disabled, style.CursorDefault, style.CursorPointer)),
-		style.Opacity(uikit.Pick[float32](disabled, 0.3, 1)), style.Hover(style.Background(uitheme.AdaptiveInk.Track)),
-	).OnClick(fn).Children(func() { ui.Icon(ic).Style(style.FontSize(13), style.TextColor(uitheme.AdaptiveInk.Muted)) })
+	sizeFn := func() float32 {
+		if uikit.PhoneLayout() {
+			return 32
+		}
+		return 26
+	}
+	circleIconButton(key, title, ic, 13, sizeFn, disabled, fn)
 }
 
 func (a View) ruleActions(d *RuleSheet) {
@@ -559,7 +554,7 @@ func (a View) ruleMapEntries(d *RuleSheet, index int, prefix string) {
 				}
 				ui.DynamicOn(a.IsPhone, func(phone bool) {
 					if phone {
-						uikit.InsetWell(rowKey, style.Width(style.Fill), style.Padding(8), style.Gap(6), style.Background(uitheme.AdaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(uitheme.AdaptiveInk.Line)).Children(func() {
+						uikit.InsetWell(rowKey, style.Width(style.Fill), style.Padding(8), style.Gap(6)).Children(func() {
 							renderFrom()
 							ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
 								renderTo()
