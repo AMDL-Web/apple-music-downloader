@@ -1077,6 +1077,12 @@ func (a *App) appleFilterFieldWith(curFilter func() string, filterCache *appleFi
 		}
 		return fmt.Sprintf("%d", total), fullCount
 	}
+	const (
+		filterHeight    = 30
+		filterBorder    = 1
+		clearSize       = 22
+		clearRightSpace = (filterHeight-clearSize)/2 - filterBorder
+	)
 	c := ui.Current()
 	wrap := ui.Box().Key("apple-filter-wrap").Style(
 		style.Dynamic(func() style.Attr {
@@ -1095,12 +1101,13 @@ func (a *App) appleFilterFieldWith(curFilter func() string, filterCache *appleFi
 			w := min(float32(300), max(float32(210), tw+cw+56))
 			return style.Width(w)
 		}),
-		style.Height(30), style.Radius(radiusControl),
+		style.Height(filterHeight), style.Radius(radiusFull),
 	)
 	var in *ui.TextInputElement
 	wrap.Children(func() {
 		box := inputRowBox("apple-filter-box",
 			style.Width(style.Fill), style.Height(style.Fill),
+			style.Radius(radiusFull),
 			style.Background(adaptiveInk.Raise), style.BorderColor(adaptiveInk.Line),
 		)
 		a.glassSurface(box)
@@ -1154,9 +1161,14 @@ func (a *App) appleFilterFieldWith(curFilter func() string, filterCache *appleFi
 			})
 			ui.Show(hasFilter, func() {
 				clr := ui.ButtonBase().Key("apple-filter-clear").Style(
-					style.Width(18), style.Height(18), style.Margin(0, 10, 0, 0), style.Radius(radiusFull),
-					style.Align(style.Center), style.Justify(style.Center),
-					uikit.StPointerCursor, style.Hover(style.Background(adaptiveInk.Track)),
+					style.Width(clearSize), style.Height(clearSize),
+					style.Margin(0, clearRightSpace, 0, 0),
+					style.Radius(radiusFull),
+					style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+					style.Background(adaptiveInk.Wash),
+					style.Hover(style.Background(adaptiveInk.Track)),
+					style.Pressed(style.Background(adaptiveInk.TrackPressed)),
+					uikit.StPointerCursor,
 				).Label(locales.LibraryClearFilter())
 				clr.OnClick(func() {
 					f.updateFilter("")
@@ -1168,7 +1180,7 @@ func (a *App) appleFilterFieldWith(curFilter func() string, filterCache *appleFi
 			})
 		})
 	})
-	uikit.BindInputFocusFrame(wrap, in.Element, radiusControl, inputFrameBorderHitSlop, in.Focused)
+	uikit.BindInputFocusFrame(wrap, in.Element, radiusFull, inputFrameBorderHitSlop, in.Focused)
 }
 
 // appleListKey scopes scroll and list state to both account and kind so
