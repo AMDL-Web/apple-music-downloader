@@ -605,23 +605,21 @@ func (a *App) updateSlot() {
 	})
 }
 
-// Keep the separator out of layout so a mini player or a progress card
-// immediately above the footer doesn't lose vertical space.
-func sidebarFooterDivider() {
-	ui.Box().PassThrough(true).Style(
-		style.Position(style.Absolute), style.Top(0), style.Height(1),
-		style.Left(uikit.NavItemPadX), style.Right(uikit.NavItemPadX), style.Background(adaptiveInk.Line),
+// The player is a persistent card. The utility rows below it share one
+// flat surface and only paint the row under the pointer.
+func sidebarFooterRow(key, label string) ui.Element {
+	row := ui.ButtonBase().Key(key).Label(label).Style(
+		style.Height(32), style.Padding(0, uikit.NavItemPadX), style.Gap(uikit.NavItemGap),
+		style.Align(style.Center), style.Justify(style.Start), uikit.StPointerCursor,
 	)
+	uikit.PaintSideFill(row, style.Color{}, adaptiveInk.Wash)
+	return row
 }
 
 func (a *App) browserDemoCard() {
 	title := a.BrowserDemo.Title()
-	card := ui.ButtonBase().Key("browser-demo").Label(title).Style(
-		style.Height(50), style.Padding(0, uikit.NavItemPadX), style.Gap(uikit.NavItemGap),
-		style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
-	)
+	card := sidebarFooterRow("browser-demo", title).Style(style.Height(50))
 	a.registerSidebarFooterFocus(card)
-	uikit.PaintSideGhost(card, radiusControl)
 	card.OnClick(func() { a.GoSettings("connection") })
 	card.OnHover(func(in bool) {
 		if in {
@@ -633,7 +631,6 @@ func (a *App) browserDemoCard() {
 		card.Tooltip(label)
 	}
 	card.Children(func() {
-		sidebarFooterDivider()
 		ui.Icon(icSliders).Style(style.FontSize(uikit.NavIconSize), style.NoShrink(true), style.TextColor(adaptiveInk.Accent))
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 			ui.Text(title).Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(adaptiveInk.Fg), style.SingleLine(true), style.Ellipsis("…"))
@@ -651,18 +648,8 @@ func (a *App) classicConsoleSlot() {
 	if !a.BrowserConsole || a.SwitchToClassicConsole == nil {
 		return
 	}
-	btn := ui.ButtonBase().Key("classic-console").
-		Label(locales.SidebarClassicConsole()).
-		Style(
-			style.Height(uikit.NavRowHeight), style.Padding(0, uikit.NavItemPadX, 0, uikit.NavItemPadX),
-			style.Margin(0, 0, 4, 0), style.Gap(uikit.NavItemGap),
-			style.Align(style.Center), style.Justify(style.Start),
-			style.Cursor(style.CursorPointer),
-		)
-	uikit.PaintSideGhost(btn, radiusFull)
-	btn.OnClick(func() {
-		a.SwitchToClassicConsole()
-	})
+	btn := sidebarFooterRow("classic-console", locales.SidebarClassicConsole()).Style(style.MarginBottom(uikit.NavListGap))
+	btn.OnClick(a.SwitchToClassicConsole)
 	btn.Children(func() {
 		ui.Icon(icBack).Style(style.FontSize(uikit.NavIconSize), style.NoShrink(true), style.TextColor(adaptiveInk.Muted))
 		ui.Text(locales.SidebarClassicConsole()).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(adaptiveInk.Muted), style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
@@ -678,20 +665,14 @@ func (a *App) serverCard() {
 		return a.serverState()
 	})
 	stateFn := stateMemo.Get
-	card := ui.ButtonBase().Key("server").Style(
-		a.sidebarCardPadding(), style.Gap(uikit.NavItemGap),
-		style.Align(style.Center), style.Justify(style.Start), style.Cursor(style.CursorPointer),
-	).
-		Label(locales.SidebarConnectionSettings()).
-		Value(func() string {
-			st := stateFn()
-			if st.Host == "" {
-				return st.Word
-			}
-			return st.Host + " · " + st.Word
-		})
+	card := sidebarFooterRow("server", locales.SidebarConnectionSettings()).Value(func() string {
+		st := stateFn()
+		if st.Host == "" {
+			return st.Word
+		}
+		return st.Host + " · " + st.Word
+	})
 	a.registerSidebarFooterFocus(card)
-	uikit.PaintSideGhost(card, radiusControl)
 	card.OnClick(func() {
 		if _, hasAlert := a.activeAccountAlert(); hasAlert {
 			a.GoSettings("account")
@@ -704,45 +685,38 @@ func (a *App) serverCard() {
 			a.warmSettings()
 		}
 	})
+	statusInk := func() style.Color {
+		st := stateFn()
+		if st.Tone == toneWait || st.Tone == toneBad {
+			return st.Fg
+		}
+		return adaptiveInk.Muted
+	}
 	card.Children(func() {
-		sidebarFooterDivider()
 		ui.Icon(func() *ui.SVG { return stateFn().Icon }).Style(
-			style.FontSize(uikit.NavIconSize), style.NoShrink(true),
-			style.TextColor(func() style.Color {
-				st := stateFn()
-				if st.Tone == toneWait || st.Tone == toneBad {
-					return st.Fg
-				}
-				return adaptiveInk.Muted
-			}),
+			style.FontSize(uikit.NavIconSize), style.NoShrink(true), style.TextColor(statusInk),
 		)
-		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
-			ui.Text(func() string { return stateFn().Host }).TooltipTruncated().Style(
-				style.FontSize(12.5), style.FontWeight(600), style.TextColor(adaptiveInk.Fg),
-				style.SingleLine(true), style.Ellipsis("…"),
+		// Give the status its natural width first. Long addresses truncate
+		// without hiding the status or moving the player's controls.
+		ui.Text(func() string { return stateFn().Host }).TooltipTruncated().Style(
+			style.FontSize(12), style.FontWeight(500), style.TextColor(adaptiveInk.Fg),
+			style.Grow(1), style.Basis(0), style.MinWidth(40), style.SingleLine(true), style.Ellipsis("…"),
+		)
+		ui.Row().Style(style.Align(style.Center), style.Gap(4), style.Shrink(1), style.MinWidth(0)).Children(func() {
+			ui.Box().Style(
+				style.Width(6), style.Height(6), style.Radius(radiusFull), style.NoShrink(true),
+				style.Background(func() style.Color { return stateFn().Fg }),
 			)
-			ui.Row().Style(style.Align(style.Center), style.Gap(5), style.MinWidth(0)).Children(func() {
-				ui.Box().Style(
-					style.Width(6), style.Height(6), style.Radius(radiusFull), style.NoShrink(true),
-					style.Background(func() style.Color { return stateFn().Fg }),
-				)
-				metaTextFn(func() string { return stateFn().Word }, 10.5).TooltipTruncated().Style(
-					style.TextColor(func() style.Color {
-						st := stateFn()
-						if st.Tone == toneWait || st.Tone == toneBad {
-							return st.Fg
-						}
-						return adaptiveInk.Muted
-					}),
-					style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0),
-				)
-			})
+			ui.Text(func() string { return stateFn().Word }).TooltipTruncated().Style(
+				style.FontSize(10.5), style.FontWeight(500), style.TextColor(statusInk),
+				style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.MinWidth(0),
+			)
 		})
 	})
 }
 
 // sidebarCompact reports when the window is near its 560 DIP minimum height
-// so the footer cards (connection, update, maintenance) trim vertical padding
+// so the update and maintenance cards trim vertical padding
 // and keep the worst-case 6-nav + mini-player + 4-card stack inside 560 DIP
 // across taller DirectWrite and CJK fonts without altering taller windows.
 func (a *App) sidebarCompact() bool {

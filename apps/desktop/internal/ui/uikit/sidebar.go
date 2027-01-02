@@ -111,15 +111,7 @@ func NavRow(key, title string, icon *ui.SVG, height float32, selected func() boo
 	return item
 }
 
-// PaintSideFill paints a sidebar row or card's resting, hover, and pressed
-// fills in a Draw callback so pointer movement across sidebar items takes
-// MyGo's paint-only fast path without rebuilding the whole view.
+// PaintSideFill gives sidebar rows and cards the same corners and press state.
 func PaintSideFill(b ui.Element, rest, hover style.Color) {
 	paintHoverBg(b, rest, hover, uitheme.AdaptiveInk.TrackPressed, uitheme.RadiusControl)
-}
-
-// PaintSideGhost paints a lightweight borderless sidebar entry that stays
-// transparent at rest and reveals a soft neutral fill on hover and press.
-func PaintSideGhost(b ui.Element, radius float32) {
-	paintHoverBg(b, style.Color{}, uitheme.AdaptiveInk.Wash, uitheme.AdaptiveInk.TrackPressed, radius)
 }

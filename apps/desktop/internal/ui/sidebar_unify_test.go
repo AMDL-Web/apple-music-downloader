@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"amdl/apps/desktop/internal/listening"
 	"amdl/apps/desktop/internal/mode"
 	wallpaperui "amdl/apps/desktop/internal/ui/wallpaper"
 	"amdl/apps/desktop/locales"
@@ -137,6 +138,67 @@ func TestSettingsNavPreservesWallpaperContrastProtection(t *testing.T) {
 	}
 }
 
+func TestSidebarFooterHoverWithMiniPlayer(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.BrowserConsole = true
+	switched := false
+	a.SwitchToClassicConsole = func() { switched = true }
+	a.Player = NewPlayback()
+	a.Store.Conn.Phase = client.Live
+	a.Store.Server.Read = time.Now()
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.SetScale(2)
+	tt.Frame()
+	console, connection := locales.SidebarClassicConsole(), locales.SidebarConnectionSettings()
+	row := func(label string) ui.Rect { return visibleTarget(t, tt, ui.RoleButton, label) }
+	upper, lower := row(console), row(connection)
+	if upper.X != lower.X || upper.W != lower.W || upper.H != lower.H || upper.Y+upper.H >= lower.Y {
+		t.Fatalf("footer targets must be equal, aligned and separated: %v, %v", upper, lower)
+	}
+	for _, r := range []ui.Rect{upper, lower} {
+		if _, ok := findControlFace(tt, r); ok {
+			t.Errorf("unexpected resting surface at %v", r)
+		}
+	}
+	a.Player.Begin([]listening.Track{{ID: "1", Title: "Song"}}, listening.Start{})
+	tt.Advance(time.Second)
+	visibleTarget(t, tt, ui.RoleButton, locales.PlayerNow())
+	hover := func(label string, target, other ui.Rect) controlFace {
+		t.Helper()
+		tt.MoveTo(target.Center())
+		tt.Frame()
+		if row(console) != upper || row(connection) != lower {
+			t.Fatalf("player or hover shifted the footer: %v, %v", row(console), row(connection))
+		}
+		if _, ok := findControlFace(tt, other); ok {
+			t.Errorf("hovering %q also highlighted the neighboring row", label)
+		}
+		return checkNavFace(t, tt, label, target)
+	}
+	first := hover(console, upper, lower)
+	second := hover(connection, lower, upper)
+	if first.color != second.color {
+		t.Errorf("footer hover fills differ: %v and %v", first.color, second.color)
+	}
+	// A line on the upper edge of a hover fill makes it look clipped.
+	scene := tt.Scene()
+	for _, op := range scene.Ops {
+		b := ui.Rect(op.Transform.Bounds(op.Rect))
+		if op.Color.A > 0 && b.X >= second.rect.X && b.X+b.W <= second.rect.X+second.rect.W && b.W > second.rect.W/2 &&
+			b.H <= scene.Scale && abs32(b.Y-second.rect.Y) <= 1 {
+			t.Errorf("divider %v touches the connection hover surface %v", b, second.rect)
+		}
+	}
+	tt.ClickAt(upper.Center())
+	tt.Frame()
+	if !switched {
+		t.Error("console row did not switch back to the classic console")
+	}
+}
+
 func TestSidebarFooterStatusEntryLightweightAndAccessible(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -167,6 +229,17 @@ func TestSidebarFooterStatusEntryLightweightAndAccessible(t *testing.T) {
 	if _, hasRestFace := findControlFace(tt, r); hasRestFace {
 		t.Errorf("footer status entry painted a resting outer box for %v", r)
 	}
+	checkStatus := func() {
+		t.Helper()
+		state := a.serverState()
+		host, hasHost := tt.Find(state.Host)
+		word, hasWord := tt.Find(state.Word)
+		if !hasHost || !hasWord || abs32(host.Center().Y-r.Center().Y) > .5 || abs32(word.Center().Y-r.Center().Y) > .5 ||
+			host.W <= 0 || host.X+host.W >= word.X || word.W <= 0 || word.X+word.W > r.X+r.W {
+			t.Errorf("long host %v and status %v must share one row inside %v", host, word, r)
+		}
+	}
+	checkStatus()
 	// No inner 30x30 square badge inside the footer status entry.
 	scene := tt.Scene()
 	for _, op := range scene.Ops {
@@ -203,6 +276,7 @@ func TestSidebarFooterStatusEntryLightweightAndAccessible(t *testing.T) {
 	a.Store.Server.Accounts = nil
 	a.Sync()
 	tt.Frame()
+	checkStatus()
 	tt.ClickAt(r.Center())
 	tt.Frame()
 	if a.Screen != ScreenSettings || a.set.Page != "account" {
