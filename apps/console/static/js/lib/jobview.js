@@ -2,7 +2,7 @@
 // (views/queue-row.js, views/drawer*.js) only draw what these return.
 
 import { jobTitle, jobSubtitle, typeLabel, isUnresolved, linkLabel, unresolvedHint, errorSummary, codecLabel, codecMeaning, bytes, trackLength } from './format.js';
-import { canExpand, partialView } from './album-coverage.js';
+import { partialCoverage, partialView } from './album-coverage.js';
 import { jobCounts, jobStatusView, activityView } from './status.js';
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -39,7 +39,7 @@ export function activeFirst(jobs) {
  */
 export function rowView(job, defaultStorefront = '', record = null) {
   const c = jobCounts(job);
-  const partial = job.status === 'completed' && canExpand(job.album_progress);
+  const partial = job.status === 'completed' && partialCoverage(job.album_progress);
   const view = partial ? partialView(job.album_progress) : jobStatusView(job);
   const failed = job.status === 'failed';
   const progress = partial || job.status === 'queued' || job.status === 'running';

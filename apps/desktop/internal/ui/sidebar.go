@@ -878,7 +878,7 @@ func (a *App) nowCard(j *store.Job) {
 					cur = j
 				}
 				pal := jobPalette(cur, false)
-				al, resolving := a.jobAlbum(cur)
+				al, resolving := a.runAlbum(cur)
 				return widgets.AlbumBar{Album: al, Completed: adaptiveInk.OK, Skipped: adaptiveInk.Skip, Failed: adaptiveInk.Bad, Cancelled: adaptiveInk.Muted, Working: AccentFor(pal, a.rawTokens(c)),
 					Live: adaptiveInk.Fg.Alpha(0.32), Track: adaptiveInk.Track, Resolving: resolving, Still: a.scrolling(), Height: 3}
 			})

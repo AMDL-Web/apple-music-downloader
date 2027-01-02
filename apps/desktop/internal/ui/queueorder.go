@@ -805,7 +805,7 @@ func (a *App) queueDragGhost() {
 				ui.Text(func() string {
 					_ = a.sig.revJobStatus.Get()
 					_ = a.sig.revQueueDrag.Get()
-					return curJob().Name()
+					return a.heroDisplayName(curJob())
 				}).Style(style.FontSize(13.5), style.FontWeight(600), style.Ellipsis("…"), style.SingleLine(true))
 				a.rowSubFn(func() string {
 					_ = a.sig.revJobStatus.Get()
@@ -868,7 +868,7 @@ func (a *App) queueDragGhost() {
 						_ = a.sig.revQueueDrag.Get()
 						return curJob().Phase()
 					}, func(_ store.Phase) {
-						statusPill(curJob())
+						a.statusPill(curJob())
 					})
 				})
 			})

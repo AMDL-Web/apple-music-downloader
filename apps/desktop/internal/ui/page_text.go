@@ -577,13 +577,13 @@ func (a *App) queueLabels(c *ui.Context) []pageLabel {
 		var name, sub string
 		switch {
 		case r.Record != nil:
-			name, sub = uikit.RecordName(*r.Record), a.recordSub(r.Record)
+			name, sub = recordDisplayName(r.Record), a.recordSub(r.Record)
 			if r.Record.TracksWanted > 0 {
 				count := coverageCount(r.Record.Coverage())
 				labels = append(labels, pageLabel{count, uikit.MonoStyle(11), muted})
 			}
 		case r.Run != nil:
-			name, sub = r.Run.Name(), a.jobSubtitle(r.Run)
+			name, sub = a.heroDisplayName(r.Run), a.jobSubtitle(r.Run)
 		default:
 			continue
 		}

@@ -595,7 +595,7 @@ func (a *App) panelMini(item *ui.Store[panelMiniSnap]) {
 				j := curJob()
 				pal := jobPalette(j, false)
 				queued := j.Status == domain.JobQueued
-				al, resolving := a.jobAlbum(j)
+				al, resolving := a.runAlbum(j)
 				return widgets.AlbumBar{
 					Album: al, Completed: adaptiveInk.OK, Skipped: adaptiveInk.Skip, Failed: adaptiveInk.Bad, Cancelled: adaptiveInk.Muted,
 					Working: AccentFor(pal, a.rawTokens(c)), Live: adaptiveInk.Fg.Alpha(0.32), Track: adaptiveInk.Track,

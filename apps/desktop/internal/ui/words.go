@@ -169,6 +169,12 @@ func (a *App) jobAlbum(j *store.Job) (al progress.Album, resolving bool) {
 		al.Percent = int(math.Round(al.Live * 100))
 		return al, p.Total() == 0 && !j.Status.IsTerminal()
 	}
+	return a.runAlbum(j)
+}
+
+// runAlbum keeps run-scoped surfaces (the tray and sidebar) aligned with
+// their own item counts and the run details they open.
+func (a *App) runAlbum(j *store.Job) (al progress.Album, resolving bool) {
 	al = j.Album()
 	if al.Total == 0 || len(j.Items) < j.TotalItems {
 		if j.TotalItems > 0 || j.Status == domain.JobFailed {

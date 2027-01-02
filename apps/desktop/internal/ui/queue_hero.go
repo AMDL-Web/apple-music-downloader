@@ -2,6 +2,8 @@ package ui
 
 import (
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -197,9 +199,11 @@ func (a *App) hero(initial *store.Job, compact bool) {
 				_ = a.jobRev(jobID)
 				_ = a.sig.revJobStatus.Get()
 				j := curJob()
-				if _, ok := a.queueCoverage(j); ok {
-					al, _ := a.jobAlbum(j)
-					return al.Percent
+				if p, ok := a.queueCoverage(j); ok {
+					if p.Total() == 0 {
+						return -1
+					}
+					return int(math.Round(p.Fraction() * 100))
 				}
 				return j.Percent()
 			})
@@ -212,8 +216,13 @@ func (a *App) hero(initial *store.Job, compact bool) {
 						ui.Text("%").Style(s.FontSize(26), s.FontWeight(700))
 					})
 					ui.Row().Style(s.Align(s.Baseline), s.Position(s.Absolute), s.Top(0), s.Right(0)).Children(func() {
-						ui.Textf("%d", pctMemo).Style(uikit.DisplayStyle(64), s.LetterSpacing(-1.9), s.TextColor(hcLive.title.Get), s.FontFeatures("tnum"))
-						ui.Text("%").Style(s.FontSize(26), s.FontWeight(700), s.TextColor(hcLive.meta.Get))
+						ui.Text(func() string {
+							if pct := pctMemo.Get(); pct >= 0 {
+								return strconv.Itoa(pct)
+							}
+							return "—"
+						}).Style(uikit.DisplayStyle(64), s.LetterSpacing(-1.9), s.TextColor(hcLive.title.Get), s.FontFeatures("tnum"))
+						ui.Text("%").Style(s.FontSize(26), s.FontWeight(700), s.TextColor(hcLive.meta.Get), s.Invisible(func() bool { return pctMemo.Get() < 0 }))
 					})
 				})
 				ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
@@ -581,7 +590,7 @@ func (a *App) heroTrackCount(j *store.Job) int {
 }
 
 func (a *App) heroTrackLabel(j *store.Job) string {
-	if p, ok := a.queueCoverage(j); ok && p.CanExpand() && j.Status.IsTerminal() {
+	if p, ok := a.queueCoverage(j); ok && (p.CanExpand() || p.TracksDone < p.Total()) && j.Status.IsTerminal() {
 		return coverageCount(p)
 	}
 	if n := a.heroTrackCount(j); n > 0 {

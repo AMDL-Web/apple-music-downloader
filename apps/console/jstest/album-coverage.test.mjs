@@ -27,6 +27,9 @@ test('remaining tracks uses the parent link and is absent on complete singles', 
   assert.equal(wholeAlbumLink(r), 'https://music.apple.com/jp/album/m/10');
   const offers = (record) => recordMenu(record).some((item) => item.id === 'remaining');
   assert.ok(offers(r) && offers({ ...r, release_track_count: 0 }));
+  const widened = { ...r, wanted_all: true, tracks_wanted: 12 };
+  assert.match(rowView({ type: 'album', status: 'completed', album_progress: widened }).view.label, /1 of 12/);
+  assert.ok(!offers(widened));
   assert.ok(!offers({ ...r, release_track_count: 1 }) && !offers({ ...r, wanted_all: true }));
 });
 
