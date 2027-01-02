@@ -25,7 +25,6 @@ test('classifyUiSurface detects visible Desktop, Console, and Site files and ign
     'apps/desktop/internal/ui/testdata/fixture.json',
     'apps/desktop/internal/widgets/cover_test.go',
     'apps/desktop/internal/store/account.go',
-    'apps/desktop/internal/golden/golden_test.go',
     'apps/console/jstest/settings.test.mjs',
     'apps/console/e2e/queue.spec.mjs',
     'apps/site/build.test.mjs',

@@ -110,7 +110,7 @@ pass, including its subtests. Keep `isUiBehaviorInput` and `UI_BEHAVIOR_TESTS`
 in [verify-changed.mjs](.github/scripts/verify-changed.mjs) current when moving
 packages or renaming these tests. Inspect the selection with
 `node .github/scripts/verify-changed.mjs --files internal/jobs/records.go --dry-run`.
-GPU inputs still run the full UI and golden suites.
+GPU inputs still run the full UI suite.
 
 When running the full UI suite, `make test`, `make cover`, and `make verify-changed` split
 `apps/desktop/internal/ui` across four parallel processes using the same
@@ -135,7 +135,7 @@ motion-lint --help
 
 CPU and GPU tests are strictly separated with zero CPU software-raster fallback:
 every visual/pixel probe (`apps/desktop/internal/ui`, `widgets`, `artwork`,
-`golden`, `TestGPUMotion`, and `gpu-banding`) renders exclusively on a real
+`TestGPUMotion`, and `gpu-banding`) renders exclusively on a real
 hardware GPU and fails loudly when no hardware GPU is available. Headless cloud
 CI explicitly sets `AMDL_SKIP_GPU_TESTS=1` so cloud runners execute all CPU
 logic, layout, geometry, routing, reactive, and race tests while skipping GPU
@@ -176,10 +176,9 @@ after merge.
 
 A bug fix comes with a test that fails without the fix. Golden files live under each
 package's `testdata/` and are rewritten with `go test ./<package> -update` after a
-deliberate change; review the diff before committing. Exceptions: the output-path goldens
+deliberate change; review the diff before committing. Exception: the output-path goldens
 in `internal/media` have no `-update` and are edited by hand, since a changed path makes
-libraries download again, and the desktop stills are rewritten with
-`go test ./apps/desktop/internal/golden -update` (review the PNG diff).
+libraries download again.
 
 The API in `internal/api/openapi.yaml`, config keys, the DB schema and output paths
 are contracts.

@@ -316,7 +316,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # Hardware GPU pixel, golden, motion, and banding suites run on a local GPU
+  # Hardware GPU pixel, motion, and banding suites run on a local GPU
   # workstation or the self-hosted Z16 GPU runner (skipped on headless cloud
   # runners via AMDL_SKIP_GPU_TESTS=1). Pull requests touching desktop
   # UI/motion/rendering/theme paths must carry a trusted "GPU Visual Gate"

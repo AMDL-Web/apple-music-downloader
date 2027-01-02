@@ -90,11 +90,11 @@ export function sameStringArray(a, b) {
   return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
-// Paths whose visual rendering, pixel probes, golden stills, motion curves, or
+// Paths whose visual rendering, pixel probes, motion curves, or
 // spatial banding checks require hardware GPU execution locally (skipped on
 // headless cloud runners via AMDL_SKIP_GPU_TESTS=1).
 export const UI_GPU_STAMP_PATTERNS = [
-  /^apps\/desktop\/internal\/(ui|golden|widgets|motion|artwork|brand|testkit)\//,
+  /^apps\/desktop\/internal\/(ui|widgets|motion|artwork|brand|testkit)\//,
   /^apps\/desktop\/internal\/app\/(?:preview[^/]*|gpu_motion_test)\.go$/,
   /^apps\/desktop\/locales\//,
   /^apps\/desktop\/internal\/mode\//,
