@@ -119,8 +119,8 @@ var (
 	// StBtnPlain also styles menu triggers with custom children.
 	StBtnPlain = style.Of(
 		stBtnBase, style.Padding(0, 13),
-		style.Background(uitheme.AdaptiveInk.Wash),
-		style.Hover(style.Background(uitheme.AdaptiveInk.Track)),
+		style.Background(uitheme.AdaptiveInk.ButtonFill),
+		style.Hover(style.Background(uitheme.AdaptiveInk.ButtonHover)),
 		style.Pressed(style.Background(uitheme.AdaptiveInk.TrackPressed)),
 	)
 	stBtnPrimary = style.Of(

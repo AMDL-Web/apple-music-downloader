@@ -101,6 +101,8 @@ type Ink struct {
 	// Derived paint-time adaptive mixes precomputed once as LightDark pairs so
 	// view code never allocates LightDark slots on render or animation frames.
 	TrackPressed       style.Color
+	ButtonFill         style.Color
+	ButtonHover        style.Color
 	SidebarBg          style.Color
 	SidebarDrawer      style.Color
 	Dialog             style.Color
@@ -169,6 +171,8 @@ const (
 	custPrimaryDisabledBg
 	custPrimaryDisabledInk
 	custCoverBorder
+	custButtonFill
+	custButtonHover
 )
 
 var (
@@ -196,6 +200,8 @@ func makeAdaptiveInk() Ink {
 		TileSystem: cs(custTileSystem), TileSettings: cs(custTileSettings), TileDisk: cs(custTileDisk),
 
 		TrackPressed:       cs(custTrackPressed),
+		ButtonFill:         cs(custButtonFill),
+		ButtonHover:        cs(custButtonHover),
 		SidebarBg:          cs(custSidebarBg),
 		SidebarDrawer:      cs(custSidebarDrawer),
 		Dialog:             cs(custDialog),
@@ -354,6 +360,13 @@ func ThemeFromTokens(k *Tokens, scrollbarAlpha float32) *ui.Theme {
 	t.Custom[custTileDisk] = k.TileDisk
 
 	t.Custom[custTrackPressed] = k.Track.Mix(k.Fg, 0.08)
+	// Light cards need more separation than a row's faint hover wash.
+	// Keep non-interactive washes and pressed tracks unchanged.
+	if k.Dark {
+		t.Custom[custButtonFill], t.Custom[custButtonHover] = k.Wash, k.Track
+	} else {
+		t.Custom[custButtonFill], t.Custom[custButtonHover] = k.Track, k.Track.Mix(k.Fg, 0.04)
+	}
 	t.Custom[custSidebarBg] = sidebarBg
 	// Floating surfaces (modals, popovers, mobile drawer) sit over sharp page
 	// content rather than the blurred wallpaper, so keep the theme's exact tint
