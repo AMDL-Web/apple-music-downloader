@@ -143,13 +143,42 @@ func (a *App) queueCoverage(j *store.Job) (domain.AlbumProgress, bool) {
 	ref := domain.ResourceRef{Kind: j.ResourceKind, ID: j.ResourceID}
 	if a.Store != nil {
 		if r := a.Store.Queue.Find(ref); r != nil && (j.AlbumProgress == nil || r.ActiveJobID == "") {
-			return r.Coverage(), true
+			p := r.Coverage()
+			if remaining := p.TracksWanted - p.TracksDone; j.Status == domain.JobRunning && remaining > 0 {
+				p.InFlight = min(float64(remaining), estimateAlbumInFlight(j))
+			}
+			return p, true
 		}
 	}
 	if j.AlbumProgress != nil {
 		return *j.AlbumProgress, true
 	}
 	return domain.AlbumProgress{}, false
+}
+
+// estimateAlbumInFlight is only used without a server projection. A run's
+// progress already includes finished items, possibly from earlier files.
+// Once item details arrive, count only active main audio (older servers
+// may omit the main slot) rather than secondary formats or sidecars.
+func estimateAlbumInFlight(j *store.Job) float64 {
+	finished := j.CompletedItems + j.SkippedItems
+	active := max(0, max(len(j.Items), j.TotalItems)-finished-j.FailedItems-j.CancelledItems)
+	if len(j.Items) == 0 {
+		return min(float64(active), max(0, j.Overall()*float64(j.TotalItems)-float64(finished)))
+	}
+	var live float64
+	for i := range j.Items {
+		it := &j.Items[i]
+		if it.Slot != "" && it.Slot != domain.SlotMain {
+			continue
+		}
+		switch it.Status {
+		case domain.ItemCompleted, domain.ItemSkipped, domain.ItemUnavailable, domain.ItemFailed, domain.ItemCancelled:
+			continue
+		}
+		live += progress.ItemFraction(*it)
+	}
+	return min(float64(active), live)
 }
 
 func coverageCount(p domain.AlbumProgress) string {
@@ -159,22 +188,20 @@ func coverageCount(p domain.AlbumProgress) string {
 	return strconv.Itoa(p.TracksDone) + "/" + strconv.Itoa(p.Total())
 }
 
+func (a *App) coverageBar(p domain.AlbumProgress) progress.Album {
+	al := a.countsAlbum(p.TracksDone, 0, 0, 0, p.Total(), false)
+	al.Live = p.Fraction()
+	al.Percent = int(math.Round(al.Live * 100))
+	return al
+}
+
 // jobAlbum returns the job's AlbumBar model (falling back to cached counters
 // plus overall live progress until all tracks arrive) and whether the job is
 // still resolving tracks.
 func (a *App) jobAlbum(j *store.Job) (al progress.Album, resolving bool) {
 	if p, ok := a.queueCoverage(j); ok {
-		al = a.countsAlbum(p.TracksDone, 0, 0, 0, p.Total(), false)
-		al.Live = p.Fraction()
-		al.Percent = int(math.Round(al.Live * 100))
-		return al, p.Total() == 0 && !j.Status.IsTerminal()
+		return a.coverageBar(p), p.Total() == 0 && !j.Status.IsTerminal()
 	}
-	return a.runAlbum(j)
-}
-
-// runAlbum keeps run-scoped surfaces (the tray and sidebar) aligned with
-// their own item counts and the run details they open.
-func (a *App) runAlbum(j *store.Job) (al progress.Album, resolving bool) {
 	al = j.Album()
 	if al.Total == 0 || len(j.Items) < j.TotalItems {
 		if j.TotalItems > 0 || j.Status == domain.JobFailed {

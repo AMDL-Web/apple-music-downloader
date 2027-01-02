@@ -866,7 +866,7 @@ func (a *App) pageProgressMobile(hcLive *heroColorsLive) {
 				if jobID == "" {
 					return
 				}
-				albumProgressFn(
+				a.albumProgressFn(
 					func() *store.Job {
 						_ = a.jobRev(jobID)
 						_ = a.sig.revJobStatus.Get()
@@ -1135,7 +1135,7 @@ func (a *App) pageBand(layoutFn func() heroLayout, hcLive *heroColorsLive) {
 				if jobID == "" {
 					return
 				}
-				albumProgressFn(
+				a.albumProgressFn(
 
 					func() *store.Job {
 						_ = a.jobRev(jobID)

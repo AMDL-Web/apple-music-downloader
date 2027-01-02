@@ -145,11 +145,18 @@ func albumProgressSnapEqual(a, b albumProgressSnap) bool {
 // albumProgressFn is a reactive job album bar with its finished count and
 // overall percent, keeping widgets.ShowAlbumBar mounted across progress ticks
 // so live and done fills ease smoothly instead of snapping.
-func albumProgressFn(readJob func() *store.Job, key string, h float32, ink, track, working, text func() s.Color, size float32, page bool) {
+func (a *App) albumProgressFn(readJob func() *store.Job, key string, h float32, ink, track, working, text func() s.Color, size float32, page bool) {
 	c := ui.Current()
 	unavailCache := &albumUnavailableCache{}
 	snap := ui.NewMemoFunc(func() albumProgressSnap {
-		return computeAlbumProgressCached(readJob(), page, unavailCache)
+		j := readJob()
+		// The tray summarizes the album. An opened run keeps its own items.
+		if !page && j != nil {
+			if p, ok := a.queueCoverage(j); ok {
+				return albumProgressSnap{album: a.coverageBar(p), done: p.TracksDone, total: p.Total(), resolving: p.Total() == 0}
+			}
+		}
+		return computeAlbumProgressCached(j, page, unavailCache)
 	}, albumProgressSnapEqual)
 	waitText := ui.NewMemo(func() string {
 		j := readJob()
@@ -206,8 +213,14 @@ func albumProgressFn(readJob func() *store.Job, key string, h float32, ink, trac
 		ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
 			ui.Show(resolvingMemo.Get, func() {
 				metaTextFn(func() string {
-					if j := readJob(); j.IsMusicVideo() {
+					j := readJob()
+					if j.IsMusicVideo() {
 						return videoStage(j)
+					}
+					if !page && j != nil {
+						if p, ok := a.queueCoverage(j); ok {
+							return coverageCount(p)
+						}
 					}
 					return locales.DetailResolvingTracks()
 				}, size).Style(s.TextColor(text), s.SingleLine(true))

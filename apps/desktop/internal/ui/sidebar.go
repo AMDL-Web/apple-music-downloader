@@ -863,7 +863,16 @@ func (a *App) nowCard(j *store.Job) {
 				if cur == nil {
 					cur = j
 				}
-				line := locales.SidebarTracksProgress(cur.Done(), cur.TotalItems)
+				var line string
+				if p, ok := a.queueCoverage(cur); ok {
+					if total := p.Total(); total > 0 {
+						line = locales.SidebarTracksProgress(p.TracksDone, total)
+					} else {
+						line = coverageCount(p)
+					}
+				} else {
+					line = locales.SidebarTracksProgress(cur.Done(), cur.TotalItems)
+				}
 				if sp := cur.ShownSpeed(c.Now()); sp > 0 {
 					line += " · " + format.Rate(sp)
 				}
@@ -878,7 +887,7 @@ func (a *App) nowCard(j *store.Job) {
 					cur = j
 				}
 				pal := jobPalette(cur, false)
-				al, resolving := a.runAlbum(cur)
+				al, resolving := a.jobAlbum(cur)
 				return widgets.AlbumBar{Album: al, Completed: adaptiveInk.OK, Skipped: adaptiveInk.Skip, Failed: adaptiveInk.Bad, Cancelled: adaptiveInk.Muted, Working: AccentFor(pal, a.rawTokens(c)),
 					Live: adaptiveInk.Fg.Alpha(0.32), Track: adaptiveInk.Track, Resolving: resolving, Still: a.scrolling(), Height: 3}
 			})
