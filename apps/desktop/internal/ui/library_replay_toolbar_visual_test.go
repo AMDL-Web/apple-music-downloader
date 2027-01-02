@@ -144,6 +144,37 @@ func TestLibraryFilterCapsuleFocusRingAndZeroJitter(t *testing.T) {
 	}
 }
 
+func TestLibraryFilterReservesCountWidth(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, tt, _ := bulkApp(t, 12, 1280)
+	defer tt.Close()
+	defer tt.SetLocale("")
+	tt.SetLocale("ja")
+	a.Store.Library.Apple.Total = 12345
+	bumpSignal(a.sig.revLibrary)
+	tt.Frame()
+	field := locales.LibraryFilterAlbums()
+	idle := visibleTarget(t, tt, ui.RoleTextField, field)
+	tt.ClickAt(idle.Center())
+	tt.Type("Album")
+	tt.Frame()
+	active := visibleTarget(t, tt, ui.RoleTextField, field)
+	if !tt.HasText("12/12345") {
+		t.Fatal("missing filtered count")
+	}
+	if abs32(idle.X-active.X) > .5 {
+		t.Fatalf("filter moved as its count changed: %v to %v", idle, active)
+	}
+	a.Store.Library.AppleLoadingMore = true
+	bumpSignal(a.sig.revLibrary)
+	tt.Frame()
+	loading := visibleTarget(t, tt, ui.RoleTextField, field)
+	if !tt.HasText("12/12345…") || abs32(idle.X-loading.X) > .5 {
+		t.Fatalf("filter with loading count: %v to %v", idle, loading)
+	}
+}
+
 func TestLibraryFilterFollowsCollectionNotMatchingCount(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)

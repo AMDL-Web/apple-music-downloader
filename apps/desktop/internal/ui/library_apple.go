@@ -1096,8 +1096,11 @@ func (a *App) appleFilterFieldWith(curFilter func() string, filterCache *appleFi
 			_ = c.Locale()
 			tw := c.ShapeText(phFn(), style.Of(style.FontSize(12.5), style.SingleLine(true)), 0).Width
 			cw := float32(0)
-			if short, _ := countBadgeFn(); short != "" {
-				cw = c.ShapeText(short, style.Of(style.FontSize(11.5), style.FontFeatures("tnum"), style.SingleLine(true)), 0).Width + 14
+			// Reserve the widest loading or filtered count up front. Measuring
+			// the current count would shift the field when typing or paging.
+			if total := max(l.Apple.Total, len(l.Apple.Items)); total > 0 {
+				room := fmt.Sprintf("%d/%d…", total, total)
+				cw = c.ShapeText(room, style.Of(style.FontSize(11.5), style.FontFeatures("tnum"), style.SingleLine(true)), 0).Width + 14
 			}
 			w := min(float32(300), max(float32(210), tw+cw+56))
 			return style.Width(w)
