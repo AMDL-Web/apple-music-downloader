@@ -534,6 +534,7 @@ func (a *App) homeField(width func() float32) {
 		// A click in the field's room around its text puts the caret in.
 		a.glassSurface(box)
 		box.OnClick(func() {
+			a.suppressReturnSuggest = ""
 			a.searchKeyed = false
 			a.syncSearchSel()
 			if a.field != nil && a.field.Valid() {
@@ -605,6 +606,7 @@ func (a *App) homeField(width func() float32) {
 				Lines(1, fieldMaxLines).
 				OnTextKey(a.fieldKey).
 				OnChange(func() {
+					a.suppressReturnSuggest = ""
 					if a.sig.suppressHoverTip != nil && !a.sig.suppressHoverTip.Peek() {
 						a.sig.suppressHoverTip.Set(true)
 					}
@@ -635,6 +637,9 @@ func (a *App) homeField(width func() float32) {
 					a.Sync()
 				})
 			in.OnFocus(func(on bool) {
+				if !on {
+					a.suppressReturnSuggest = ""
+				}
 				if on && a.sig.suppressHoverTip != nil && !a.sig.suppressHoverTip.Peek() {
 					a.sig.suppressHoverTip.Set(true)
 				}
@@ -926,6 +931,7 @@ func (a *App) clearField() {
 		a.requestFieldFocus()
 		return
 	}
+	a.suppressReturnSuggest = ""
 	a.focusField = false
 	a.focusGrid = false
 	a.focusTabs = false
