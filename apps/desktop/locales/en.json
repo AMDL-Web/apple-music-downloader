@@ -2671,6 +2671,7 @@
   "hookSkipEmpty": "Skip empty runs",
   "hookDebounceSeconds": "Debounce (seconds)",
   "hookDebouncePlaceholder": "0 (immediate)",
+  "hookLegacy": "legacy",
   "hookTypeSongs": "Songs",
   "hookTypeAlbums": "Albums",
   "hookTypePlaylists": "Playlists",

@@ -167,7 +167,7 @@ func (a *App) snapshotHooks() []hookSnap {
 			}
 		}
 		var typeMask uint8
-		for idx, tp := range ruleshooks.HookTypes {
+		for idx, tp := range ruleshooks.AllHookTypes {
 			if slices.Contains(e.JobTypes, tp.Id) {
 				typeMask |= 1 << idx
 			}

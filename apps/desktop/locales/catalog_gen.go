@@ -12601,6 +12601,18 @@ func (msgs Messages) HookDebouncePlaceholder() string {
 	return Catalog.Format(msgs.locale, "hookDebouncePlaceholder", nil)
 }
 
+// HookLegacy says "legacy"
+// in the language the app shows.
+func HookLegacy() string {
+	return Catalog.Say("hookLegacy", nil)
+}
+
+// HookLegacy says "legacy"
+// in the language of msgs.
+func (msgs Messages) HookLegacy() string {
+	return Catalog.Format(msgs.locale, "hookLegacy", nil)
+}
+
 // HookTypeSongs says "Songs"
 // in the language the app shows.
 func HookTypeSongs() string {

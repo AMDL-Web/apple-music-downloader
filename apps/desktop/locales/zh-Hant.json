@@ -1048,6 +1048,7 @@
   "hookSkipEmpty": "略過無新寫入",
   "hookDebounceSeconds": "合併延遲（秒）",
   "hookDebouncePlaceholder": "0（立即執行）",
+  "hookLegacy": "舊版",
   "hookTypeSongs": "歌曲",
   "hookTypeAlbums": "專輯",
   "hookTypePlaylists": "播放清單",

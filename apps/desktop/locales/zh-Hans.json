@@ -1048,6 +1048,7 @@
   "hookSkipEmpty": "跳过无新写入",
   "hookDebounceSeconds": "合并防抖（秒）",
   "hookDebouncePlaceholder": "0（立即执行）",
+  "hookLegacy": "旧版",
   "hookTypeSongs": "歌曲",
   "hookTypeAlbums": "专辑",
   "hookTypePlaylists": "歌单",

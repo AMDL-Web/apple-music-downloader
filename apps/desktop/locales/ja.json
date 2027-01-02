@@ -1048,6 +1048,7 @@
   "hookSkipEmpty": "変更なしをスキップ",
   "hookDebounceSeconds": "デバウンス（秒）",
   "hookDebouncePlaceholder": "0（即時実行）",
+  "hookLegacy": "旧設定",
   "hookTypeSongs": "曲",
   "hookTypeAlbums": "アルバム",
   "hookTypePlaylists": "プレイリスト",
