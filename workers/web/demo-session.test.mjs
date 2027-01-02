@@ -292,15 +292,18 @@ function makeFakeIndexedDB() {
   };
 }
 
-test("on-demand activity skips Turnstile while paused, persists P-256 key in IndexedDB, and reuses active cookie across reloads", async t => {
+test("on-demand activity skips Turnstile while paused, persists P-256 key in IndexedDB, and reuses active cookie across reloads", async () => {
   const idb = makeFakeIndexedDB();
   let loads = 0, probes = 0, posts = 0, activeJkt = "";
+  let firstMintDone = Promise.withResolvers();
+  let reloadProbeDone = Promise.withResolvers();
   const fetchFn = async (url, init = {}) => {
     const u = new URL(url);
     if ((init.method || "GET") === "GET") {
       probes++;
       const jkt = u.searchParams.get("jkt") || "";
       const active = Boolean(activeJkt && jkt === activeJkt);
+      if (probes === 2) queueMicrotask(() => reloadProbeDone.resolve());
       return Response.json({ ok: true, active, refreshAfterMs: active ? 2_400_000 : 0 });
     }
     posts++;
@@ -308,6 +311,7 @@ test("on-demand activity skips Turnstile while paused, persists P-256 key in Ind
     const { crv, kty, x, y } = body.dpopJwk;
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify({ crv, kty, x, y })));
     activeJkt = Buffer.from(digest).toString("base64url");
+    queueMicrotask(() => firstMintDone.resolve());
     return Response.json({ ok: true, refreshAfterMs: 2_400_000 });
   };
 
@@ -327,7 +331,8 @@ test("on-demand activity skips Turnstile while paused, persists P-256 key in Ind
 
   // 2) First real /wrapper/* activity probes GET /_session (active: false), then mints once.
   first.noteActivity();
-  await new Promise(resolve => setTimeout(resolve, 40));
+  await firstMintDone.promise;
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(probes, 1);
   assert.equal(loads, 1);
   assert.equal(posts, 1);
@@ -346,7 +351,8 @@ test("on-demand activity skips Turnstile while paused, persists P-256 key in Ind
   reloaded.startLifecycle();
   assert.equal(await reloaded.getDpopPrivateKey(), firstKey);
   reloaded.noteActivity();
-  await new Promise(resolve => setTimeout(resolve, 40));
+  await reloadProbeDone.promise;
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(probes, 2);
   assert.equal(loads, 1);
   assert.equal(posts, 1);
@@ -358,6 +364,7 @@ test("requireActivity skips proactive Turnstile refresh after the user pauses or
   const documentObj = new EventTarget();
   documentObj.visibilityState = "visible";
   let loads = 0, posts = 0;
+  const minted = Promise.withResolvers();
   const mgr = createDemoSessionManager({
     ...options,
     documentObj,
@@ -367,19 +374,22 @@ test("requireActivity skips proactive Turnstile refresh after the user pauses or
     fetchFn: async (_url, init = {}) => {
       if ((init.method || "GET") === "GET") return Response.json({ ok: true, active: false });
       posts++;
+      queueMicrotask(() => minted.resolve());
       return Response.json({ ok: true, refreshAfterMs: 1000 });
     },
   });
   t.after(() => mgr.dispose());
+  await mgr.getDpopPrivateKey();
   mgr.startLifecycle();
   mgr.noteActivity();
-  for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));
+  await minted.promise;
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(posts, 1);
   assert.equal(loads, 1);
 
   // No further wrapper activity (user paused remote decryption): advancing past refreshAt must NOT fire Turnstile.
   t.mock.timers.tick(5000);
-  for (let i = 0; i < 4; i++) await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(posts, 1);
   assert.equal(loads, 1);
 });
