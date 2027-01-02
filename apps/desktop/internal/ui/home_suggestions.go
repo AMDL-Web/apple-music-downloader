@@ -303,8 +303,17 @@ func (a *App) fieldSuggestions(in *ui.TextAreaElement, height func() float32) {
 }
 
 func (a *App) suggestionKey(key ui.TextKey) bool {
+	if key.Mods != 0 {
+		return false
+	}
 	m := a.sig.suggestions.Peek()
-	if m == nil || key.Mods != 0 {
+	// Return without a selected suggestion acts on the search results.
+	// Cancel even a pending read so it cannot reopen the menu afterward.
+	if key.Key == ui.KeyEnter && (m == nil || m.active.Peek() < 0) {
+		a.dismissSuggestions()
+		return false
+	}
+	if m == nil {
 		return false
 	}
 	i := m.active.Peek()
@@ -314,10 +323,6 @@ func (a *App) suggestionKey(key ui.TextKey) bool {
 	case ui.KeyUp:
 		m.active.Set(max(i-1, -1))
 	case ui.KeyEnter:
-		if i < 0 {
-			a.dismissSuggestions()
-			return false
-		}
 		m.choose(m.terms[i])
 	case ui.KeyEscape:
 		a.dismissSuggestions()

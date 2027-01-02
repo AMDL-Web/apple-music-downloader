@@ -299,3 +299,41 @@ func TestSuggestionsSuppressedOnAlbumReturnPreservesFocusAndActiveFlow(t *testin
 		})
 	}
 }
+
+// A quick Return can arrive before the first completion. The in-flight
+// response must not drop a menu on top of the result categories.
+func TestEnterCancelsPendingSuggestions(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	request := make(chan *http.Request, 1)
+	release := make(chan struct{})
+	defer close(release)
+	a, run := demoOver(t, map[string]http.HandlerFunc{
+		"GET /api/v1/search/suggestions": func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case request <- r:
+			case <-r.Context().Done():
+				return
+			}
+			select {
+			case <-r.Context().Done():
+			case <-release:
+				testkit.Reply(w, http.StatusOK, map[string]any{"suggestions": []string{"late suggestion"}})
+			}
+		},
+	})
+	a.Screen = ScreenHome
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+	run(func() bool { return a.Store.Loaded })
+	mustClick(t, tt, fieldLabel)
+	tt.Type("yoas")
+	run(func() bool { tt.Frame(); return len(request) > 0 })
+	pending := <-request
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if pending.Context().Err() == nil {
+		t.Fatal("Return left a pending suggestion response able to cover the results")
+	}
+}
