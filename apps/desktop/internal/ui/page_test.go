@@ -121,7 +121,8 @@ func TestAnAlbumDownloadedAgainShowsTheNewDownload(t *testing.T) {
 	if !tt.HasText("Download again") || !tt.HasText("REGION") {
 		t.Errorf("a finished download's page: %q", tt.Texts())
 	}
-	s.SubmitHit(s.Search.Album.Hit, nil)
+	// A plain submission preserves completed files. Download again resets them.
+	s.Reset(domain.ResourceRef{Kind: domain.ResourceAlbum, ID: done.ResourceID}, nil, nil, done.Name())
 	// The page follows its album's downloads as it builds.
 	run(func() bool { a.followAlbumJob(); return s.DetailID != done.ID })
 	again := s.Detail()

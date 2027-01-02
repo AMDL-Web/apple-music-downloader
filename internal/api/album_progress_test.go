@@ -59,4 +59,44 @@ func TestAlbumProgressTracksOnlyOutstandingMainAudio(t *testing.T) {
 			t.Fatalf("%s: %s", path, rec.Body)
 		}
 	}
+
+	// The feed must read the same current record even when the item still
+	// reports half a download after the file has been committed.
+	key.SongID = "b"
+	if err := s.store.MarkFileDone(ctx, key, db.FileOutcome{Path: "b.m4a", Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.store.AddEvent(ctx, domain.Event{JobID: j.ID, Type: domain.EventItemCompleted}); err != nil {
+		t.Fatal(err)
+	}
+	feedCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	sink := &recordingSink{onSend: func(int) { cancel() }}
+	s.runDownloadsFeed(feedCtx, sink, 0, nil, nil, streamTicks{})
+	var msg domain.DownloadFeedMessage
+	if len(sink.frames) == 0 || json.Unmarshal(sink.frames[0].data, &msg) != nil || msg.Type != "download_upserted" || msg.Job == nil || msg.Job.AlbumProgress == nil || msg.Job.AlbumProgress.TracksDone != 2 || msg.Job.AlbumProgress.InFlight != 0 {
+		t.Fatalf("feed did not carry committed tracks: %+v", msg)
+	}
+}
+
+func TestLegacyDownloadFiltersMatchOnlyStoredTypes(t *testing.T) {
+	t.Parallel()
+	s := newServer(t, Deps{})
+	for _, typ := range []string{"album", "song", "artist", "station", "music-video"} {
+		j := domain.Job{ID: typ, Type: typ, Status: domain.JobCompleted}
+		if typ == "album" || typ == "music-video" {
+			j.Trigger = domain.TriggerArtist
+		}
+		if err := s.store.CreateJob(t.Context(), j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := s.Routes()
+	for _, typ := range []string{"song", "artist", "station"} {
+		r := requestJSON(t, h, http.MethodGet, "/api/v1/downloads?type="+typ, "")
+		var result struct{ Downloads []domain.Job }
+		if json.Unmarshal(r.Body.Bytes(), &result) != nil || len(result.Downloads) != 1 || result.Downloads[0].ID != typ {
+			t.Fatalf("%s filter: %s", typ, r.Body)
+		}
+	}
 }

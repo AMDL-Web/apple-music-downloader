@@ -11,6 +11,7 @@ import (
 
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/ui/uikit"
+	"amdl/apps/desktop/locales"
 	"amdl/internal/client"
 	"amdl/internal/domain"
 )
@@ -19,7 +20,7 @@ import (
 // another region, partly downloaded and paused, failed, missing a file.
 func queueRecords(now time.Time) []store.Record {
 	rec := func(id, name, by, sf string, st domain.RecordState, done, wanted int, ago time.Duration) store.Record {
-		r := store.Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: id}, Name: name, By: by, Storefront: sf, ResolvedAt: true,
+		r := store.Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: id}, Name: name, By: by, Storefront: sf, ResolvedAt: true, WantedAll: true,
 			Catalog: domain.CatalogOK, ActivityAt: now.Add(-ago)}
 		r.State, r.TracksDone, r.TracksWanted = st, done, wanted
 		r.Artwork.Colors.Bg = "264653"
@@ -139,7 +140,7 @@ func TestEveryFinishedRowShowsItsQuality(t *testing.T) {
 				continue
 			}
 			end := slices.Index(texts[i:], "More actions")
-			if end >= 0 && slices.Contains(texts[i:i+end], "Done") && slices.Contains(texts[i:i+end], jobQuality(j)) {
+			if end >= 0 && slices.Contains(texts[i:i+end], locales.QueueStatusDone()) && slices.Contains(texts[i:i+end], jobQuality(j)) {
 				found = true
 				break
 			}
