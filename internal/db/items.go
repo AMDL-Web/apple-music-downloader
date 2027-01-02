@@ -203,7 +203,7 @@ func (s *Store) DeleteItems(ctx context.Context, ids []string) error {
 }
 
 // ItemProgress returns the items of each of jobIDs with only what a job's
-// progress is computed from: status and the progress columns. Queries are
+// progress uses: item ID, status and progress columns. Queries are
 // chunked at 500 IDs so large pages stay within SQLite bind limits.
 func (s *Store) ItemProgress(ctx context.Context, jobIDs []string) (map[string][]domain.JobItem, error) {
 	jobIDs = uniqueStrings(jobIDs)
