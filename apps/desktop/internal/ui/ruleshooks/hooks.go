@@ -1446,19 +1446,20 @@ func (a View) hookForm(d *HookSheet) {
 		})
 		// Keep the two short delivery controls together, above the footer.
 		// Narrow sheets stack them without re-mounting either input.
+		hasDelay := a.HookSheetIsLibrary(d)
 		ui.Row().Style(style.Gap(24), style.Align(style.Center),
 			style.When(a.IsPhone, style.Direction(style.Vertical), style.Align(style.Stretch), style.Gap(12)),
 		).Children(func() {
 			ui.Row().Key("hook-skip-empty-row").Style(style.Grow(1), style.Gap(12), style.Align(style.Center)).Children(func() {
 				ui.Text(locales.HookSkipEmpty()).Style(style.FontSize(13), style.FontWeight(500),
-					style.When(a.IsPhone, style.Grow(1)))
+					style.When(func() bool { return !hasDelay || a.IsPhone() }, style.Grow(1)))
 				uikit.Toggle("hook-skip-empty", d.skipEmptySig, locales.HookSkipEmpty()).OnChange(func() {
 					d.SkipEmpty = d.skipEmptySig.Peek()
 					clearErr()
 					a.Sync()
 				})
 			})
-			if a.HookSheetIsLibrary(d) {
+			if hasDelay {
 				ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
 					label := locales.HookDebounceSeconds()
 					ui.Text(label).Style(style.FontSize(13), style.FontWeight(500), style.Grow(1))
