@@ -288,7 +288,10 @@ func (b *Backend) resetRecord(w http.ResponseWriter, r *http.Request, a *album, 
 	}
 	sel := b.selections[a.id]
 	slots := 0
-	for id := range sel.slots {
+	for id, file := range sel.slots {
+		if len(req.States) > 0 && !slices.Contains(req.States, file.state) {
+			continue
+		}
 		if len(req.Songs) == 0 || slices.Contains(req.Songs, id) {
 			sel.slots[id] = demoSlot{state: domain.AudioPending}
 			slots++
@@ -302,7 +305,7 @@ func (b *Backend) resetRecord(w http.ResponseWriter, r *http.Request, a *album, 
 	j := b.newJob(a, now)
 	b.feed(j)
 	snap := j.snapshot()
-	writeJSON(w, http.StatusOK, map[string]any{"slots": len(j.items), "job": snap})
+	writeJSON(w, http.StatusOK, map[string]any{"slots": slots, "job": snap})
 }
 
 func (b *Backend) pauseRecord(paused bool) func(http.ResponseWriter, *http.Request, *album, time.Time) {
@@ -636,7 +639,7 @@ func (b *Backend) appleDownload(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case m != nil && m.SongState == domain.AudioDone:
 					resp.SkippedDownloaded++
-				case m != nil && m.ActiveJobID != "":
+				case m != nil && m.ActiveJobID != "" && m.SongState != "":
 					resp.SkippedActive++
 				default:
 					urls = append(urls, "https://music.apple.com/us/song/"+id)

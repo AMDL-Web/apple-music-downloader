@@ -369,6 +369,7 @@ func downloadTime(id string) time.Duration {
 func (j *job) place(i int, now time.Time) {
 	it := &j.items[i]
 	dl := downloadTime(it.AdamID)
+	j.selection.slots[it.AdamID] = demoSlot{state: domain.AudioRunning}
 	t := j.ran[i]
 	p := domain.ItemProgress{Resolved: true}
 	size := int64(durationMS(it.AdamID)) * 290
@@ -557,6 +558,7 @@ func (b *Backend) cancel(j *job, now time.Time) {
 	for i := range j.items {
 		if !finished(j.items[i].Status) {
 			j.items[i].Status, j.items[i].UpdatedAt = domain.ItemCancelled, now
+			j.selection.slots[j.items[i].AdamID] = demoSlot{state: domain.AudioPending}
 		}
 	}
 	// Every demo run is a record's, and a record's run stops by its pause.

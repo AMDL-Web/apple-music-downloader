@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"amdl/internal/client"
 	"amdl/internal/domain"
 )
 
@@ -34,5 +35,15 @@ func TestAlbumSelectionExtendsOneRunAndKeepsDoneFiles(t *testing.T) {
 		if it.AdamID == second || it.AdamID == fifth || it.Slot != domain.SlotMain {
 			t.Fatalf("unexpected item %+v", it)
 		}
+	}
+}
+
+func TestFailedTrackResetKeepsSuccessfulMainSlots(t *testing.T) {
+	t.Parallel()
+	_, c, _ := newDemo(t)
+	a := albums[1]
+	j, err := c.ResetRecord(t.Context(), domain.ResourceAlbum, a.id, client.RecordReset{What: "audio", States: []domain.AudioState{domain.AudioFailed}})
+	if err != nil || j == nil || j.TotalItems != len(a.tracks)-8 || j.AlbumProgress == nil || j.AlbumProgress.TracksDone != 8 {
+		t.Fatalf("reset failed slots: %+v, %v", j, err)
 	}
 }
