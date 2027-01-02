@@ -474,7 +474,7 @@ func MarkTotal(r *domain.ResourceMark, tracks int) int {
 		return 0
 	}
 	if r.Kind == domain.ResourceAlbum && !r.WantedAll && tracks > 0 {
-		return max(r.TracksWanted, tracks-r.WithheldCount)
+		return max(r.TracksDone, r.TracksWanted, tracks-r.WithheldCount)
 	}
 	return r.TracksWanted
 }

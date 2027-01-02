@@ -1047,7 +1047,7 @@
   "queueStatusDownloading": "Downloading",
   "queueStatusDecrypting": "Decrypting",
   "queueStatusTagging": "Tagging",
-  "queueStatusDone": "Done",
+  "queueStatusDone": "Downloaded",
   "queueStatusFailed": "Failed",
   "queueStatusCancelled": "Cancelled",
   "queueHeroProgress": "{done} of {tracks}",

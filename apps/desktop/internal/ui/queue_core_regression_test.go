@@ -17,7 +17,7 @@ import (
 	"amdl/internal/domain"
 )
 
-func TestSingleTrackHeroKeepsRunCountAndShowsTrackName(t *testing.T) {
+func TestSelectedTrackHeroShowsAlbumIdentityAndCoverage(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	now := time.Now()
@@ -49,21 +49,43 @@ func TestSingleTrackHeroKeepsRunCountAndShowsTrackName(t *testing.T) {
 	a.Sync()
 
 	j := a.Store.Job("j-single")
-	if got := a.heroTrackCount(j); got != 1 {
-		t.Fatalf("heroTrackCount(single-track partial album) = %d, want 1", got)
+	if got := a.heroTrackCount(j); got != 26 || j.TotalItems != 1 {
+		t.Fatalf("album count = %d, run count = %d", got, j.TotalItems)
 	}
-	if got := a.heroDisplayName(j); got != "One Last Kiss" {
-		t.Fatalf("heroDisplayName(single-track partial album) = %q, want %q", got, "One Last Kiss")
+	if got := a.heroDisplayName(j); got != "SCIENCE FICTION" {
+		t.Fatalf("heroDisplayName = %q", got)
 	}
-
 	tt := stillTester(a.View, 1280, 800)
 	defer tt.Close()
 	tt.Frame()
-	if !tt.HasText("One Last Kiss") {
-		t.Errorf("queue hero/row missing single track title: %q", tt.Texts())
+	if err := tt.Click("SCIENCE FICTION"); err != nil {
+		t.Fatal(err)
 	}
-	if tt.HasText(locales.CountTracks(26)) {
-		t.Errorf("queue hero jumped to full release track count (26): %q", tt.Texts())
+	tt.Frame()
+	if a.Screen != ScreenAlbum || a.openedByJob || a.Store.DetailID != "" || a.Store.Search.Album.ID != "1736889999" || !tt.HasText(locales.AlbumDownloadRest()) {
+		t.Fatalf("selection should open album with remaining tracks action: %q", tt.Texts())
+	}
+}
+
+func TestAlbumQueueProgressSurvivesRunCompletion(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	j := &store.Job{Job: domain.Job{ID: "run", Type: "album", ResourceKind: domain.ResourceAlbum, ResourceID: "album", Status: domain.JobRunning, TotalItems: 1, AlbumProgress: &domain.AlbumProgress{TracksWanted: 1, ReleaseTrackCount: 14, WithheldCount: 2, InFlight: 0.5}}}
+	if bar, _ := a.jobAlbum(j); bar.Live != 0.5/12 || bar.Total != 12 || a.jobCount(j) != "0/12 · 4%" {
+		t.Fatalf("live bar %+v, count %q", bar, a.jobCount(j))
+	}
+	if hit, ok := a.Store.JobAlbum(j); !ok || hit.TrackCount != 14 {
+		t.Fatalf("catalog hit %+v", hit)
+	}
+	j.Status, j.CompletedItems, j.Progress = domain.JobCompleted, 1, 1
+	j.AlbumProgress.InFlight, j.AlbumProgress.TracksDone = 0, 1
+	if bar, _ := a.jobAlbum(j); bar.Live != 1.0/12 || a.jobCount(j) != "1/12" {
+		t.Fatalf("settled bar %+v, count %q", bar, a.jobCount(j))
+	}
+	j.AlbumProgress.ReleaseTrackCount = 0
+	if got := a.jobCount(j); got != "1/—" {
+		t.Fatalf("unknown total: %s", got)
 	}
 }
 
@@ -618,7 +640,7 @@ func TestAllQueueRowStatesUniformlyOpenJobDetailWithAlbumJump(t *testing.T) {
 		},
 		{
 			Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "alb-done"}, Name: "Completed Record Album", By: "Band",
-			ResolvedAt: true, ActivityAt: now.Add(-3 * time.Minute),
+			ResolvedAt: true, WantedAll: true, ActivityAt: now.Add(-3 * time.Minute),
 			Rollup: domain.Rollup{State: domain.RecordComplete, TracksDone: 6, TracksWanted: 6},
 		},
 		{

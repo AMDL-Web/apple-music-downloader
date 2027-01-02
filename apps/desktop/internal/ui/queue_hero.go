@@ -196,7 +196,12 @@ func (a *App) hero(initial *store.Job, compact bool) {
 			pctMemo := ui.NewMemo(func() int {
 				_ = a.jobRev(jobID)
 				_ = a.sig.revJobStatus.Get()
-				return curJob().Percent()
+				j := curJob()
+				if _, ok := a.queueCoverage(j); ok {
+					al, _ := a.jobAlbum(j)
+					return al.Percent
+				}
+				return j.Percent()
 			})
 			ui.Column().Style(s.Align(s.End), s.Gap(10), s.Justify(s.SpaceBetween), s.NoShrink(true), a.heroSideOpacity(heroFrom(initial))).Children(func() {
 				// The number keeps the room of three digits, so reaching 100
@@ -417,6 +422,9 @@ func (a *App) heroNames(curJob func() *store.Job, kickerFn func() string, hc her
 		})
 	}
 	renderTags := func(wrap bool) {
+		if curJob().ResourceKind == domain.ResourceAlbum && curJob().ArtistName != "" {
+			metaTextFn(func() string { return "· " + locales.KindAlbum() }, heroBy).Style(s.TextColor(hc.meta.Get), s.SingleLine(true), s.NoShrink(true))
+		}
 		if curJob().IsMusicVideo() {
 			trail := metaTextFn(func() string {
 				_ = a.sig.revJobStatus.Get()
@@ -448,13 +456,12 @@ func (a *App) heroNames(curJob func() *store.Job, kickerFn func() string, hc her
 				fb, fbWarn := jobFallbackBadge(j)
 				return heroTagsKey{
 					quality: jobQuality(j),
-					tracks:  fmt.Sprint(a.heroTrackCount(j)),
+					tracks:  a.heroTrackLabel(j),
 					alac:    jobALACWarningBadge(j),
 					fb:      fb,
 					fbWarn:  fbWarn,
 				}
 			}, func(vals heroTagsKey) {
-				j := curJob()
 				if q := vals.quality; q != "" {
 					hi := uikit.IsHiRes(q)
 					a.inScreen(ScreenQueue, func() {
@@ -481,14 +488,13 @@ func (a *App) heroNames(curJob func() *store.Job, kickerFn func() string, hc her
 					})
 					a.flyHeroUnpairedPill(el, from, partFallback)
 				}
-				n := a.heroTrackCount(j)
-				if n > 0 {
+				if vals.tracks != "" {
 					trail := ui.Row().Key("hero-tags-trail").Style(s.Gap(tagGap), s.Align(s.Center), s.NoShrink(true))
 					a.flyHeroTrailTags(trail, from)
 					trail.Children(func() {
 						// The page has no place for it: it rides beside the
 						// preceding status pills and fades with the queue.
-						uikit.TagFn(locales.CountTracks(n), false, hc.meta.Get)
+						uikit.TagFn(vals.tracks, false, hc.meta.Get)
 					})
 				}
 			})
@@ -552,66 +558,53 @@ func jobFallbackBadge(j *store.Job) (string, bool) {
 	return formatFallbackBadge(downCodecs, latCodecs)
 }
 
-// singleTrackTitle returns the concrete track title for a single-track
-// partial album download (!WantedAll) or song run once its item is loaded,
-// returning "" for full-album releases or multi-track runs.
-func (a *App) singleTrackTitle(j *store.Job, r *store.Record) string {
-	if j == nil || j.IsMusicVideo() || j.TotalItems != 1 || len(j.Items) != 1 {
-		return ""
-	}
-	title := strings.TrimSpace(j.Items[0].Title)
-	if title == "" {
-		return ""
-	}
-	if r != nil && r.Ref.Kind == domain.ResourceAlbum && r.WantedAll {
-		return ""
-	}
-	if r == nil && j.Type != "song" {
-		return ""
-	}
-	return title
-}
-
-// heroDisplayName returns the title shown in the queue hero, surfacing the
-// downloaded song name for a single-track partial album download instead of
-// only showing the parent album name.
 func (a *App) heroDisplayName(j *store.Job) string {
 	if j == nil {
 		return ""
 	}
-	if track := a.singleTrackTitle(j, a.rowRecord(j)); track != "" {
-		return track
+	if j.ResourceKind == domain.ResourceAlbum && j.Title != "" {
+		return j.Title
 	}
 	return j.Name()
 }
 
-// heroTrackCount returns the track count shown on the hero tag: for a completed
-// whole-album/playlist follow-up run (WantedAll), prefer the full record track
-// count so the hero agrees with the queue row below it; for partial album runs
-// (!WantedAll), keep the run's track count instead of jumping to the full
-// album release count.
 func (a *App) heroTrackCount(j *store.Job) int {
-	n := j.TotalItems
-	if j.Status == domain.JobCompleted && j.ResourceID != "" {
+	if p, ok := a.queueCoverage(j); ok {
+		return p.Total()
+	}
+	if j.Status == domain.JobCompleted && j.ResourceKind == domain.ResourcePlaylist {
 		if r := a.rowRecord(j); r != nil {
-			if r.WantedAll {
-				n = max(n, r.TrackCount(), r.TracksDone)
-			} else if n <= 0 {
-				n = max(r.TracksWanted, r.TracksDone)
-			}
+			return max(j.TotalItems, r.TrackCount(), r.TracksDone)
 		}
 	}
-	return n
+	return j.TotalItems
+}
+
+func (a *App) heroTrackLabel(j *store.Job) string {
+	if p, ok := a.queueCoverage(j); ok && p.CanExpand() && j.Status.IsTerminal() {
+		return coverageCount(p)
+	}
+	if n := a.heroTrackCount(j); n > 0 {
+		return locales.CountTracks(n)
+	}
+	return ""
 }
 
 func (a *App) heroProgressText(j *store.Job) string {
 	if j.IsMusicVideo() {
 		return videoFacts(videoStage(j), jobWaitSummary(j, a.uiCtx().Now()))
 	}
-	if j.TotalItems == 0 {
+	done, total := j.Done(), j.TotalItems
+	if p, ok := a.queueCoverage(j); ok {
+		if p.Total() == 0 {
+			return coverageCount(p)
+		}
+		done, total = p.TracksDone, p.Total()
+	}
+	if total == 0 {
 		return locales.QueueHeroResolvingLink()
 	}
-	parts := []string{locales.QueueHeroProgress(j.Done(), locales.CountTracks(j.TotalItems))}
+	parts := []string{locales.QueueHeroProgress(done, locales.CountTracks(total))}
 	if wait := jobWaitSummary(j, a.uiCtx().Now()); wait != "" {
 		parts = append(parts, wait)
 		return strings.Join(parts, " · ")

@@ -334,7 +334,7 @@
   "queueStatusDownloading": "下载中",
   "queueStatusDecrypting": "解密中",
   "queueStatusTagging": "写入标签",
-  "queueStatusDone": "已完成",
+  "queueStatusDone": "已下载",
   "queueStatusFailed": "失败",
   "queueStatusCancelled": "已取消",
   "queueHeroProgress": "{done} / {tracks}",

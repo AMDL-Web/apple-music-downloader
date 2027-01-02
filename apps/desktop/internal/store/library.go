@@ -87,6 +87,12 @@ func (r Record) TrackCount() int {
 	return 0
 }
 
+// Coverage is the display scope. Playlists and videos always use their
+// effective wanted count.
+func (r Record) Coverage() domain.AlbumProgress {
+	return domain.AlbumProgress{WantedAll: r.Ref.Kind != domain.ResourceAlbum || r.WantedAll, TracksDone: r.TracksDone, TracksWanted: r.TracksWanted, ReleaseTrackCount: r.ReleaseTrackCount, WithheldCount: r.WithheldCount}
+}
+
 // Link is the record's Apple Music link.
 func (r Record) Link() string {
 	sf := r.Storefront

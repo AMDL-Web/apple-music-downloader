@@ -4033,13 +4033,13 @@ func (msgs Messages) QueueStatusTagging() string {
 	return Catalog.Format(msgs.locale, "queueStatusTagging", nil)
 }
 
-// QueueStatusDone says "Done"
+// QueueStatusDone says "Downloaded"
 // in the language the app shows.
 func QueueStatusDone() string {
 	return Catalog.Say("queueStatusDone", nil)
 }
 
-// QueueStatusDone says "Done"
+// QueueStatusDone says "Downloaded"
 // in the language of msgs.
 func (msgs Messages) QueueStatusDone() string {
 	return Catalog.Format(msgs.locale, "queueStatusDone", nil)

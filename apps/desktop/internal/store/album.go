@@ -273,6 +273,17 @@ func (s *Store) JobAlbum(j *Job) (client.SearchHit, bool) {
 	h := client.SearchHit{Type: typ, ID: id, Name: j.Title, URL: j.Input, ArtistName: j.ArtistName, ArtistID: ampapi.ArtistIDFromURL(j.ArtistURL), ArtworkURL: j.ArtworkURL,
 		ArtworkBgColor: j.ArtworkBgColor, ArtworkTextColor1: j.ArtworkTextColor1, ArtworkTextColor2: j.ArtworkTextColor2,
 		ArtworkTextColor3: j.ArtworkTextColor3, ArtworkTextColor4: j.ArtworkTextColor4, TrackCount: j.TotalItems}
+	if kind == domain.ResourceAlbum {
+		h.TrackCount = s.ReleaseTrackCount(kind, id)
+		if p := j.AlbumProgress; p != nil && p.ReleaseTrackCount > 0 {
+			h.TrackCount = p.ReleaseTrackCount
+		}
+		// A run may have been submitted from a track link.
+		sf := cmp.Or(j.Storefront, LinkStorefront(j.Input))
+		if sf != "" {
+			h.URL = Record{Ref: domain.ResourceRef{Kind: kind, ID: id}, Storefront: sf}.Link()
+		}
+	}
 	if j.Status == domain.JobQueued || j.Status == domain.JobRunning {
 		h.Resource = s.RecordMark(kind, id)
 		if h.Resource == nil {

@@ -1535,7 +1535,13 @@ func (s *Store) applyDecodedEvents(id string, batch []decodedJobEvent) {
 			if now.IsZero() {
 				now = s.now()
 			}
+			// Per-run milestone events omit read-only API projections. Keep
+			// the last coverage until the overview or detail refresh arrives.
+			coverage := j.AlbumProgress
 			j.Job = *de.job
+			if j.AlbumProgress == nil {
+				j.AlbumProgress = coverage
+			}
 			j.recompute(now)
 			s.noteJobLiveProgress(j)
 			prevPhase = j.Phase()

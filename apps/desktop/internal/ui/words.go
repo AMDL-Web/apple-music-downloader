@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -130,10 +131,44 @@ func (a *App) countsAlbum(completed, skipped, failed, cancelled, total int, fail
 	return al
 }
 
+// queueCoverage never changes the run counters used by detail and runListed.
+// The record also covers older servers and the gap before a submit's upsert.
+func (a *App) queueCoverage(j *store.Job) (domain.AlbumProgress, bool) {
+	if j.ResourceKind != domain.ResourceAlbum || j.ResourceID == "" {
+		return domain.AlbumProgress{}, false
+	}
+	if j.AlbumProgress != nil && !j.Status.IsTerminal() {
+		return *j.AlbumProgress, true
+	}
+	ref := domain.ResourceRef{Kind: j.ResourceKind, ID: j.ResourceID}
+	if a.Store != nil {
+		if r := a.Store.Queue.Find(ref); r != nil && (j.AlbumProgress == nil || r.ActiveJobID == "") {
+			return r.Coverage(), true
+		}
+	}
+	if j.AlbumProgress != nil {
+		return *j.AlbumProgress, true
+	}
+	return domain.AlbumProgress{}, false
+}
+
+func coverageCount(p domain.AlbumProgress) string {
+	if p.Total() == 0 {
+		return strconv.Itoa(p.TracksDone) + "/—"
+	}
+	return strconv.Itoa(p.TracksDone) + "/" + strconv.Itoa(p.Total())
+}
+
 // jobAlbum returns the job's AlbumBar model (falling back to cached counters
 // plus overall live progress until all tracks arrive) and whether the job is
 // still resolving tracks.
 func (a *App) jobAlbum(j *store.Job) (al progress.Album, resolving bool) {
+	if p, ok := a.queueCoverage(j); ok {
+		al = a.countsAlbum(p.TracksDone, 0, 0, 0, p.Total(), false)
+		al.Live = p.Fraction()
+		al.Percent = int(math.Round(al.Live * 100))
+		return al, p.Total() == 0 && !j.Status.IsTerminal()
+	}
 	al = j.Album()
 	if al.Total == 0 || len(j.Items) < j.TotalItems {
 		if j.TotalItems > 0 || j.Status == domain.JobFailed {
@@ -198,7 +233,13 @@ func (a *App) jobCount(j *store.Job) string {
 		return ""
 	}
 	k := rowCountKey{total: j.TotalItems, done: j.Done(), running: j.Status == domain.JobRunning}
-	if k.running {
+	if p, ok := a.queueCoverage(j); ok {
+		k.total, k.done = p.Total(), p.TracksDone
+		if k.total == 0 {
+			return coverageCount(p)
+		}
+		k.percent = int(math.Round(p.Fraction() * 100))
+	} else if k.running {
 		k.percent = j.Percent()
 	}
 	return a.texts.rowCount.of(k, func(k rowCountKey) string {
