@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { brotliCompressSync, brotliDecompressSync } from "node:zlib";
 import test from "node:test";
-import { readFileSync } from "node:fs";
 import { loadInstanceConfig } from "./config.mjs";
+import { findChrome } from "./og.mjs";
 import { renderStaticPages } from "./page.mjs";
 import { serveBuild } from "./router.mjs";
+import { locales } from "./public/strings.js";
 import { channelHeads, channelOptions, checkIntervalMs, compareSemverTag, relay, resolveChannel, selectBuild } from "./public/versions.js";
 import {
   forgetDatabase,
@@ -605,4 +611,117 @@ test("amdl.dev/badge/*.svg serves R2 SVGs through edge cache and rejects unknown
     assert.equal(res.status, 404, `${url} (${mode})`);
   }
   assert.equal(reads, readsBeforeReject);
+});
+
+test("landing pages render the official five-mark SVG and drop legacy 4-bar logo markup/colors", () => {
+  const demo = loadInstanceConfig({ profile: "demo" });
+  const selfHosted = loadInstanceConfig({ profile: "self-hosted" });
+
+  for (const [name, cfg, expectedMini] of [
+    ["demo", demo, 3],
+    ["self-hosted", selfHosted, 0],
+  ]) {
+    const html = renderStaticPages([], cfg).get("zh-Hans");
+    assert.doesNotMatch(html, /<i><\/i><i><\/i><i><\/i><i><\/i>/, `${name} still contains legacy 4-bar markup`);
+    assert.equal((html.match(/<svg class="app-mark"/g) || []).length, 1, `${name} app-mark count`);
+    assert.equal((html.match(/<svg class="mini-mark"/g) || []).length, expectedMini, `${name} mini-mark count`);
+    for (let i = 1; i <= 5; i++) {
+      assert.match(html, new RegExp(`class="mark-b${i}"`), `${name} missing mark-b${i}`);
+    }
+  }
+
+  const css = readFileSync(new URL("./public/demo.css", import.meta.url), "utf8");
+  for (const legacy of ["#0a0a0a", "#ff4f79", "#ffaa33", "#32d583", "#7c8cff", ".app-mark i", ".mini-mark i"]) {
+    assert.ok(!css.includes(legacy), `demo.css still contains legacy logo style: ${legacy}`);
+  }
+});
+
+test("landing page explanatory copy stays single-line across all 4 locales at desktop width", (t) => {
+  let chrome = "";
+  try {
+    chrome = findChrome();
+  } catch {
+    t.skip("no Chrome/Chromium binary available for layout check");
+    return;
+  }
+
+  const demo = loadInstanceConfig({ profile: "demo" });
+  const plain = { ...demo, turnstileSiteKey: "", wrapperUrl: "" };
+  const selfHosted = loadInstanceConfig({ profile: "self-hosted" });
+  const css = readFileSync(new URL("./public/demo.css", import.meta.url), "utf8");
+
+  const blocks = [];
+  for (const [profile, cfg] of [["demo", demo], ["plain", plain], ["self-hosted", selfHosted]]) {
+    const pages = renderStaticPages([], cfg);
+    for (const lang of locales) {
+      const html = pages.get(lang);
+      const inner = html.match(/<main id="welcome"[^>]*>([\s\S]*?)<\/main>/)?.[1];
+      assert.ok(inner, `missing <main> for ${profile}/${lang}`);
+      blocks.push(`<div class="case demo" data-profile="${profile}" data-lang="${lang}" lang="${lang}">${inner}</div>`);
+    }
+  }
+
+  const doc = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+${css}
+.case { width: 1280px; padding: 28px 32px; }
+.case .stage { display: block; min-height: 0; }
+.case .slide { opacity: 1 !important; visibility: visible !important; position: static !important; margin-bottom: 24px; }
+</style>
+</head>
+<body>
+${blocks.join("\n")}
+<pre id="audit"></pre>
+<script>
+const wraps = [];
+for (const box of document.querySelectorAll(".case")) {
+  const profile = box.dataset.profile;
+  const lang = box.dataset.lang;
+  box.querySelectorAll(".slide").forEach((slide, idx) => {
+    for (const el of slide.querySelectorAll(".lead, .fact-body, .fact-title, h1, .flow-badge, .flow-tag")) {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const rects = Array.from(range.getClientRects()).filter(r => r.width > 0 && r.height > 0);
+      const lines = new Set(rects.map(r => Math.round(r.top))).size;
+      if (lines > 1) {
+        wraps.push({ profile, lang, slide: idx + 1, cls: el.className || el.tagName, lines, text: el.textContent.trim() });
+      }
+    }
+  });
+}
+document.getElementById("audit").textContent = JSON.stringify(wraps);
+</script>
+</body>
+</html>`;
+
+  const dir = mkdtempSync(join(tmpdir(), "amdl-web-layout-"));
+  try {
+    const htmlPath = join(dir, "audit.html");
+    writeFileSync(htmlPath, doc, "utf8");
+    const run = spawnSync(
+      chrome,
+      [
+        "--headless",
+        "--no-sandbox",
+        "--disable-gpu",
+        "--hide-scrollbars",
+        "--force-device-scale-factor=1",
+        "--window-size=1280,900",
+        `--user-data-dir=${join(dir, "profile")}`,
+        "--dump-dom",
+        pathToFileURL(htmlPath).href,
+      ],
+      { encoding: "utf8", timeout: 30_000 },
+    );
+    assert.equal(run.status, 0, `chromium failed: ${run.stderr}`);
+    const match = run.stdout.match(/<pre id="audit">([\s\S]*?)<\/pre>/);
+    assert.ok(match, "missing audit output in Chromium DOM dump");
+    const wraps = JSON.parse(match[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">"));
+    assert.deepEqual(wraps, [], `unexpected wrapped landing copy:\n${JSON.stringify(wraps, null, 2)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

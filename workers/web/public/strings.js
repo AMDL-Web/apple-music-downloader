@@ -165,10 +165,10 @@ const strings = {
   ],
   relayTitle3: ["白名单与自建中继", "白名單與自建中繼", "宛先制限と自前リレー", "Allowlist & custom relay"],
   relayBody3: [
-    "仅放行白名单域名（%），可在设置中更换自建 wss://。",
-    "僅放行白名單網域（%），可在設定中更換自建 wss://。",
-    "許可リスト（%）のみ接続。設定で自前 wss:// に切替可能。",
-    "Allowlisted hosts only (%), or switch to your own wss:// relay.",
+    "仅放行 %，设置中可更换自建 wss://。",
+    "僅放行 %，設定中可更換自建 wss://。",
+    "% のみ接続。設定で自前 wss:// に切替可。",
+    "Only %; set a custom wss:// in Settings.",
   ],
 
   // Page 4 · Hosting & launch
