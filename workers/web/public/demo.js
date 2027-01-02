@@ -14,7 +14,7 @@ import {
   selectDatabaseForBuild,
 } from "./profile.js";
 import { t } from "./strings.js";
-import { createDemoSessionManager } from "./demo-session.js";
+import { attachDemoSessionProperties, createDemoSessionManager } from "./demo-session.js";
 
 const $ = id => document.getElementById(id);
 const storageKey = "amdl:demo:v1";
@@ -482,16 +482,12 @@ async function bootApp(database) {
   const sidebarLabel = activeChannel
     ? `${t(activeChannel)} · ${title(b)}` + (customWisp || wisp === "disabled" ? ` · ${wispNote}` : "")
     : `${title(b)} · ${wispNote}`;
-  window.__amdlDemo = {
+  window.__amdlDemo = attachDemoSessionProperties({
     mode: instanceMode,
     wisp, database, databases: databaseChoices, loadWasm, failed,
     cacheName,
     backendCacheKey: b.split ? backendCacheKey(b) : "",
     seedConfig,
-    wrapperUrl,
-    dpopPrivateKey: demoSession ? await demoSession.getDpopPrivateKey() : null,
-    onWrapperActivity: demoSession?.noteActivity,
-    refreshWrapperSession: demoSession?.refreshSession,
     wrapperRateLimit,
     defaultTheme,
     defaultAtmos,
@@ -509,7 +505,10 @@ async function bootApp(database) {
       return apply(`${chanPrefix}${activeChannel}`, customWisp);
     },
     label: sidebarLabel,
-  };
+  }, demoSession, {
+    wrapperUrl,
+    dpopPrivateKey: demoSession ? await demoSession.getDpopPrivateKey() : null,
+  });
   const notifyUpdate = () => {
     if (window.__amdlDemo) {
       window.__amdlDemo.availableUpdate = availableUpdate;

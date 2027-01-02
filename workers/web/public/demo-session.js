@@ -135,6 +135,8 @@ export function createDemoSessionManager({
   const enabled = Boolean(endpoint && typeof siteKey === "string" && siteKey.trim());
   let binding, inFlight, refreshTimer;
   let lastMintedAt = null, refreshAt = null, lastActivityAt = null;
+  let activityRequired = Boolean(requireActivity);
+  let legacyFallback = false;
   let started = false, disposed = false, warmed = false;
 
   function getBinding() {
@@ -151,7 +153,7 @@ export function createDemoSessionManager({
   }
 
   function hasRecentActivity() {
-    if (!requireActivity) return true;
+    if (!activityRequired) return true;
     if (lastActivityAt === null) return false;
     return lastMintedAt === null || lastActivityAt > lastMintedAt;
   }
@@ -159,7 +161,7 @@ export function createDemoSessionManager({
   function schedule() {
     clearTimeout(refreshTimer);
     if (!started || disposed || !visible() || refreshAt === null) return;
-    if (requireActivity && !hasRecentActivity()) return;
+    if (activityRequired && !hasRecentActivity()) return;
     const delay = refreshAt - now();
     if (delay <= 0) void ensureSession({ reason: "proactive" });
     else refreshTimer = setTimeout(schedule, Math.min(delay, 0x7fffffff));
@@ -293,13 +295,13 @@ export function createDemoSessionManager({
       return inFlight.promise;
     }
     clearTimeout(refreshTimer);
-    if (proactive && requireActivity && !hasRecentActivity()) {
+    if (proactive && activityRequired && !hasRecentActivity()) {
       return Promise.resolve({ ok: false, error: "Demo wrapper idle" });
     }
     // Retry a deferred or failed attempt on the next visible/online event.
     refreshAt = 0;
     if (proactive && !visible()) return Promise.resolve({ ok: false, error: "Demo page hidden" });
-    const probeFirst = reason === "warm" || (proactive && requireActivity);
+    const probeFirst = reason === "warm" || (proactive && (activityRequired || legacyFallback));
     inFlight = { proactive, probeFirst, controller: new AbortController() };
     inFlight.promise = mint(inFlight)
       .catch(error => {
@@ -309,6 +311,18 @@ export function createDemoSessionManager({
       })
       .finally(() => { inFlight = null; });
     return inFlight.promise;
+  }
+
+  function enableLegacyFallback() {
+    if (!enabled || disposed) return;
+    activityRequired = false;
+    legacyFallback = true;
+    if (!warmed) {
+      warmed = true;
+      void ensureSession({ reason: "warm" });
+      return;
+    }
+    schedule();
   }
 
   function noteActivity() {
@@ -350,5 +364,64 @@ export function createDemoSessionManager({
     }
   }
 
-  return { enabled, getDpopPrivateKey, ensureSession, noteActivity, refreshSession, startLifecycle, dispose };
+  return {
+    enabled,
+    getDpopPrivateKey,
+    ensureSession,
+    enableLegacyFallback,
+    noteActivity,
+    refreshSession,
+    startLifecycle,
+    dispose,
+  };
+}
+
+// Legacy builds (<= v2.8.3) read __amdlDemo.wrapperUrl when starting their
+// backend worker, but never read refreshWrapperSession / onWrapperActivity /
+// dpopPrivateKey because they predate the demo-session protocol. Detect that
+// synchronously in a microtask and fall back to probing/minting an L1 session
+// so pinned stable builds do not stall on 401 after unverified grace expires.
+export function attachDemoSessionProperties(target, demoSession, { wrapperUrl, dpopPrivateKey }) {
+  let sessionBridgeRead = false;
+  let fallbackScheduled = false;
+  Object.defineProperties(target, {
+    wrapperUrl: {
+      enumerable: true,
+      configurable: true,
+      get() {
+        if (demoSession && !sessionBridgeRead && !fallbackScheduled) {
+          fallbackScheduled = true;
+          queueMicrotask(() => {
+            if (!sessionBridgeRead) demoSession.enableLegacyFallback?.();
+          });
+        }
+        return wrapperUrl;
+      },
+    },
+    dpopPrivateKey: {
+      enumerable: true,
+      configurable: true,
+      get() {
+        sessionBridgeRead = true;
+        return dpopPrivateKey;
+      },
+    },
+    onWrapperActivity: {
+      enumerable: true,
+      configurable: true,
+      get() {
+        sessionBridgeRead = true;
+        return demoSession?.noteActivity;
+      },
+    },
+    refreshWrapperSession: {
+      enumerable: true,
+      configurable: true,
+      get() {
+        sessionBridgeRead = true;
+        return demoSession?.refreshSession;
+      },
+    },
+  });
+  return target;
 }
