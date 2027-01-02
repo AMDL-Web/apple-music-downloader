@@ -13,7 +13,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/artwork"
-	"amdl/apps/desktop/internal/mode"
 	"amdl/apps/desktop/internal/setup"
 	"amdl/apps/desktop/internal/store"
 	"amdl/apps/desktop/internal/testkit"
@@ -39,8 +38,8 @@ var pixelParityScreens = []struct {
 
 // TestLiveThemeSwitchPixelParity verifies that mounting every main screen in
 // one appearance and switching live to the opposite appearance (Dark <-> Light)
-// without tearing down the root tree produces pixels identical to mounting
-// directly in the target appearance.
+// without tearing down the root tree matches a fresh target-theme mount
+// within the per-channel rendering tolerance.
 func TestLiveThemeSwitchPixelParity(t *testing.T) {
 	t.Parallel()
 	skipHeadlessPixelProbe(t)
@@ -121,7 +120,8 @@ func TestFastPathScreensPixelParity(t *testing.T) {
 					fullSyncImg = cloneRGBA(settlePixelParity(t, a, th, tt))
 				})
 				synctest.Test(t, func(t *testing.T) {
-					_, th, tt := newPixelParityAppFastPath(t, theme, true, sc.open)
+					a, th := newPixelParityBackend(t, theme, true)
+					tt := mountPixelParityScreen(t, a, th, sc.open)
 					fastPathImg = cloneRGBA(settlePixelParityFastPath(t, th, tt))
 				})
 				comparePixelParityImages(t, "fastpath-"+sc.name+"-"+theme, fullSyncImg, fastPathImg)
@@ -260,117 +260,76 @@ func settlePixelParityFastPath(t *testing.T, th *testkit.Thread, tt *ui.Tester) 
 	return nil
 }
 
-func newPixelParityApp(t *testing.T, theme string, flatBackdrop bool, open func(a *App)) (*App, *testkit.Thread, *ui.Tester) {
+// Both paths use the same clock, backend and artwork queue. Only the fast
+// path delivers store updates directly through SyncStore.
+func newPixelParityBackend(t *testing.T, theme string, fastPath bool) (*App, *testkit.Thread) {
 	t.Helper()
 	now := func() time.Time { return pixelParityNow }
 	b, c := testkit.Demo(t, now)
 	th := testkit.NewThread(t)
-	s := mode.DefaultSettings()
-	s.Mode, s.RemoteURL = mode.Remote, "http://nas:18570"
-	st := store.New(th.Post, nil)
-	st.SetAfter(testkit.Soon)
-	st.SetClock(now)
 	a := &App{
-		Store:        st,
 		Art:          artwork.NewWith(th.Post, b.Transport()).WithClock(now),
-		Settings:     s,
-		Act:          &fakeActions{},
-		Theme:        theme,
-		Setup:        setup.New(th.Post, setup.Deps{}),
-		NoMotion:     true,
-		FlatBackdrop: flatBackdrop,
-	}
-	st.Connect(c)
-	t.Cleanup(st.Close)
-	th.Until(func() bool { return st.Loaded })
-	tt := ui.NewTester(a.View, 1024, 640)
-	t.Cleanup(tt.Close)
-	tt.SetScale(1)
-	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-	tt.SetDark(theme == "dark")
-	open(a)
-	return a, th, tt
-}
-
-func newPixelParityAppFastPath(t *testing.T, theme string, flatBackdrop bool, open func(a *App)) (*App, *testkit.Thread, *ui.Tester) {
-	t.Helper()
-	now := func() time.Time { return pixelParityNow }
-	b, c := testkit.Demo(t, now)
-	th := testkit.NewThread(t)
-	s := mode.DefaultSettings()
-	s.Mode, s.RemoteURL = mode.Remote, "http://nas:18570"
-	var a *App
-	storePost := func(fn func()) {
-		th.Post(func() {
-			fn()
-			if a != nil {
-				a.SyncStore()
-			}
-		})
-	}
-	st := store.New(storePost, nil)
-	st.SetAfter(testkit.Soon)
-	st.SetClock(now)
-	a = &App{
-		Store:        st,
-		Art:          artwork.NewWith(th.Post, b.Transport()).WithClock(now),
-		Settings:     s,
-		Act:          &fakeActions{},
-		Theme:        theme,
-		Setup:        setup.New(th.Post, setup.Deps{}),
-		NoMotion:     true,
-		FlatBackdrop: flatBackdrop,
-	}
-	st.Connect(c)
-	t.Cleanup(st.Close)
-	th.Until(func() bool { return st.Loaded })
-	tt := ui.NewTester(a.View, 1024, 640)
-	t.Cleanup(tt.Close)
-	tt.SetScale(1)
-	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
-	tt.SetDark(theme == "dark")
-	open(a)
-	return a, th, tt
-}
-
-func newPixelParityPanelApp(t *testing.T, theme string) (*App, *testkit.Thread, *ui.Tester) {
-	t.Helper()
-	now := func() time.Time { return pixelParityNow }
-	b, c := testkit.Demo(t, now)
-	th := testkit.NewThread(t)
-	s := mode.DefaultSettings()
-	s.Mode, s.RemoteURL = mode.Remote, "http://nas:18570"
-	var a *App
-	storePost := func(fn func()) {
-		th.Post(func() {
-			fn()
-			if a != nil {
-				a.SyncStore()
-			}
-		})
-	}
-	st := store.New(storePost, nil)
-	st.SetAfter(testkit.Soon)
-	st.SetClock(now)
-	a = &App{
-		Store:        st,
-		Art:          artwork.NewWith(th.Post, b.Transport()).WithClock(now),
-		Settings:     s,
+		Settings:     remoteSettings(),
 		Act:          &fakeActions{},
 		Theme:        theme,
 		Setup:        setup.New(th.Post, setup.Deps{}),
 		NoMotion:     true,
 		FlatBackdrop: true,
 	}
-	st.Connect(c)
-	t.Cleanup(st.Close)
-	th.Until(func() bool { return st.Loaded })
-	tt := ui.NewTester(a.Panel, PanelWidth, 460)
+	post := th.Post
+	if fastPath {
+		post = func(fn func()) {
+			th.Post(func() {
+				fn()
+				a.SyncStore()
+			})
+		}
+	}
+	a.Store = store.New(post, nil)
+	a.Store.SetAfter(testkit.Soon)
+	a.Store.SetClock(now)
+	a.Store.Connect(c)
+	t.Cleanup(a.Store.Close)
+	th.Until(func() bool { return a.Store.Loaded })
+	return a, th
+}
+
+func newPixelParityApp(t *testing.T, theme string, flatBackdrop bool, open func(a *App)) (*App, *testkit.Thread, *ui.Tester) {
+	t.Helper()
+	a, th := newPixelParityBackend(t, theme, false)
+	a.FlatBackdrop = flatBackdrop
+	return a, th, mountPixelParityScreen(t, a, th, open)
+}
+
+func mountPixelParityScreen(t *testing.T, a *App, th *testkit.Thread, open func(a *App)) *ui.Tester {
+	t.Helper()
+	tt := newPixelParityTester(t, a.Theme, a.View, 1024, 640)
+	open(a)
+	if a.Screen == ScreenAlbum {
+		// The demo replays the running job's activity separately from its
+		// tracks. Two identical frames can precede the first queued event.
+		th.Until(func() bool {
+			j := a.Store.Detail()
+			return a.Store.Search.Album.Status == store.SearchReady && j != nil && len(j.Activity) > 0
+		})
+	}
+	return tt
+}
+
+func newPixelParityPanelApp(t *testing.T, theme string) (*App, *testkit.Thread, *ui.Tester) {
+	t.Helper()
+	a, th := newPixelParityBackend(t, theme, true)
+	return a, th, newPixelParityTester(t, theme, a.Panel, PanelWidth, 460)
+}
+
+func newPixelParityTester(t *testing.T, theme string, view func(), width, height float32) *ui.Tester {
+	t.Helper()
+	tt := ui.NewTester(view, width, height)
 	t.Cleanup(tt.Close)
 	tt.SetScale(1)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.SetDark(theme == "dark")
-	return a, th, tt
+	return tt
 }
 
 func drawPanelParity(t *testing.T, theme string) *image.RGBA {
@@ -437,10 +396,10 @@ func drawActiveAndInactive(t *testing.T, theme string, open func(a *App)) (*imag
 	return activeImg, inactiveImg
 }
 
-const (
-	pixelParityChannelSlack = 8
-	pixelParityPixelSlack   = 0.002
-)
+// Allow small rounding differences in shader output. Both frames use the
+// same renderer and fonts, so an area allowance would only hide local
+// regressions such as a few hundred queue accent pixels turning grey.
+const pixelParityChannelSlack = 8
 
 func comparePixelParityImages(t *testing.T, label string, want, got *image.RGBA) {
 	t.Helper()
@@ -458,8 +417,7 @@ func comparePixelParityImages(t *testing.T, label string, want, got *image.RGBA)
 			}
 		}
 	}
-	total := got.Bounds().Dx() * got.Bounds().Dy()
-	if float64(n) > pixelParityPixelSlack*float64(total) {
-		t.Errorf("%s: %d of %d pixels differ by more than %d levels", label, n, total, pixelParityChannelSlack)
+	if n > 0 {
+		t.Errorf("%s: %d of %d pixels differ by more than %d levels", label, n, got.Rect.Dx()*got.Rect.Dy(), pixelParityChannelSlack)
 	}
 }
