@@ -111,7 +111,6 @@ const FULL_VERIFY_PATTERNS = [
 const DESKTOP_UI_IMPORT = 'amdl/apps/desktop/internal/ui';
 export const HEAVY_UI_RENDER_PKGS = new Set([
   DESKTOP_UI_IMPORT,
-  'amdl/apps/desktop/internal/golden',
 ]);
 
 export const DESKTOP_UI_PKG = importPathToRelSpec(DESKTOP_UI_IMPORT);
@@ -199,7 +198,7 @@ const EXTRA_PACKAGE_MAPPINGS = [
   { pattern: /^internal\/api\/openapi\.yaml$/, pkgs: ['amdl/internal/api', 'amdl/internal/capability'] },
   { pattern: /^configs\//, pkgs: ['amdl/internal/config', 'amdl/internal/hooks', 'amdl/tools/repocheck'] },
   { pattern: /^apps\/amdl\/skill\//, pkgs: ['amdl/apps/amdl/skill', 'amdl/apps/amdl'] },
-  { pattern: /^apps\/desktop\/locales\//, pkgs: ['amdl/apps/desktop/locales', 'amdl/apps/desktop/internal/ui', 'amdl/apps/desktop/internal/golden'] },
+  { pattern: /^apps\/desktop\/locales\//, pkgs: ['amdl/apps/desktop/locales', 'amdl/apps/desktop/internal/ui'] },
   { pattern: /^apps\/desktop\/web\//, pkgs: ['amdl/apps/desktop/web/build', 'amdl/apps/desktop'] },
 ];
 
@@ -535,7 +534,7 @@ export function planVerification(rawFiles, graph, opts = {}) {
   const runUiBehavior = testCompileOnlySet.has(DESKTOP_UI_PKG) &&
     computeReverseClosure(uiBehaviorSeeds, graph).has(DESKTOP_UI_IMPORT);
   if (runUiBehavior) testCompileOnlySet.delete(DESKTOP_UI_PKG);
-  const uiScope = runUiBehavior ? 'CPU UI behavior, compile-only golden' :
+  const uiScope = runUiBehavior ? 'CPU UI behavior' :
     `${runHeavyUI ? 'including' : 'compile-only'} heavy UI render tests`;
 
   const fmtFiles = files.filter((f) => f.endsWith('.go'));

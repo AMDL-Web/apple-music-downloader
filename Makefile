@@ -149,11 +149,11 @@ race-ui: ## Run the desktop UI and its feature packages under the race detector
 			echo "race-ui: unsupported RACE_SHARD=$(RACE_SHARD) (want '', 'ui', 'ui:1/2', or 'ui:2/2')" >&2; exit 2 ;; \
 	esac
 
-# Ordinary shards exclude the separate UI job, golden rendering, and
+# Ordinary shards exclude the separate UI job and
 # tools/repocheck (static checks without concurrent production code).
 # A list that comes out empty fails, because an empty list would make
 # `go test` run the current directory.
-RACE_SKIP = ^amdl/(apps/desktop/internal/(ui(/.*)?|golden)|tools/repocheck)$$
+RACE_SKIP = ^amdl/(apps/desktop/internal/ui(/.*)?|tools/repocheck)$$
 RACE_SHARD ?=
 
 race: $(if $(strip $(RACE_SHARD)),,race-ui) ## Run the Go tests under the race detector (set RACE_SHARD=1/2, api:1/2, or other:1/3)

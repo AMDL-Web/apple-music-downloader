@@ -32,7 +32,7 @@ import {
 const SAMPLE_FP = '0123456789abcdef89abcdef0123456789abcdef0123456789abcdef01234567';
 const SAMPLE_FP16 = '0123456789abcdef';
 
-test('isUiGpuStampFile covers desktop UI, golden, motion, theme, preview, and locale inputs while excluding docs and non-UI tests', () => {
+test('isUiGpuStampFile covers desktop UI, motion, theme, preview, and locale inputs while excluding docs and non-UI tests', () => {
   for (const f of [
     'apps/desktop/internal/ui/home.go',
     'apps/desktop/internal/ui/home_test.go',
@@ -40,8 +40,6 @@ test('isUiGpuStampFile covers desktop UI, golden, motion, theme, preview, and lo
     'apps/desktop/internal/ui/wallpaper/wallpaper_test.go',
     'apps/desktop/internal/brand/brand.go',
     'apps/desktop/internal/brand/assets/mark-dark.png',
-    'apps/desktop/internal/golden/golden_test.go',
-    'apps/desktop/internal/golden/testdata/home_dark.png',
     'apps/desktop/internal/motion/spring.go',
     'apps/desktop/internal/widgets/backdrop.go',
     'apps/desktop/internal/app/preview.go',
