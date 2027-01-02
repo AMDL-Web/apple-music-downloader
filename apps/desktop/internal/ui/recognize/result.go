@@ -290,8 +290,12 @@ func (a View) recognizeHistory() {
 		trigger := recognizeTool(locales.RecognizeHistory(), uitheme.IcClock, compact).OnClick(func() { open.Set(!open.Peek()) })
 		ui.PopoverBase(trigger, open, func(panel ui.Element) {
 			panel.Style(a.FadeMotion(uikit.FadeEnter))
-			uikit.Card().Key("recognize-history").Style(style.Width(func() style.Length { return style.Px(min(382, a.WinWidth()-32)) }),
-				style.Padding(14), style.Gap(8), a.FadeMotion(uikit.FadeExit)).Children(func() {
+			ui.Column().Key("recognize-history").Style(
+				style.Width(func() style.Length { return style.Px(min(382, a.WinWidth()-32)) }),
+				style.Padding(uitheme.RadiusCard-uitheme.RadiusMenu-1), style.Gap(8),
+				uikit.PopoverPanelFrame(uitheme.RadiusCard),
+				a.FadeMotion(uikit.FadeExit),
+			).Children(func() {
 				ui.Row().Style(style.Align(style.Center)).Children(func() {
 					uikit.Display(locales.RecognizeHistory(), 16)
 					ui.Spacer()

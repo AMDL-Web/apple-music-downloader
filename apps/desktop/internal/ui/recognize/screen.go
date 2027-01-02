@@ -39,7 +39,9 @@ const (
 	recognizeCollapsedEditions  = 3
 	RecognizeMicUIThrottleDelay = 60 * time.Millisecond
 	RecognizeCaptureLead        = 15 * time.Millisecond
-	recognizeHeaderHeight       = 56
+	recognizeHeaderHeight       = 54
+	recognizePhoneHeaderHeight  = 58
+	recognizeHeaderPadX         = 18
 )
 
 func (a View) SystemAudioSupported() bool {
@@ -144,9 +146,15 @@ func (a View) RecognizeScreen() {
 		s.PrefetchRecognizedPlayback(songID, sf, a.Settings().AudioPreferences.Stream)
 	})
 
+	headerHeight := func() float32 {
+		return uikit.Pick[float32](a.IsPhone(), recognizePhoneHeaderHeight, recognizeHeaderHeight)
+	}
 	ui.Show(offline.Get, a.OfflineBanner)
-	ui.Row().Style(style.Height(recognizeHeaderHeight), style.Align(style.Center), style.Gap(8), style.Dynamic(func() style.Attr {
-		return style.Padding(0, uikit.Pick[float32](a.IsPhone(), 16, uikit.HeroPad))
+	ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Dynamic(func() style.Attr {
+		if a.IsPhone() {
+			return style.Of(style.Height(recognizePhoneHeaderHeight), style.Padding(12, 16, 8, 16))
+		}
+		return style.Of(style.Height(recognizeHeaderHeight), style.Padding(14, recognizeHeaderPadX, 10, recognizeHeaderPadX))
 	})).Children(func() {
 		ui.Show(func() bool { return match.Get() != nil }, func() {
 			recognizeTool(locales.NavRecognize(), uitheme.IcBack, false).OnClick(func() {
@@ -154,7 +162,7 @@ func (a View) RecognizeScreen() {
 				a.SyncStore()
 			})
 		}, func() {
-			uikit.Display(locales.NavRecognize(), 22).Style(style.SingleLine(true))
+			uikit.Display(locales.NavRecognize(), 22).Style(style.SingleLine(true), style.NoShrink(true))
 		})
 		ui.Spacer()
 		ui.Show(func() bool { return match.Get() != nil }, func() {
@@ -192,7 +200,7 @@ func (a View) RecognizeScreen() {
 			if !a.IsPhone() {
 				top = max(52, top)
 			}
-			return max(0, mainH-top-recognizeHeaderHeight)
+			return max(0, mainH-top-headerHeight())
 		}
 		ui.DynamicOn(match.Get, func(res *client.RecognizeResult) {
 			body := ui.Column().Key(res).Style(style.Width(style.Fill))
@@ -239,8 +247,6 @@ func (a View) RecognizeScreen() {
 func recognizeTool(label string, icon *ui.SVG, compact bool, rooms ...string) ui.Element {
 	height := func() style.Length { return style.Px(uikit.Pick[float32](uikit.PhoneLayout(), 38, uikit.GroupRow)) }
 	b := uikit.ButtonRooms(uikit.ButtonPlain, uikit.Pick(compact, "", label), icon, false, rooms...).Style(
-		style.Radius(uitheme.RadiusFull), style.BorderWidth(0), style.Background(uitheme.AdaptiveInk.Wash),
-		style.Hover(style.Background(uitheme.AdaptiveInk.Track)),
 		style.Height(height),
 	)
 	if compact {
