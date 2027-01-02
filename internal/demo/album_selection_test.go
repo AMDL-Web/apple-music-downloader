@@ -47,3 +47,22 @@ func TestFailedTrackResetKeepsSuccessfulMainSlots(t *testing.T) {
 		t.Fatalf("reset failed slots: %+v, %v", j, err)
 	}
 }
+
+func TestAlbumTrackURLModeLeavesBareSongSelectionsNarrow(t *testing.T) {
+	t.Parallel()
+	b, c, _ := newDemo(t)
+	b.mu.Lock()
+	b.config["catalog"] = map[string]any{"album_track_url_mode": "album"}
+	b.mu.Unlock()
+	a := albums[3]
+	id := songID(a, 3)
+	res, err := c.Submit(t.Context(), []string{"https://music.apple.com/us/song/" + id}, nil)
+	if err != nil || len(res.Results) != 1 || res.Results[0].Job == nil || res.Results[0].Job.TotalItems != 1 || res.Results[0].Job.AlbumProgress.WantedAll {
+		t.Fatalf("bare song in album mode: %+v, %v", res, err)
+	}
+	first := res.Results[0].Job
+	res, err = c.Submit(t.Context(), []string{a.url() + "?i=" + id}, nil)
+	if err != nil || len(res.Results) != 1 || res.Results[0].Job == nil || res.Results[0].Job.ID != first.ID || res.Results[0].Job.TotalItems != len(a.tracks) || !res.Results[0].Job.AlbumProgress.WantedAll {
+		t.Fatalf("album link in album mode: %+v, %v", res, err)
+	}
+}
