@@ -532,7 +532,7 @@ func Toggle(key string, on *ui.Signal[bool], name string) ui.Element {
 		t := phase.Peek()
 		th := p.Theme()
 		// The white thumb must remain visible on light cards when off.
-		rail := th.Resolve(uitheme.AdaptiveInk.Faint).Alpha(.58)
+		rail := th.Resolve(uitheme.AdaptiveInk.Faint).Alpha(.72)
 		p.Fill(r, rail.Mix(th.Resolve(uitheme.AdaptiveInk.Accent), t), uitheme.RadiusFull)
 		// The colored rail fills under a stretching bead, never moving
 		// the switch's hit box or arranging the settings row.

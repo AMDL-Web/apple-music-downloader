@@ -207,3 +207,73 @@ func TestLibraryFilterClearInsets(t *testing.T) {
 		t.Fatal("clearing the filter should restore the first album")
 	}
 }
+
+// Short numbers share a column whether or not the field has a localized
+// suffix. The input's start is the inside edge of its frame.
+func TestSettingsControlColumns(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Store.Server.Read = time.Now()
+	a.Store.Config.Values = map[string]any{}
+	a.GoSettings("jobs")
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	defer tt.SetLocale("")
+	tt.SetScale(2)
+	for _, lang := range []string{"zh-Hans", "zh-Hant", "ja", "en"} {
+		tt.SetLocale(lang)
+		a.GoSettings("jobs")
+		for range 6 {
+			tt.Frame()
+		}
+		anchor := visibleTarget(t, tt, ui.RoleTextField, locales.FieldMaxJobsLabel())
+		for _, label := range []string{locales.FieldRadioDuration(), locales.FieldMaxParallelDownloadsLabel(), locales.FieldGiveUpRunsLabel()} {
+			r := visibleTarget(t, tt, ui.RoleTextField, label)
+			if abs32(r.X-anchor.X) > .5 {
+				t.Errorf("%s %s starts at %.1f, job column starts at %.1f", lang, label, r.X, anchor.X)
+			}
+		}
+		a.GoSettings("quality")
+		for range 6 {
+			tt.Frame()
+		}
+		first, ok := tt.Find(locales.FieldQualityPriorityLabel())
+		next, ok2 := tt.Find(locales.FieldGroupLossless())
+		if !ok || !ok2 || abs32(first.X-next.X) > .5 {
+			t.Errorf("%s: codec heading %v and lossless heading %v don't share a leading edge", lang, first, next)
+		}
+	}
+}
+
+func TestSettingsOffSwitchContrast(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	skipHeadlessPixelProbe(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Store.Server.Read = time.Now()
+	a.Store.Config.Values = map[string]any{"download": map[string]any{"overwrite_existing": false}}
+	a.GoSettings("files")
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	for _, theme := range []string{"light", "dark"} {
+		a.Theme = theme
+		a.Sync()
+		tt.SetDark(theme == "dark")
+		for range 5 {
+			tt.Frame()
+		}
+		if a.uiCtx().Theme().Dark != (theme == "dark") {
+			t.Fatalf("failed to apply %s theme", theme)
+		}
+		sw := visibleTarget(t, tt, ui.RoleSwitch, locales.FieldOverwriteLabel())
+		img := testImage(t, tt)
+		y := int(sw.Center().Y)
+		thumb := colorAt(img, int(sw.X+10), y)
+		rail := colorAt(img, int(sw.X+sw.W-9), y)
+		surface := colorAt(img, int(sw.X+sw.W+6), y)
+		if min(wcagContrast(rail, surface), wcagContrast(rail, thumb)) < 3 {
+			t.Errorf("%s: off rail contrast against card %.2f, thumb %.2f", theme, wcagContrast(rail, surface), wcagContrast(rail, thumb))
+		}
+	}
+}

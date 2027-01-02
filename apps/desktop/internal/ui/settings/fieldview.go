@@ -1001,6 +1001,10 @@ func numberWidth(f *ConfigField) float32 {
 		w += uikit.FieldUnitGap + u
 	}
 	w = max(w, minNumberWidth)
+	// Give short values and localised units a common leading edge.
+	if !uikit.PhoneLayout() {
+		w = max(w, uikit.SettingsChoiceWidth/2)
+	}
 	if f.section == "library_sync" {
 		w = max(w, 110)
 	}

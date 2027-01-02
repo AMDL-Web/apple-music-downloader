@@ -1240,8 +1240,8 @@ func (a View) settingsSection(p SettingsPage, body func()) {
 		// Clip non-edge sections with a square hardware scissor so off-screen
 		// sections cache O(1) ink bounds and skip painting during scroll.
 		// NoShrink prevents flex-shrink rounding triggered by non-visible
-		// overflow. Leave Status board (planet outer glow) and Connection
-		// (edge-aligned mode cards and "Setup checks" focus rings) unclipped.
+		// overflow. Leave the Status and Connection sections unclipped for
+		// edge-aligned cards and keyboard focus rings.
 		sec.Style(style.Overflow(style.Clip), style.NoShrink(true))
 	}
 	sec.Children(func() {
