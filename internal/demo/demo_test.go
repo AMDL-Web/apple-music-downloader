@@ -188,9 +188,9 @@ func TestSubmitQueuesAJobOnceAndRefusesTheRest(t *testing.T) {
 		res.Results[0].Status != domain.SubmitDuplicateActive || res.Results[1].Status != domain.SubmitInvalid {
 		t.Fatalf("second submit %+v, %v", res, err)
 	}
-	// A song of an album, and a link the catalog does not hold.
+	// A song already covered by an active album cannot start another run.
 	res, err = c.Submit(ctx, []string{albums[0].url() + "?i=" + songID(albums[0], 2), "https://music.apple.com/us/album/x/1440000000"}, nil)
-	if err != nil || res.Accepted != 2 || res.Results[0].Job.Type != "song" || res.Results[0].Job.Title != albums[0].tracks[2] {
+	if err != nil || res.Accepted != 1 || res.Results[0].Status != domain.SubmitDuplicateActive || res.Results[0].Resource.ID != albums[0].id || res.Results[0].ExistingJobID == "" {
 		t.Fatalf("song submit %+v, %v", res, err)
 	}
 	if l, err := c.Lookup(ctx, albums[5].url()); err != nil || l.Title != albums[5].title || l.TrackCount != len(albums[5].tracks) {
@@ -353,7 +353,7 @@ func queuedInOrder(t *testing.T, c *client.Client) []domain.Job {
 func TestMoveChangesWhichJobStartsNext(t *testing.T) {
 	b, c, clk := newDemo(t)
 	ctx := context.Background()
-	for _, a := range []*album{albums[3], albums[4], albums[1]} {
+	for _, a := range []*album{albums[3], albums[5], albums[1]} {
 		if res, err := c.Submit(ctx, []string{a.url()}, nil); err != nil || res.Accepted != 1 {
 			t.Fatalf("submit %s: %+v, %v", a.title, res, err)
 		}

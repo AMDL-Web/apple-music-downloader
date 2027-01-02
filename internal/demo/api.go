@@ -659,6 +659,11 @@ func resolve(link string) (*album, *song, bool) {
 		}
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if slices.Contains(parts, "song") {
+		if song, ok := findSong(parts[len(parts)-1]); ok {
+			return song.album, &song, true
+		}
+	}
 	if a := findAlbum(parts[len(parts)-1]); a != nil {
 		return a, nil, true
 	}
@@ -693,21 +698,31 @@ func (b *Backend) submitURLsLocked(urls []string, now time.Time) domain.BatchSub
 				Error: &domain.SubmitError{Code: "invalid_url", Message: "not an Apple Music link"}})
 			continue
 		}
-		input := a.url()
-		if one != nil {
-			input = one.url()
+		if catalog, _ := b.config["catalog"].(map[string]any); catalog["album_track_url_mode"] == "album" && strings.Contains(link, "/album/") {
+			one = nil
 		}
-		if j := b.active(input); j != nil {
+		result := domain.SubmitResult{URL: link, Resource: &domain.ResourceRef{Kind: domain.ResourceAlbum, ID: a.id}}
+		changed := b.want(a, one)
+		active := b.activeRun(a)
+		switch {
+		case active != nil && !changed:
+			result.Status, result.ExistingJobID = domain.SubmitDuplicateActive, active.ID
+			result.Error = &domain.SubmitError{Code: domain.SubmitCodeDuplicateActive, Message: "already in the queue"}
+		case active == nil && b.selections[a.id].progress(a).TracksDone == len(b.selections[a.id].slots):
+			result.Status = domain.SubmitAlreadyDownloaded
+			b.feedRecord(a)
+		default:
+			j := b.newJob(a, now)
+			snap := j.snapshot()
+			b.feed(j)
+			result.Status, result.Job = domain.SubmitAccepted, &snap
+		}
+		if result.Taken() {
+			res.Accepted++
+		} else {
 			res.Rejected++
-			res.Results = append(res.Results, domain.SubmitResult{URL: link, Status: domain.SubmitDuplicateActive, ExistingJobID: j.ID,
-				Error: &domain.SubmitError{Code: domain.SubmitCodeDuplicateActive, Message: "already in the queue"}})
-			continue
 		}
-		j := b.newJob(a, one, now)
-		snap := j.snapshot()
-		b.feed(j)
-		res.Accepted++
-		res.Results = append(res.Results, domain.SubmitResult{URL: link, Status: domain.SubmitAccepted, Job: &snap})
+		res.Results = append(res.Results, result)
 	}
 	return res
 }
