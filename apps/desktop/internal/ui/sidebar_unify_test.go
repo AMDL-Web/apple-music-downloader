@@ -15,7 +15,7 @@ import (
 	"amdl/internal/themes"
 )
 
-func TestSidebarAndSettingsNavShareUnifiedCapsuleSemantics(t *testing.T) {
+func TestSidebarAndSettingsNavShareRoundedSelection(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	for _, tc := range []struct {
@@ -42,13 +42,13 @@ func TestSidebarAndSettingsNavShareUnifiedCapsuleSemantics(t *testing.T) {
 			pri := visibleTarget(t, tt, ui.RoleButton, locales.NavSettings())
 			sub := visibleTarget(t, tt, ui.RoleButton, locales.SettingsNavStatus())
 
-			priCol := checkPaintedCapsule(t, tt, "primary Settings", pri).color
-			subCol := checkPaintedCapsule(t, tt, "secondary Status", sub).color
+			priCol := checkNavFace(t, tt, "primary Settings", pri).color
+			subCol := checkNavFace(t, tt, "secondary Status", sub).color
 			if priCol != subCol {
-				t.Errorf("selected capsule fill mismatch: primary=%v secondary=%v", priCol, subCol)
+				t.Errorf("selected row fill mismatch: primary=%v secondary=%v", priCol, subCol)
 			}
 			if priCol.A == 255 {
-				t.Errorf("selected capsule fill %v should be a light translucent neutral wash, not opaque", priCol)
+				t.Errorf("selected row fill %v should be translucent", priCol)
 			}
 
 			// Hovering sidebar-toggle paints a circular face.
@@ -121,16 +121,19 @@ func TestSettingsNavPreservesWallpaperContrastProtection(t *testing.T) {
 	if wallPx.R < 180 {
 		t.Fatalf("expected bright bare settings sub-nav over white wallpaper, got %v", wallPx)
 	}
-	// Active capsule interior paints the inverted dark-neutral wash.
-	pillPx := img.RGBAAt(int(sub.X+sub.W-20), int(sub.Y+sub.H/2))
-	if int(wallPx.R)-int(pillPx.R) < 12 {
-		t.Errorf("active settings nav capsule barely contrasts with wallpaper: pill=%v wall=%v", pillPx, wallPx)
+	// Check both sides of the curved edge over the wallpaper. At 1x, the
+	// point (3,3) is inside an 8 DIP corner but outside a full capsule.
+	rowPx := img.RGBAAt(int(sub.X+sub.W-20), int(sub.Y+sub.H/2))
+	if int(wallPx.R)-int(rowPx.R) < 12 {
+		t.Errorf("active settings row barely contrasts with wallpaper: row=%v wall=%v", rowPx, wallPx)
 	}
-	// Top-left corner (2, 2) inside the bounding box stays bare wallpaper, confirming
-	// full-capsule curvature rather than a square or tight 8px corner.
-	cornerPx := img.RGBAAt(int(sub.X+2), int(sub.Y+2))
+	cornerPx := img.RGBAAt(int(sub.X+1), int(sub.Y+1))
 	if absInt(int(cornerPx.R)-int(wallPx.R)) > 4 {
-		t.Errorf("active settings nav corner (2,2) painted %v instead of bare wallpaper %v", cornerPx, wallPx)
+		t.Errorf("active settings nav corner painted %v instead of bare wallpaper %v", cornerPx, wallPx)
+	}
+	insidePx := img.RGBAAt(int(sub.X+3), int(sub.Y+3))
+	if absInt(int(insidePx.R)-int(rowPx.R)) > 4 {
+		t.Errorf("active settings nav inset painted %v instead of row fill %v", insidePx, rowPx)
 	}
 }
 

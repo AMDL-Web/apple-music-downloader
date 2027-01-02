@@ -120,6 +120,12 @@ type Ink struct {
 	SetupIconRim       style.Color
 	HomeShadowRest     style.Color
 	HomeShadowLift     style.Color
+	PlanetAccentMid    style.Color
+	PlanetWarnMid      style.Color
+	PlanetBadMid       style.Color
+	PlanetAccentDeep   style.Color
+	PlanetWarnDeep     style.Color
+	PlanetBadDeep      style.Color
 }
 
 // Custom theme slot indices resolved from ui.Theme.Custom[i] via style.Custom(i).
@@ -148,8 +154,8 @@ const (
 	custSkip
 	custWash
 	custTrack
-	custPill
-	custPillInk
+	custButtonFill
+	custButtonHover
 	custTileHome
 	custTileQueue
 	custTileLibrary
@@ -171,8 +177,10 @@ const (
 	custPrimaryDisabledBg
 	custPrimaryDisabledInk
 	custCoverBorder
-	custButtonFill
-	custButtonHover
+	custPlanetAccentMid
+	custPlanetWarnMid
+	custPlanetBadMid
+	custPlanetAccentDeep
 )
 
 var (
@@ -195,7 +203,8 @@ func makeAdaptiveInk() Ink {
 		OKSoft: cs(custOKSoft), WarnSoft: cs(custWarnSoft), BadSoft: cs(custBadSoft),
 		Skip: cs(custSkip),
 		Wash: cs(custWash), Track: cs(custTrack),
-		Pill: cs(custPill), PillInk: cs(custPillInk),
+		// ThemeFromTokens already binds these two colors to the inverse palette.
+		Pill: style.Palette.Inverse, PillInk: style.Palette.InverseText,
 		TileHome: cs(custTileHome), TileQueue: cs(custTileQueue), TileLibrary: cs(custTileLibrary),
 		TileSystem: cs(custTileSystem), TileSettings: cs(custTileSettings), TileDisk: cs(custTileDisk),
 
@@ -219,6 +228,12 @@ func makeAdaptiveInk() Ink {
 		SetupIconRim:       style.LightDark(style.RGB(0, 0, 0).Alpha(0.10), style.RGB(255, 255, 255).Alpha(0.14)),
 		HomeShadowRest:     style.LightDark(style.RGBA(20, 22, 34, 0.12), style.RGBA(0, 0, 0, 0.32)),
 		HomeShadowLift:     style.LightDark(style.RGBA(20, 22, 34, 0.18), style.RGBA(0, 0, 0, 0.45)),
+		PlanetAccentMid:    cs(custPlanetAccentMid),
+		PlanetWarnMid:      cs(custPlanetWarnMid),
+		PlanetBadMid:       cs(custPlanetBadMid),
+		PlanetAccentDeep:   cs(custPlanetAccentDeep),
+		PlanetWarnDeep:     style.LightDark(style.Hex("#a65a00"), style.Hex("#472904")),
+		PlanetBadDeep:      style.LightDark(style.Hex("#8f1e18"), style.Hex("#4a1214")),
 	}
 }
 
@@ -329,6 +344,11 @@ func ThemeFromTokens(k *Tokens, scrollbarAlpha float32) *ui.Theme {
 		// than slicing Album Detail horizontally with a lower-half tint slab.
 		detailGround = k.Ground.Alpha(0)
 	}
+	planetDeep := style.Hex("#05104b")
+	if k.NonDefaultCanvas {
+		planetDeep = k.Ink
+	}
+
 	t.Custom[custInk] = k.Ink
 	t.Custom[custGround] = k.Ground
 	t.Custom[custRaise] = k.Raise
@@ -350,8 +370,6 @@ func ThemeFromTokens(k *Tokens, scrollbarAlpha float32) *ui.Theme {
 	t.Custom[custSkip] = k.Skip
 	t.Custom[custWash] = k.Wash
 	t.Custom[custTrack] = k.Track
-	t.Custom[custPill] = k.Pill
-	t.Custom[custPillInk] = k.PillInk
 	t.Custom[custTileHome] = k.TileHome
 	t.Custom[custTileQueue] = k.TileQueue
 	t.Custom[custTileLibrary] = k.TileLibrary
@@ -423,8 +441,18 @@ func ThemeFromTokens(k *Tokens, scrollbarAlpha float32) *ui.Theme {
 	t.Custom[custPrimaryDisabledInk] = disInk
 	if k.Dark {
 		t.Custom[custCoverBorder] = style.Transparent
+		t.Custom[custPlanetAccentMid] = k.Accent.Mix(planetDeep, 0.7)
+		t.Custom[custPlanetWarnMid] = k.Warn.Mix(planetDeep, 0.55)
+		t.Custom[custPlanetBadMid] = k.Bad.Mix(planetDeep, 0.6)
+		t.Custom[custPlanetAccentDeep] = planetDeep
 	} else {
 		t.Custom[custCoverBorder] = k.Line
+		// Light-mode status orbs keep warm, luminous color stops instead of
+		// mixing amber/red with dark navy #05104b into muddy brown.
+		t.Custom[custPlanetAccentMid] = k.Accent.Mix(style.Hex("#1f308a"), 0.35)
+		t.Custom[custPlanetWarnMid] = style.Hex("#e08b14")
+		t.Custom[custPlanetBadMid] = style.Hex("#cf3a2e")
+		t.Custom[custPlanetAccentDeep] = style.Hex("#24327a")
 	}
 	return &t
 }

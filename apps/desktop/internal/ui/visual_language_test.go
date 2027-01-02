@@ -55,28 +55,60 @@ func checkPaintedCapsule(t *testing.T, tt *ui.Tester, label string, r ui.Rect) c
 	return face
 }
 
+// Both navigation levels use the same corner radius even though their rows
+// have different heights. Check the painted edge at the current display scale.
+func checkNavFace(t *testing.T, tt *ui.Tester, label string, r ui.Rect) controlFace {
+	t.Helper()
+	face, ok := findControlFace(tt, r)
+	if !ok {
+		t.Fatalf("%q: no painted navigation row matching %v DIP", label, r)
+	}
+	for _, radius := range face.radii {
+		if abs32(radius-radiusControl*tt.Scene().Scale) > .5 || radius >= face.rect.H/2 {
+			t.Errorf("%q: navigation corners %v on %v, want %d DIP rounded rectangle", label, face.radii, face.rect, radiusControl)
+			break
+		}
+	}
+	return face
+}
+
 func TestDesktopNavigationContours(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
+	a.Store.Server.Read = time.Now()
+	a.Store.Config.Values = map[string]any{}
 	tt := stillTester(a.View, 1280, 800)
 	defer tt.Close()
 	tt.SetScale(2)
 	tt.Frame()
-	home := checkActionCapsule(t, tt, ui.RoleButton, locales.NavHome())
+	selectedRow := func(label string) ui.Rect {
+		t.Helper()
+		r := visibleTarget(t, tt, ui.RoleButton, label)
+		checkNavFace(t, tt, label, r)
+		return r
+	}
+	home := selectedRow(locales.NavHome())
 	settings := visibleTarget(t, tt, ui.RoleButton, locales.NavSettings())
 	tt.ClickAt(settings.Center())
 	tt.Advance(time.Second)
 	if a.Screen != ScreenSettings {
 		t.Fatal("open settings from the sidebar")
 	}
-	if selected := checkActionCapsule(t, tt, ui.RoleButton, locales.NavSettings()); selected != settings {
+	if selected := selectedRow(locales.NavSettings()); selected != settings {
 		t.Errorf("selecting Settings moved it from %v to %v", settings, selected)
 	}
 	if idle := visibleTarget(t, tt, ui.RoleButton, locales.NavHome()); home != idle {
 		t.Errorf("Home moved on deselection from %v to %v", home, idle)
 	}
-	checkActionCapsule(t, tt, ui.RoleButton, locales.SettingsNavStatus())
+	selectedRow(locales.SettingsNavStatus())
+	quality := visibleTarget(t, tt, ui.RoleButton, locales.SettingsNavQuality())
+	tt.MoveTo(quality.Center())
+	tt.Advance(time.Second)
+	checkNavFace(t, tt, "hovered Quality", quality)
+	tt.ClickAt(quality.Center())
+	tt.Advance(time.Second)
+	selectedRow(locales.SettingsNavQuality())
 }
 
 func TestDesktopQueueActionContours(t *testing.T) {

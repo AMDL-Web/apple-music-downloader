@@ -108,7 +108,7 @@ func TestCommit2LightAlbumGlassAndWallpaperCanvasContrast(t *testing.T) {
 	}
 }
 
-func TestCommit2LightBackdrop(t *testing.T) {
+func TestCommit2LightBackdropAndStatusOrbs(t *testing.T) {
 	t.Parallel()
 	// Light-mode ambient backdrop must mix toward a luminous pastel base, never
 	// dark navy #05081f.
@@ -121,11 +121,23 @@ func TestCommit2LightBackdrop(t *testing.T) {
 	if luma := srgbLuminance(blended); luma < 0.75 {
 		t.Fatalf("light backdrop blended canvas is too dark (luma=%.3f, col=%v)", luma, blended)
 	}
+
+	// Light-mode warning planet orb must stay warm amber (R > G > B), never
+	// muddy navy-mixed brown.
+	lightTheme := themeFromTokens(&LightTokens, 0)
+	warnMid := lightTheme.Resolve(adaptiveInk.PlanetWarnMid)
+	warnDeep := lightTheme.Resolve(adaptiveInk.PlanetWarnDeep)
+	if !(warnMid.R > warnMid.G && warnMid.G > warnMid.B) {
+		t.Fatalf("light warn orb mid stop not warm amber: %v", warnMid)
+	}
+	if !(warnDeep.R > warnDeep.G && warnDeep.G > warnDeep.B) {
+		t.Fatalf("light warn orb deep stop not warm amber: %v", warnDeep)
+	}
 }
 
-// Check the rendered status on a live connection change. A custom theme
-// can change the ink without changing the server health.
-func TestHealthIndicatorTracksState(t *testing.T) {
+// Check the orb stays to the right of the health message and receives the
+// correct gradient when the server status changes on a mounted card.
+func TestHealthOrbTracksState(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
@@ -143,7 +155,7 @@ func TestHealthIndicatorTracksState(t *testing.T) {
 		word   string
 		ink    s.Color
 	}{
-		{&client.Health{Status: "ok"}, locales.StatusAllGood(), LightTokens.OK},
+		{&client.Health{Status: "ok"}, locales.StatusAllGood(), LightTokens.Accent},
 		{&client.Health{Status: "degraded"}, locales.StatusNeedsLook(), LightTokens.Warn},
 		{nil, locales.StatusUnreachable(), LightTokens.Bad},
 	} {
@@ -154,17 +166,26 @@ func TestHealthIndicatorTracksState(t *testing.T) {
 		if !ok {
 			t.Fatalf("health summary %q missing", state.word)
 		}
-		img := testImage(t, tt)
-		// The indicator must sit next to the word even when the word changes width.
-		seen := 0
-		for x := int(word.X + word.W); x < int(word.X+word.W)+24; x++ {
-			px := img.RGBAAt(x, int(word.Center().Y))
-			if px.R == state.ink.R && px.G == state.ink.G && px.B == state.ink.B {
-				seen++
+		scene := tt.Scene()
+		found := false
+		for _, op := range scene.Ops {
+			if op.Stops[1]-op.Stops[0] < 3 {
+				continue
+			}
+			r := ui.Rect(op.Transform.Bounds(op.Rect))
+			if abs32(r.H-58*scene.Scale) > 1 || abs32(r.W-r.H) > 1 || r.X < (word.X+word.W)*scene.Scale ||
+				abs32(r.Center().Y-word.Center().Y*scene.Scale) > 2 {
+				continue
+			}
+			for _, stop := range scene.Stops[op.Stops[0]:op.Stops[1]] {
+				c := stop.Color
+				if c.R == state.ink.R && c.G == state.ink.G && c.B == state.ink.B {
+					found = true
+				}
 			}
 		}
-		if seen < 5 {
-			t.Errorf("health %q: only %d indicator pixels in %v beside %v", state.word, seen, state.ink, word)
+		if !found {
+			t.Errorf("health %q: expected a trailing status orb with color %v", state.word, state.ink)
 		}
 	}
 }

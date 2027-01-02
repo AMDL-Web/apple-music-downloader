@@ -82,7 +82,7 @@ func DefaultNavRowPalette() NavRowPalette {
 func NavRow(key, title string, icon *ui.SVG, height float32, selected func() bool, palette func() NavRowPalette, trailing func()) ui.Element {
 	item := ui.ButtonBase().Key(key).Label(title).Style(
 		style.Height(height), style.Padding(0, NavItemPadX), style.Gap(NavItemGap),
-		style.Radius(uitheme.RadiusFull), style.Align(style.Center), style.Justify(style.Start),
+		style.Radius(uitheme.RadiusControl), style.Align(style.Center), style.Justify(style.Start),
 		StPointerCursor,
 		style.Dynamic(func() style.Attr {
 			p := palette()

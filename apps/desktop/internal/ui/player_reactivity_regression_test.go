@@ -17,7 +17,7 @@ import (
 	"amdl/internal/domain"
 )
 
-func TestHealthCardSettlesAtIdle(t *testing.T) {
+func TestPlanetIdleUsesStaticShadowAndSettles(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	prefs := mode.DefaultSettings()
@@ -31,7 +31,8 @@ func TestHealthCardSettlesAtIdle(t *testing.T) {
 	a.Store.Server.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: true}
 	a.Store.Server.Accounts = []client.Account{{Name: "acc-1", Enabled: true, Default: true}}
 
-	// With normal motion enabled the settled dashboard must stop repainting.
+	// Use real normal motion (ReduceMotion: false) to prove the static ambient
+	// halo genuinely settles to zero per-frame redraws rather than spinning at 60fps.
 	tt := ui.NewTester(a.View, 1280, 840)
 	defer tt.Close()
 	tt.SetPreferences(ui.Preferences{ReduceMotion: false})
@@ -46,11 +47,11 @@ func TestHealthCardSettlesAtIdle(t *testing.T) {
 	for step := range 5 {
 		tt.Frame()
 		if tt.FrameRequested() || tt.Animating() {
-			t.Fatalf("health card still repainting at idle step %d: FrameRequested=%v Animating=%v", step, tt.FrameRequested(), tt.Animating())
+			t.Fatalf("status planet still repainting at idle step %d: FrameRequested=%v Animating=%v", step, tt.FrameRequested(), tt.Animating())
 		}
 		tt.Advance(100 * time.Millisecond)
 	}
-	assertZeroDiagnostics(t, tt, "health-card-idle")
+	assertZeroDiagnostics(t, tt, "status-planet-idle")
 }
 
 func TestReactivityFixesWallpaperSettingsSliderAndQueueGlide(t *testing.T) {

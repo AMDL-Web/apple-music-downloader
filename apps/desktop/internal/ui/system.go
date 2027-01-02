@@ -11,6 +11,7 @@ import (
 	"amdl/apps/desktop/internal/store"
 	settingsui "amdl/apps/desktop/internal/ui/settings"
 	"amdl/apps/desktop/internal/ui/uikit"
+	"amdl/apps/desktop/internal/widgets"
 	"amdl/apps/desktop/locales"
 	"amdl/internal/format"
 )
@@ -209,7 +210,7 @@ func cardFootFn(text func() string) ui.Element {
 func (a *App) healthCard(sv *store.Server, span int) ui.Element {
 	type healthState struct {
 		word      string
-		indicator style.Color
+		glow      style.Color
 		ver       string
 		rev       string
 		foot      string
@@ -220,14 +221,14 @@ func (a *App) healthCard(sv *store.Server, span int) ui.Element {
 		_ = a.sig.revConn.Get()
 		hs := healthState{
 			word:      locales.StatusAllGood(),
-			indicator: adaptiveInk.OK,
+			glow:      adaptiveInk.Accent,
 			foot:      locales.StatusAllAnswer(),
 			hasFailed: !sv.Read.IsZero() && (sv.HealthErr != "" || sv.HasFailedDomains()),
 		}
 		var problems []string
 		switch {
 		case sv.Health == nil:
-			hs.word, hs.indicator = locales.StatusUnreachable(), adaptiveInk.Bad
+			hs.word, hs.glow = locales.StatusUnreachable(), adaptiveInk.Bad
 			problems = append(problems, sv.HealthErr)
 		default:
 			if sv.Health.DatabaseError != "" {
@@ -241,7 +242,7 @@ func (a *App) healthCard(sv *store.Server, span int) ui.Element {
 				problems = append(problems, p)
 			}
 			if sv.Health.Status != "ok" || len(problems) > 0 {
-				hs.word, hs.indicator = locales.StatusNeedsLook(), adaptiveInk.Warn
+				hs.word, hs.glow = locales.StatusNeedsLook(), adaptiveInk.Warn
 			}
 		}
 		if sv.System != nil {
@@ -275,14 +276,66 @@ func (a *App) healthCard(sv *store.Server, span int) ui.Element {
 			}
 		})
 	}, func() {
-		ui.Row().Style(style.Gap(10), style.Align(style.Center)).Children(func() {
+		ui.Row().Style(style.Gap(12), style.Grow(1), style.Align(style.Center)).Children(func() {
 			displayFn(func() string { return healthMemo.Get().word }, 30).TooltipTruncated().Style(
-				style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
-			ui.Box().Style(style.Width(8), style.Height(8), style.NoShrink(true), style.Radius(radiusFull),
-				style.Background(func() style.Color { return healthMemo.Get().indicator }))
+				style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"))
+			a.planetFn(func() style.Color { return healthMemo.Get().glow })
 		})
-		ui.Spacer()
 		cardFootFn(func() string { return healthMemo.Get().foot })
+	})
+}
+
+// planetFn is the health card's glowing sphere, lit from the top left in
+// glowFn()'s color. It renders a static float32-dithered ambient halo so the
+// status screen settles cleanly at 0% idle CPU instead of repainting at 60fps.
+func (a *App) planetFn(glowFn func() style.Color) {
+	inset := style.BoxShadow{Spread: 1, Color: style.RGBA(255, 255, 255, 0.08), Inset: true}
+	ui.DynamicOn(glowFn, func(glow style.Color) {
+		mid, deep := adaptiveInk.PlanetAccentMid, adaptiveInk.PlanetAccentDeep
+		switch glow {
+		case adaptiveInk.Warn:
+			mid, deep = adaptiveInk.PlanetWarnMid, adaptiveInk.PlanetWarnDeep
+		case adaptiveInk.Bad:
+			mid, deep = adaptiveInk.PlanetBadMid, adaptiveInk.PlanetBadDeep
+		}
+		attrs := []style.Attr{
+			style.Width(58), style.Height(58), style.NoShrink(true), style.Radius(radiusFull), style.Overflow(style.Clip),
+			ui.GradientFill(ui.LinearGradient{Angle: 135, Stops: []ui.GradientStop{
+				{Color: style.Hex("#f7ebf6"), At: 0},
+				{Color: glow, At: 0.3},
+				{Color: mid, At: 0.75},
+				{Color: deep, At: 1},
+			}}),
+			style.Shadow(inset),
+			style.BorderWidth(1), style.BorderColor(adaptiveInk.CoverBorder),
+		}
+		// Wrap the orb so its ambient halo composites in float32 with IGN
+		// dithering over the live card surface without per-frame idle redraws.
+		ui.Box().Style(style.Width(58), style.Height(58), style.NoShrink(true)).Children(func() {
+			widgets.ShowSoftShadowStatic(widgets.SoftShadow{
+				Blur:   28,
+				Radius: 29,
+				Color:  glow.Alpha(0.325),
+				Ground: style.Transparent,
+				Pad:    64,
+			})
+			// The light's reflection, high on the left.
+			ui.Box().Style(attrs...).Children(func() {
+				ui.Box().Style(
+					style.Width(22), style.Height(19), style.Radius(radiusFull),
+					style.Position(style.Absolute), style.Left(10), style.Top(7),
+				).Draw(func(paint *ui.Painter, r ui.Rect) {
+					// A radial gradient keeps the reflection on the main pass.
+					paint.FillRadialGradient(r, ui.RadialGradient{
+						Center: ui.Point{X: .5, Y: .5}, Radius: r.W / 2,
+						Stops: []ui.GradientStop{
+							{Color: style.RGBA(255, 255, 255, .55), At: 0},
+							{Color: style.RGBA(255, 255, 255, 0), At: 1},
+						},
+					}, r.H/2)
+				})
+			})
+		})
 	})
 }
 
@@ -639,7 +692,7 @@ func (a *App) accountCard(sv *store.Server, span int) ui.Element {
 		})
 	}, func() {
 		ui.DynamicOn(am.Get, func(as accountSnap) {
-			ui.Column().Style(style.Grow(1), style.Gap(6)).Children(func() {
+			ui.Column().Style(style.Grow(1), style.Justify(style.Center), style.Gap(6)).Children(func() {
 				uikit.Display(as.word, 30).TooltipTruncated().Style(style.SingleLine(true), style.Ellipsis("…"))
 				if as.hasWrapper && len(sv.Accounts) > 0 {
 					// The fixed-height card fits one desktop row or at most two
