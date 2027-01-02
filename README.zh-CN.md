@@ -1,10 +1,8 @@
 <h1 align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./apps/desktop/internal/brand/assets/mark-dark.png">
-    <img src="./apps/desktop/internal/brand/assets/mark-light.png" width="96" height="96" alt="">
+    <source media="(prefers-color-scheme: dark)" srcset="./apps/desktop/internal/brand/assets/wordmark-6-dark.png">
+    <img src="./apps/desktop/internal/brand/assets/wordmark-6-light.png" width="370" alt="AMDL!!!!!">
   </picture>
-  <br>
-  AMDL
 </h1>
 
 <p align="center">

@@ -614,6 +614,7 @@ func (a View) AppearancePreferences() {
 	uikit.SettingsGroup("preferences", func() {
 		a.languageSettingRow()
 		a.FontSettingRow()
+		a.homeLogoSettingRow()
 		a.notifySettingRow()
 		ui.Show(func() bool {
 			_ = a.RevSettingsForm().Get()
@@ -790,6 +791,24 @@ func (a View) FontSettingRow() {
 				})
 			})
 		})
+	})
+}
+
+func (a View) homeLogoSettingRow() {
+	showSig := ui.NewSignal(!a.Settings().HideHomeLogo)
+	ui.Watch(func() bool {
+		_ = a.RevSettingsForm().Get()
+		_ = a.RuntimeSettings()
+		return !a.Settings().HideHomeLogo
+	}, func(v, _ bool) {
+		showSig.Set(v)
+	})
+	uikit.SettingsSwitch("home-logo", showSig, locales.SettingsHomeLogoTitle(), locales.SettingsHomeLogoHelp()).OnChange(func() {
+		next := a.Settings()
+		next.HideHomeLogo = !showSig.Peek()
+		a.Form().Draft.HideHomeLogo = next.HideHomeLogo
+		a.Actions().ApplySettings(next)
+		a.Sync()
 	})
 }
 

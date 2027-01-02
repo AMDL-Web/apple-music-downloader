@@ -113,6 +113,8 @@ func (a *App) loadBrowserRemote() {
 	}
 	a.settings.ReleaseDateFull = loadBrowserReleaseDateFull()
 	a.settings.RecognizeAutoPlay = loadBrowserRecognizeAutoPlay()
+	a.settings.HideHomeLogo = loadBrowserHideHomeLogo()
+	a.settings.HomeLogoStyle = loadBrowserHomeLogoStyle()
 	if a.opts.BrowserStandalone {
 		a.dirs = mode.Dirs{
 			Data:  "/amdl/data",

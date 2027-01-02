@@ -22,7 +22,7 @@ const (
 	// window.
 	fieldHeight   = 64
 	fieldMaxLines = 8
-	fieldMaxWidth = 720
+	fieldMaxWidth = 768
 	// mobileFieldHeight / mobileFieldPad / mobileFieldTextY / mobileLinksMaxH
 	// give narrow phone screens a sleeker 50 DIP single-line search bar whose
 	// 36×36 circular icon well sits equidistant (6 DIP) from top, left, and
@@ -186,7 +186,8 @@ func (a *App) home(page func() float32) {
 		h := winSize.Get().Height
 		title := max(52, titleBar.Get().Height)
 		fh := float32(fieldHeight)
-		ratio := float32(0.42)
+		// Keep the same anchor when the wordmark is dismissed or restored.
+		ratio := float32(0.46)
 		if a.isPhone() {
 			fh = mobileFieldHeight
 			ratio = 0.28
@@ -237,7 +238,8 @@ func (a *App) home(page func() float32) {
 			style.Align(style.Center),
 		).Children(func() {
 			ui.Box().Key("lift").Style(
-				style.Width(1),
+				style.Width(func() style.Length { return style.Px(fieldWidth()) }),
+				style.Align(style.Center),
 				style.Height(func() style.Length {
 					p := liftProg.Get()
 					if p == 0 {
@@ -245,7 +247,9 @@ func (a *App) home(page func() float32) {
 					}
 					return style.Px(centerLift() * p)
 				}),
-			)
+			).Children(func() {
+				a.homeWordmark(fieldWidth, centerLift, liftProg)
+			})
 			ui.Column().Style(
 				style.Width(func() style.Length { return style.Px(fieldWidth()) }),
 				// Keep the field shadow behind the scrolling content unless

@@ -585,6 +585,8 @@
     }
   },
   "homeRegionLabel": "Region",
+  "homeLogoSwitch": "Switch AMDL logo style",
+  "homeLogoHide": "Hide home logo",
   "linkOpen": "Open {title}",
   "@linkOpen": {
     "placeholders": {
@@ -1827,6 +1829,8 @@
   "settingsApplyNote": "Applying reconnects; downloads on the server keep going.",
   "settingsKeepAwakeTitle": "Keep the computer awake while downloading",
   "settingsKeepAwakeHelp": "Closing a laptop's lid still sleeps it; unfinished downloads pick up again on the next launch.",
+  "settingsHomeLogoTitle": "Home logo",
+  "settingsHomeLogoHelp": "Show the AMDL!!!!! wordmark above Home search; click it to switch styles.",
   "settingsThemeLabel": "Theme",
   "settingsThemeSystem": "System",
   "settingsThemeLight": "Light",

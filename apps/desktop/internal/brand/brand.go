@@ -24,6 +24,63 @@ var markLightPNG []byte
 //go:embed assets/mark-dark.png
 var markDarkPNG []byte
 
+//go:embed assets/wordmark-1-light.png
+var wordmark1LightPNG []byte
+
+//go:embed assets/wordmark-1-dark.png
+var wordmark1DarkPNG []byte
+
+//go:embed assets/wordmark-2-light.png
+var wordmark2LightPNG []byte
+
+//go:embed assets/wordmark-2-dark.png
+var wordmark2DarkPNG []byte
+
+//go:embed assets/wordmark-3-light.png
+var wordmark3LightPNG []byte
+
+//go:embed assets/wordmark-3-dark.png
+var wordmark3DarkPNG []byte
+
+//go:embed assets/wordmark-4-light.png
+var wordmark4LightPNG []byte
+
+//go:embed assets/wordmark-4-dark.png
+var wordmark4DarkPNG []byte
+
+//go:embed assets/wordmark-5-light.png
+var wordmark5LightPNG []byte
+
+//go:embed assets/wordmark-5-dark.png
+var wordmark5DarkPNG []byte
+
+//go:embed assets/wordmark-6-light.png
+var wordmark6LightPNG []byte
+
+//go:embed assets/wordmark-6-dark.png
+var wordmark6DarkPNG []byte
+
+// Homepage AMDL!!!!! wordmark catalog constants.
+const (
+	// WordmarkCount is the number of selectable AMDL!!!!! wordmark styles.
+	WordmarkCount = 6
+	// DefaultWordmark is style 6 (Kinetic Pop), shown by default on Home.
+	DefaultWordmark = 6
+	// WordmarkWidth and WordmarkHeight are the shared canvas dimensions of
+	// every embedded wordmark PNG so switching styles causes zero layout shift.
+	WordmarkWidth  = 894
+	WordmarkHeight = 270
+)
+
+var wordmarkPNGs = [WordmarkCount][2][]byte{
+	{wordmark1LightPNG, wordmark1DarkPNG},
+	{wordmark2LightPNG, wordmark2DarkPNG},
+	{wordmark3LightPNG, wordmark3DarkPNG},
+	{wordmark4LightPNG, wordmark4DarkPNG},
+	{wordmark5LightPNG, wordmark5DarkPNG},
+	{wordmark6LightPNG, wordmark6DarkPNG},
+}
+
 // Five vivid MyGO!!!!! member colors in Tomori-centered order:
 // Anon (rose) · Soyo (amber) · Tomori (sky blue, center) · Rana (emerald) · Taki (violet).
 var (
@@ -83,4 +140,47 @@ func MarkImage(dark bool) ui.ImageSource {
 		markLightSrc, _ = ui.DecodeImage(markLightPNG)
 	})
 	return markLightSrc
+}
+
+// NormalizeWordmarkStyle maps 0 or out-of-range style numbers to DefaultWordmark.
+func NormalizeWordmarkStyle(n int) int {
+	if n < 1 || n > WordmarkCount {
+		return DefaultWordmark
+	}
+	return n
+}
+
+// NextWordmarkStyle returns the next style in 1..WordmarkCount, wrapping around.
+func NextWordmarkStyle(cur int) int {
+	return (NormalizeWordmarkStyle(cur) % WordmarkCount) + 1
+}
+
+// WordmarkPNG returns the embedded transparent PNG bytes for style (1..6) in
+// light or dark mode.
+func WordmarkPNG(style int, dark bool) []byte {
+	idx := NormalizeWordmarkStyle(style) - 1
+	side := 0
+	if dark {
+		side = 1
+	}
+	return wordmarkPNGs[idx][side]
+}
+
+var (
+	wordmarkOnce [WordmarkCount][2]sync.Once
+	wordmarkSrc  [WordmarkCount][2]ui.ImageSource
+)
+
+// WordmarkImage returns the lazily decoded ui.ImageSource for AMDL's homepage
+// wordmark variant (1..6) in light or dark appearance.
+func WordmarkImage(style int, dark bool) ui.ImageSource {
+	idx := NormalizeWordmarkStyle(style) - 1
+	side := 0
+	if dark {
+		side = 1
+	}
+	wordmarkOnce[idx][side].Do(func() {
+		wordmarkSrc[idx][side], _ = ui.DecodeImage(wordmarkPNGs[idx][side])
+	})
+	return wordmarkSrc[idx][side]
 }

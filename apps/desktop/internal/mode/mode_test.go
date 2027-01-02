@@ -30,12 +30,23 @@ func TestSettingsRoundTrip(t *testing.T) {
 	s.DeviceID, s.CrossfadeSeconds = "external", 6
 	s.CacheMiB, s.LyricDetail, s.LyricSize, s.SubtitleOffsetMS = -1, "translation", "125", 900
 	s.ReleaseDateFull = true
+	s.HideHomeLogo = true
+	s.HomeLogoStyle = 3
 	if err := SaveSettings(dir, s); err != nil {
 		t.Fatal(err)
 	}
 	got, err := LoadSettings(dir)
 	if err != nil || got != s {
 		t.Fatalf("got %+v, %v", got, err)
+	}
+	// Out-of-range persisted home_logo_style normalizes back to 0 (default).
+	bad := filepath.Join(dir, settingsFile)
+	if err := os.WriteFile(bad, []byte(`{"mode":"remote","home_logo_style":99}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	norm, err := LoadSettings(dir)
+	if err != nil || norm.HomeLogoStyle != 0 {
+		t.Fatalf("out-of-range home_logo_style = %d (err=%v), want 0", norm.HomeLogoStyle, err)
 	}
 	for _, tc := range []struct {
 		in   string

@@ -628,8 +628,8 @@ func TestHomeLiftGlideMidFlightResizeAndInterrupts(t *testing.T) {
 	tt.Resize(1280, 804)
 	tt.Frame()
 	center804 := fieldY()
-	if math.Abs(float64((center804-center800)-1.68)) > 0.5 {
-		t.Fatalf("at-rest +4 DIP resize shifted %.2f, want ~1.68", center804-center800)
+	if math.Abs(float64((center804-center800)-1.84)) > 0.5 {
+		t.Fatalf("at-rest +4 DIP resize shifted %.2f, want ~1.84", center804-center800)
 	}
 	tt.Resize(1280, 800)
 	tt.Frame()

@@ -72,6 +72,12 @@ func (a *App) ApplySettings(s mode.Settings) {
 		if s.RecognizeAutoPlay != prev.RecognizeAutoPlay {
 			saveBrowserRecognizeAutoPlay(s.RecognizeAutoPlay)
 		}
+		if s.HideHomeLogo != prev.HideHomeLogo {
+			saveBrowserHideHomeLogo(s.HideHomeLogo)
+		}
+		if s.HomeLogoStyle != prev.HomeLogoStyle {
+			saveBrowserHomeLogoStyle(s.HomeLogoStyle)
+		}
 	}
 	a.settings = s
 	a.view.Settings = s
