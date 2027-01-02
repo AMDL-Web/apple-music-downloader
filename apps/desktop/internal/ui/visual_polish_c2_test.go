@@ -108,7 +108,7 @@ func TestCommit2LightAlbumGlassAndWallpaperCanvasContrast(t *testing.T) {
 	}
 }
 
-func TestCommit2LightBackdropAndStatusOrbs(t *testing.T) {
+func TestCommit2LightBackdrop(t *testing.T) {
 	t.Parallel()
 	// Light-mode ambient backdrop must mix toward a luminous pastel base, never
 	// dark navy #05081f.
@@ -121,17 +121,51 @@ func TestCommit2LightBackdropAndStatusOrbs(t *testing.T) {
 	if luma := srgbLuminance(blended); luma < 0.75 {
 		t.Fatalf("light backdrop blended canvas is too dark (luma=%.3f, col=%v)", luma, blended)
 	}
+}
 
-	// Light-mode warning planet orb must stay warm amber (R > G > B), never
-	// muddy navy-mixed brown.
-	lightTheme := themeFromTokens(&LightTokens, 0)
-	warnMid := lightTheme.Resolve(adaptiveInk.PlanetWarnMid)
-	warnDeep := lightTheme.Resolve(adaptiveInk.PlanetWarnDeep)
-	if !(warnMid.R > warnMid.G && warnMid.G > warnMid.B) {
-		t.Fatalf("light warn orb mid stop not warm amber: %v", warnMid)
-	}
-	if !(warnDeep.R > warnDeep.G && warnDeep.G > warnDeep.B) {
-		t.Fatalf("light warn orb deep stop not warm amber: %v", warnDeep)
+// Check the rendered status on a live connection change. A custom theme
+// can change the ink without changing the server health.
+func TestHealthIndicatorTracksState(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Screen = ScreenSettings
+	a.Theme = "light"
+	a.Store.Conn.Phase = client.Live
+	sv := &a.Store.Server
+	sv.Read = time.Now()
+	sv.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: true}
+	sv.Accounts = []client.Account{{Name: "acc-1", Enabled: true, Default: true}}
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	for _, state := range []struct {
+		health *client.Health
+		word   string
+		ink    s.Color
+	}{
+		{&client.Health{Status: "ok"}, locales.StatusAllGood(), LightTokens.OK},
+		{&client.Health{Status: "degraded"}, locales.StatusNeedsLook(), LightTokens.Warn},
+		{nil, locales.StatusUnreachable(), LightTokens.Bad},
+	} {
+		sv.Health = state.health
+		a.flushStoreDelta(store.DirtyDelta{Domains: store.DirtyServer})
+		tt.Frame()
+		word, ok := tt.Find(state.word)
+		if !ok {
+			t.Fatalf("health summary %q missing", state.word)
+		}
+		img := testImage(t, tt)
+		// The indicator must sit next to the word even when the word changes width.
+		seen := 0
+		for x := int(word.X + word.W); x < int(word.X+word.W)+24; x++ {
+			px := img.RGBAAt(x, int(word.Center().Y))
+			if px.R == state.ink.R && px.G == state.ink.G && px.B == state.ink.B {
+				seen++
+			}
+		}
+		if seen < 5 {
+			t.Errorf("health %q: only %d indicator pixels in %v beside %v", state.word, seen, state.ink, word)
+		}
 	}
 }
 
