@@ -102,6 +102,11 @@ type Settings struct {
 	Font string `json:"font,omitempty"`
 	// HideSidebar keeps the main window's sidebar closed.
 	HideSidebar bool `json:"hide_sidebar,omitempty"`
+	// HideHomeLogo hides the decorative AMDL!!!!! wordmark above Home's search bar.
+	HideHomeLogo bool `json:"hide_home_logo,omitempty"`
+	// HomeLogoStyle selects one of AMDL's homepage wordmark styles (1..6); 0
+	// uses the default style (6).
+	HomeLogoStyle int `json:"home_logo_style,omitempty"`
 	// ReleaseDateFull expands the album screen's Released figure from the
 	// default four-digit year (YYYY) to the dot-separated full date (YYYY.MM.DD).
 	ReleaseDateFull bool `json:"release_date_full,omitempty"`
@@ -442,6 +447,9 @@ func LoadSettings(dir string) (Settings, error) {
 	s.SubtitleOffsetMS = NormalizeSubtitleOffsetMS(s.SubtitleOffsetMS)
 	if strings.TrimSpace(s.QualityMenu) != "" {
 		s.QualityMenu = playerstate.EncodeQualityMenu(playerstate.NormalizeQualityMenu(s.QualityMenu))
+	}
+	if s.HomeLogoStyle < 0 || s.HomeLogoStyle > 6 {
+		s.HomeLogoStyle = 0
 	}
 	return s, err
 }

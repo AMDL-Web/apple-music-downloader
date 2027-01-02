@@ -237,7 +237,8 @@ func (a *App) home(page func() float32) {
 			style.Align(style.Center),
 		).Children(func() {
 			ui.Box().Key("lift").Style(
-				style.Width(1),
+				style.Width(func() style.Length { return style.Px(fieldWidth()) }),
+				style.Align(style.Center),
 				style.Height(func() style.Length {
 					p := liftProg.Get()
 					if p == 0 {
@@ -245,7 +246,9 @@ func (a *App) home(page func() float32) {
 					}
 					return style.Px(centerLift() * p)
 				}),
-			)
+			).Children(func() {
+				a.homeWordmark(fieldWidth, centerLift, liftProg)
+			})
 			ui.Column().Style(
 				style.Width(func() style.Length { return style.Px(fieldWidth()) }),
 				// Keep the field shadow behind the scrolling content unless

@@ -23,6 +23,10 @@ func loadBrowserReleaseDateFull() bool      { return false }
 func saveBrowserReleaseDateFull(bool)       {}
 func loadBrowserRecognizeAutoPlay() bool    { return false }
 func saveBrowserRecognizeAutoPlay(bool)     {}
+func loadBrowserHideHomeLogo() bool         { return false }
+func saveBrowserHideHomeLogo(bool)          {}
+func loadBrowserHomeLogoStyle() int         { return 0 }
+func saveBrowserHomeLogoStyle(int)          {}
 func loadBrowserFont() string               { return "" }
 func saveBrowserFont(string)                {}
 func loadBrowserPlexFonts(func(string))     {}

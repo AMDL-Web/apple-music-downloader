@@ -22,6 +22,8 @@ const (
 	browserPlayerPrefsKey     = "amdl:wasm:playerPrefs"
 	browserReleaseDateFullKey = "amdl:wasm:releaseDateFull"
 	browserRecognizeAutoKey   = "amdl:wasm:recognizeAutoPlay"
+	browserHideHomeLogoKey    = "amdl:wasm:hideHomeLogo"
+	browserHomeLogoStyleKey   = "amdl:wasm:homeLogoStyle"
 	consolePrefCookie         = "amdl_console"
 	consolePrefMaxAge         = "31536000"
 	classicConsoleRelTo       = "../console/"
@@ -504,6 +506,68 @@ func saveBrowserRecognizeAutoPlay(on bool) {
 		storage.Call("setItem", browserRecognizeAutoKey, "1")
 	} else {
 		storage.Call("setItem", browserRecognizeAutoKey, "0")
+	}
+}
+
+func loadBrowserHideHomeLogo() bool {
+	defer func() { _ = recover() }()
+	storage := js.Global().Get("localStorage")
+	if storage.IsUndefined() || storage.IsNull() {
+		return false
+	}
+	v := storage.Call("getItem", browserHideHomeLogoKey)
+	return v.Type() == js.TypeString && v.String() == "1"
+}
+
+func saveBrowserHideHomeLogo(hide bool) {
+	defer func() { _ = recover() }()
+	storage := js.Global().Get("localStorage")
+	if storage.IsUndefined() || storage.IsNull() {
+		return
+	}
+	if hide {
+		storage.Call("setItem", browserHideHomeLogoKey, "1")
+	} else {
+		storage.Call("setItem", browserHideHomeLogoKey, "0")
+	}
+}
+
+func loadBrowserHomeLogoStyle() int {
+	defer func() { _ = recover() }()
+	storage := js.Global().Get("localStorage")
+	if storage.IsUndefined() || storage.IsNull() {
+		return 0
+	}
+	v := storage.Call("getItem", browserHomeLogoStyleKey)
+	if v.Type() != js.TypeString {
+		return 0
+	}
+	n := 0
+	for _, ch := range strings.TrimSpace(v.String()) {
+		if ch < '0' || ch > '9' {
+			return 0
+		}
+		n = n*10 + int(ch-'0')
+		if n > 99 {
+			return 0
+		}
+	}
+	if n < 1 || n > 6 {
+		return 0
+	}
+	return n
+}
+
+func saveBrowserHomeLogoStyle(style int) {
+	defer func() { _ = recover() }()
+	storage := js.Global().Get("localStorage")
+	if storage.IsUndefined() || storage.IsNull() {
+		return
+	}
+	if style >= 1 && style <= 6 {
+		storage.Call("setItem", browserHomeLogoStyleKey, string(rune('0'+style)))
+	} else {
+		storage.Call("removeItem", browserHomeLogoStyleKey)
 	}
 }
 

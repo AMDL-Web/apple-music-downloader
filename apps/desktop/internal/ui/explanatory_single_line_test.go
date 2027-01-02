@@ -679,6 +679,7 @@ func TestExplanatoryTextSingleLine(t *testing.T) {
 				"cli-conflict":      locales.SettingsCLIConflict("/usr/local/bin/amdl"),
 				"cli-translocated":  locales.SettingsCLITranslocated(),
 				"cli-missing-stub":  locales.SettingsCLIMissingStub(),
+				"home-logo-help":    locales.SettingsHomeLogoHelp(),
 			} {
 				assertOneLineInBox(name, txt, 580, 12, 1.45)
 			}

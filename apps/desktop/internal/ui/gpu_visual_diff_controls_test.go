@@ -235,7 +235,8 @@ func gpuDiffSafeControlKey(role ui.AccessRole, norm string) (string, bool) {
 	}
 	for _, c := range [][2]string{
 		{"hooks-run", locales.HookRunHooks()}, {"hook-skip-empty", locales.HookSkipEmpty()},
-		{"app-language", locales.SettingsLanguageLabel()}, {"settings-notify", locales.SettingsNotifyTitle()},
+		{"app-language", locales.SettingsLanguageLabel()}, {"settings-home-logo", locales.Catalog.Say("settingsHomeLogoTitle", nil)},
+		{"settings-notify", locales.SettingsNotifyTitle()},
 		{"settings-keep-awake", locales.SettingsKeepAwakeTitle()}, {"updates-auto-check", locales.UpdatesAutoCheckTitle()},
 		{"updates-auto-download", locales.UpdatesAutoDownloadTitle()},
 		// The baseline uses a switch for the same opt-in as the RC segment.

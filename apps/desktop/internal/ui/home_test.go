@@ -254,6 +254,9 @@ func TestHomeShadowDoesNotPunchHaloOverFadingQueueBackdrop(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
 	a, _ := newTestApp(remoteSettings())
+	// Hide the decorative homepage wordmark so the backdrop luma probe above
+	// the search box samples only the fading Queue glow and SoftShadow.
+	a.Settings.HideHomeLogo = true
 	a.Theme = "light"
 	a.FlatBackdrop = false
 	a.PageMotion = true

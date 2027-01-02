@@ -2521,6 +2521,30 @@ func (msgs Messages) HomeRegionLabel() string {
 	return Catalog.Format(msgs.locale, "homeRegionLabel", nil)
 }
 
+// HomeLogoSwitch says "Switch AMDL logo style"
+// in the language the app shows.
+func HomeLogoSwitch() string {
+	return Catalog.Say("homeLogoSwitch", nil)
+}
+
+// HomeLogoSwitch says "Switch AMDL logo style"
+// in the language of msgs.
+func (msgs Messages) HomeLogoSwitch() string {
+	return Catalog.Format(msgs.locale, "homeLogoSwitch", nil)
+}
+
+// HomeLogoHide says "Hide home logo"
+// in the language the app shows.
+func HomeLogoHide() string {
+	return Catalog.Say("homeLogoHide", nil)
+}
+
+// HomeLogoHide says "Hide home logo"
+// in the language of msgs.
+func (msgs Messages) HomeLogoHide() string {
+	return Catalog.Format(msgs.locale, "homeLogoHide", nil)
+}
+
 // LinkOpen says "Open {title}"
 // in the language the app shows.
 func LinkOpen(title string) string {
@@ -7115,6 +7139,30 @@ func SettingsKeepAwakeHelp() string {
 // in the language of msgs.
 func (msgs Messages) SettingsKeepAwakeHelp() string {
 	return Catalog.Format(msgs.locale, "settingsKeepAwakeHelp", nil)
+}
+
+// SettingsHomeLogoTitle says "Home logo"
+// in the language the app shows.
+func SettingsHomeLogoTitle() string {
+	return Catalog.Say("settingsHomeLogoTitle", nil)
+}
+
+// SettingsHomeLogoTitle says "Home logo"
+// in the language of msgs.
+func (msgs Messages) SettingsHomeLogoTitle() string {
+	return Catalog.Format(msgs.locale, "settingsHomeLogoTitle", nil)
+}
+
+// SettingsHomeLogoHelp says "Show the AMDL!!!!! wordmark above Home search; click it to switch styles."
+// in the language the app shows.
+func SettingsHomeLogoHelp() string {
+	return Catalog.Say("settingsHomeLogoHelp", nil)
+}
+
+// SettingsHomeLogoHelp says "Show the AMDL!!!!! wordmark above Home search; click it to switch styles."
+// in the language of msgs.
+func (msgs Messages) SettingsHomeLogoHelp() string {
+	return Catalog.Format(msgs.locale, "settingsHomeLogoHelp", nil)
 }
 
 // SettingsThemeLabel says "Theme"
