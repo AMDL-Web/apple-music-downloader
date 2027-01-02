@@ -246,6 +246,46 @@ func TestSettingsControlColumns(t *testing.T) {
 	}
 }
 
+func TestCodecGroupFrame(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	_, tt, _ := qualityApp(t)
+	defer tt.Close()
+	tt.SetScale(2)
+	tt.Frame()
+	sw := visibleTarget(t, tt, ui.RoleSwitch, locales.FieldCodecAltLabel())
+	label, ok := tt.Find(locales.FieldOptALAC())
+	if !ok {
+		t.Fatal("missing enabled codec")
+	}
+	scene := tt.Scene()
+	// Inspect the two painted contours around the first enabled codec.
+	var card, row ui.Rect
+	var outer, inner float32
+	for _, op := range scene.Ops {
+		b := op.Transform.Bounds(op.Rect)
+		if op.Blur != 0 || op.Color.A == 0 || op.Radii[0] == 0 ||
+			!b.Contains(label.Center().X*scene.Scale, label.Center().Y*scene.Scale) {
+			continue
+		}
+		if b.H > 3*label.H*scene.Scale {
+			card, outer = ui.Rect(b), op.Radii[0]
+		} else {
+			row, inner = ui.Rect(b), op.Radii[0]
+		}
+	}
+	if row.W == 0 || card.W <= row.W || outer <= inner {
+		t.Fatalf("missing nested codec row: card=%v r=%v row=%v r=%v", card, outer, row, inner)
+	}
+	if abs32((sw.X+sw.W)*scene.Scale-card.X-card.W) > .5 {
+		t.Errorf("fallback switch ends at %.1f, card at %.1f px", (sw.X+sw.W)*scene.Scale, card.X+card.W)
+	}
+	left, top, right := row.X-card.X, row.Y-card.Y, card.X+card.W-row.X-row.W
+	if left != top || left != right || left != outer-inner {
+		t.Errorf("first codec insets left/top/right %.1f/%.1f/%.1f px, want %.1f for concentric corners", left, top, right, outer-inner)
+	}
+}
+
 func TestSettingsOffSwitchContrast(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)

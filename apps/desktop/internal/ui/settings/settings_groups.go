@@ -124,9 +124,7 @@ func (a View) groupFieldStatus(fields []*ConfigField) {
 
 func (a View) CodecSettings(fields []*ConfigField) {
 	order, fallback := fields[0], fields[1]
-	// Align the group title with Lossless below, and the fallback switch
-	// with the controls inside the other settings cards.
-	ui.Row().Style(style.Gap(8), style.Align(style.Center), style.PaddingEnd(uitheme.PadCard+1)).Children(func() {
+	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 		uikit.SettingsHeading(order.Label()).Style(style.Grow(1), style.MinWidth(0))
 		ui.Text(func() string {
 			if a.ConfigVal(fallback.Key) == false {
@@ -136,7 +134,10 @@ func (a View) CodecSettings(fields []*ConfigField) {
 		}).Style(style.FontSize(12), style.TextColor(uitheme.AdaptiveInk.Muted), style.SingleLine(true))
 		a.fieldControl(fallback, a.controlOff(fallback))
 	})
-	uikit.SettingsGroupCard("fields-" + order.Group).Children(func() {
+	// The card border and the list's own inset are already part of the
+	// distance between the card and its first rounded row.
+	const pad = uitheme.RadiusTile - uitheme.RadiusControl - 1 - uitheme.PadControl
+	uikit.SettingsGroupCard("fields-" + order.Group).Style(style.Padding(pad)).Children(func() {
 		a.orderField(order, a.controlOff(order))
 	})
 	a.groupFieldStatus(fields)
