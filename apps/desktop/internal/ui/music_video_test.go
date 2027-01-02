@@ -149,6 +149,10 @@ func TestHistoricalMusicVideoRecordOpensDetailsViaFallbackFetch(t *testing.T) {
 			})
 			return
 		}
+		if r.URL.Path == "/api/v1/downloads/"+jobID+"/events" {
+			<-r.Context().Done()
+			return
+		}
 		http.NotFound(w, r)
 	}))
 	defer srv.Close()
