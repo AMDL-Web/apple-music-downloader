@@ -756,7 +756,7 @@ func (a *App) replayPeriodSelect() {
 						}
 						return style.Px(30)
 					}),
-					style.Radius(radiusControl),
+					style.Radius(radiusFull),
 				)
 				a.noteReplayLayoutEl("replay-period-seg-skeleton", el)
 			}
@@ -837,14 +837,15 @@ func (a *App) replayPeriodSelect() {
 			// Right padding 8px + chevron's internal ~3.4px right inset matches
 			// the 12px left padding visually and eliminates dead internal gap.
 			style.Padding(0, 8, 0, 12), style.Gap(6),
-			style.Radius(radiusControl), style.Background(adaptiveInk.Raise), style.BorderWidth(1),
-			style.BorderColor(func() style.Color {
+			style.Radius(radiusFull),
+			style.Background(func() style.Color {
 				if sel.Open() {
-					return adaptiveInk.Accent
+					return adaptiveInk.Track
 				}
-				return adaptiveInk.Line2
+				return adaptiveInk.Wash
 			}),
-			style.Hover(style.Opacity(0.92)),
+			style.Hover(style.Background(adaptiveInk.Track)),
+			style.Pressed(style.Background(adaptiveInk.TrackPressed)),
 			style.Align(style.Center), style.NoShrink(true),
 			uikit.StPointerCursor,
 		)

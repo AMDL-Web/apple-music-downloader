@@ -873,7 +873,7 @@ func (a *App) queueDragGhost() {
 				})
 			})
 			ui.Box().Style(
-				style.Width(28), style.Height(28), style.Radius(radiusControl),
+				style.Width(28), style.Height(28), style.Radius(radiusFull),
 				style.Align(style.Center), style.Justify(style.Center),
 			).Children(func() {
 				ui.Icon(icMore).Style(style.FontSize(16), style.TextColor(adaptiveInk.Faint))

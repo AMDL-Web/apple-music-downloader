@@ -163,6 +163,13 @@ func TestInputHitSelectionModesScrollWheelAndTouch(t *testing.T) {
 			if !ok {
 				t.Fatal("secret eye missing")
 			}
+			// The keyboard ring reaches 3 DIP beyond the circular eye.
+			// Leave it clear of the field's own border on every side.
+			frame, b := bSecret.Bounds(), eye.Bounds
+			top, right := b.Y-frame.Y, frame.X+frame.W-b.X-b.W
+			if top < 4 || abs32(top-right) > .5 || abs32(frame.Y+frame.H-b.Y-b.H-top) > .5 {
+				t.Errorf("show/hide focus ring does not fit: field=%v button=%v", frame, b)
+			}
 			hoverClickCursor(t, tt, "secret-in", ui.Point{X: eye.Bounds.X - 3, Y: bSecret.Bounds().Y + bSecret.Bounds().H - 4}, style.CursorText)
 			if !iSecret.Focused() || shown.Peek() {
 				t.Fatalf("secret click focused=%v shown=%v", iSecret.Focused(), shown.Peek())
@@ -170,6 +177,14 @@ func TestInputHitSelectionModesScrollWheelAndTouch(t *testing.T) {
 			hoverClickCursor(t, tt, "secret-eye", eye.Bounds.Center(), style.CursorPointer)
 			if !shown.Peek() {
 				t.Fatal("eye did not reveal secret")
+			}
+			if err := tt.Focus(locales.ActionHide()); err != nil {
+				t.Fatal(err)
+			}
+			tt.Key(0, ui.KeyEnter)
+			tt.Frame()
+			if shown.Peek() || !tt.Focused(locales.ActionShow()) {
+				t.Error("toggling visibility should retain keyboard focus on the eye")
 			}
 			tabUntil(t, tt, "Tab readonly", 0, 4, iRO.Focused)
 			tt.Type("x")

@@ -573,7 +573,7 @@ func (a View) RuleRow(item *ui.Store[RuleSnap]) {
 		kind := item.Select(func(r *RuleSnap) string { return r.Kind })
 		ui.DynamicOn(kind.Get, func(k string) {
 			ic, tile := ruleLook(k)
-			ui.Box().Style(style.Width(30), style.Height(30), style.NoShrink(true), style.Radius(uitheme.RadiusInner), style.Background(tile.Alpha(0.16)), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+			uikit.IconWell(30, tile.Alpha(0.16)).Children(func() {
 				ui.Icon(ic).Style(style.FontSize(15), style.TextColor(tile))
 			})
 		})
@@ -609,20 +609,8 @@ func (a View) RuleRow(item *ui.Store[RuleSnap]) {
 				}
 				moveSize := func() float32 { return uikit.Pick[float32](a.IsTouch(), 32, 26) }
 				moveBtn := func(key, aria string, glyph *ui.SVG, disabled bool, delta int) {
-					b := ui.ButtonBase().Key(key).Label(aria).Disabled(disabled).Style(
-						style.Width(moveSize), style.Height(moveSize), style.Radius(uitheme.RadiusControl),
-						style.Align(style.Center), style.Justify(style.Center),
-						style.Cursor(uikit.Pick(disabled, style.CursorDefault, style.CursorPointer)),
-						style.Opacity(uikit.Pick[float32](disabled, 0.3, 1)),
-						style.Hover(style.Background(uitheme.AdaptiveInk.Track)),
-					)
-					b.OnClick(func() {
-						if !disabled {
-							a.moveRule(ruleID, delta)
-						}
-					})
-					b.Children(func() {
-						ui.Icon(glyph).Style(style.FontSize(12), style.TextColor(uitheme.AdaptiveInk.Muted))
+					circleIconButton(key, aria, glyph, 12, moveSize, disabled, func() {
+						a.moveRule(ruleID, delta)
 					})
 				}
 				moveBtn("up-"+ruleID, locales.RuleMoveUp(mk.name), uitheme.IcChevronUp, mk.idx <= 0, -1)
@@ -763,38 +751,29 @@ func (a View) restoreRuleDeleteFocus() {
 }
 
 func (a View) rulePresetGrid(d *RuleSheet, pickFn func(id string)) {
-	ui.Column().Style(style.Gap(14)).Children(func() {
-		ui.Row().Style(style.Align(style.Center), style.Gap(10), style.Wrap(true)).Children(func() {
+	ui.Column().Style(style.Gap(presetGroupGap)).Children(func() {
+		ui.Row().Style(style.Align(style.Center), style.Gap(presetItemsGap), style.Wrap(true)).Children(func() {
 			customBtn := uikit.Button(uikit.ButtonPlain, locales.RuleCustom(), uitheme.IcPlus).Key("rule-custom").OnClick(func() { pickFn(customRuleChoice) })
 			if d != nil && d.focusFirst {
 				d.focusFirst = false
-				customBtn.AutoFocus(ui.FocusOptions{PreventScroll: true, FocusVisible: true})
+				customBtn.AutoFocus(ui.FocusOptions{PreventScroll: true})
 			}
 			uikit.Button(uikit.ButtonPlain, locales.RuleImport(), nil).Key("rule-import").OnClick(func() { pickFn(importRuleChoice) })
 			ui.Box().Style(style.Grow(1))
 			a.rulePromptButton()
 		})
-		uikit.Label(locales.RulePresets())
-		ui.Box().Style(style.Columns(func() style.TrackList {
-			if a.IsPhone() {
-				return style.Repeat(1, style.Fr(1))
-			}
-			return style.Repeat(2, style.Fr(1))
-		}), style.Gap(8)).Children(func() {
-			for _, p := range RulePresets() {
+		presets := RulePresets()
+		presetGroup(locales.RulePresets(), len(presets), 1, func() bool {
+			return ui.Current().Size().Get().Width < 600
+		}, func() {
+			for _, p := range presets {
+				id := p.ID
 				title := rulePresetLabel(p)
 				ic, tile := ruleLook(string(outputrule.KindCleanup))
 				if len(p.Document.Actions) > 0 && p.Document.Actions[0].IsTag() {
 					ic, tile = ruleLook(string(outputrule.KindTags))
 				}
-				b := ui.ButtonBase().Key("rule-preset-"+p.ID).Label(title).Style(
-					style.Height(40), style.Padding(0, 12), style.Gap(8), style.Radius(uitheme.RadiusControl), style.Align(style.Center),
-					style.Background(uitheme.AdaptiveInk.Raise2), style.BorderWidth(1), style.BorderColor(uitheme.AdaptiveInk.Line2), style.Cursor(style.CursorPointer), style.Hover(style.Background(uitheme.AdaptiveInk.Track)))
-				b.OnClick(func() { pickFn(p.ID) })
-				b.Children(func() {
-					ui.Icon(ic).Style(style.FontSize(14), style.TextColor(tile))
-					ui.Text(title).Style(style.FontSize(13), style.FontWeight(600), style.SingleLine(true), style.Ellipsis("…"))
-				})
+				presetOption("rule-preset-"+id, title, ic, tile, func() { pickFn(id) })
 			}
 		})
 	})
@@ -1110,22 +1089,12 @@ func (a View) RuleDialog() {
 				ui.Show(func() bool {
 					return !isPicking() && d.Editing == ""
 				}, func() {
-					b := ui.ButtonBase().Key("rule-back").Label(locales.ActionBack()).Disabled(slowFn).Style(
-						style.Width(28), style.Height(28), style.Radius(uitheme.RadiusControl),
-						style.Align(style.Center), style.Justify(style.Center),
-						style.Cursor(style.CursorPointer),
-						style.Hover(style.Background(uitheme.AdaptiveInk.Track)),
-						style.Disabled(style.Opacity(0.45)),
-					)
-					b.OnClick(func() {
+					sheetBackButton("rule-back", slowFn, func() {
 						if d.Busy {
 							return
 						}
 						d.Picking, d.focusFirst, d.Err, d.notice = true, true, "", ""
 						a.Sync()
-					})
-					b.Children(func() {
-						ui.Icon(uitheme.IcBack).Style(style.FontSize(14), style.TextColor(uitheme.AdaptiveInk.Muted))
 					})
 				})
 				ui.Text(sheetTitle).Style(style.FontSize(15), style.FontWeight(650), style.SingleLine(true), style.Ellipsis("…"), style.Shrink(1), style.Grow(1), style.MinWidth(0))

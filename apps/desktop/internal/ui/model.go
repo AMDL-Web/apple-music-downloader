@@ -381,7 +381,9 @@ type App struct {
 	// focusField asks home to put the keyboard in its field as it builds
 	// it, in the view that does: a render beside the window binds the
 	// field too, which an unaddressed Handle.Focus refuses.
-	focusField            bool
+	focusField bool
+	// restoredQuery is consumed by the first suggestion request after Back.
+	restoredQuery         string
 	set                   settingsForm
 	mobileSettingsPending string
 	su                    setupForm
@@ -1080,7 +1082,7 @@ func (a *App) Back() {
 			a.pendingDetailReturn = &retCopy
 			a.pendingDetailReturnTo = ScreenHome
 		} else if a.autoFocusHome() {
-			a.requestFieldFocus()
+			a.focusSearchField(a.Store.Search.Term)
 		} else {
 			a.focusField = false
 		}

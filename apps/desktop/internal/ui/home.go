@@ -635,6 +635,9 @@ func (a *App) homeField(width func() float32) {
 					a.Sync()
 				})
 			in.OnFocus(func(on bool) {
+				if !on {
+					a.restoredQuery = ""
+				}
 				if on && a.sig.suppressHoverTip != nil && !a.sig.suppressHoverTip.Peek() {
 					a.sig.suppressHoverTip.Set(true)
 				}

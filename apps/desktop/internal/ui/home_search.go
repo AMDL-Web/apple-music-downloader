@@ -2067,6 +2067,13 @@ func (a *App) keyedRing() bool {
 // requestFieldFocus moves keyboard focus to home's search field and clears
 // competing search-bar/grid focus flags.
 func (a *App) requestFieldFocus() {
+	a.focusSearchField("")
+}
+
+// Back restores the keyboard to an existing query. Only the next focus
+// should skip suggestions, and only if the query still matches the results.
+func (a *App) focusSearchField(restoredQuery string) {
+	a.restoredQuery = restoredQuery
 	a.focusField = true
 	a.focusGrid = false
 	a.focusTabs = false

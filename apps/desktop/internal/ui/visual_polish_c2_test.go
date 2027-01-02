@@ -135,6 +135,61 @@ func TestCommit2LightBackdropAndStatusOrbs(t *testing.T) {
 	}
 }
 
+// Check the orb stays to the right of the health message and receives the
+// correct gradient when the server status changes on a mounted card.
+func TestHealthOrbTracksState(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	a, _ := newTestApp(remoteSettings())
+	a.Screen = ScreenSettings
+	a.Theme = "light"
+	a.Store.Conn.Phase = client.Live
+	sv := &a.Store.Server
+	sv.Read = time.Now()
+	sv.Wrapper = &client.WrapperStatus{Ready: true, LoggedIn: true}
+	sv.Accounts = []client.Account{{Name: "acc-1", Enabled: true, Default: true}}
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	for _, state := range []struct {
+		health *client.Health
+		word   string
+		ink    s.Color
+	}{
+		{&client.Health{Status: "ok"}, locales.StatusAllGood(), LightTokens.Accent},
+		{&client.Health{Status: "degraded"}, locales.StatusNeedsLook(), LightTokens.Warn},
+		{nil, locales.StatusUnreachable(), LightTokens.Bad},
+	} {
+		sv.Health = state.health
+		a.flushStoreDelta(store.DirtyDelta{Domains: store.DirtyServer})
+		tt.Frame()
+		word, ok := tt.Find(state.word)
+		if !ok {
+			t.Fatalf("health summary %q missing", state.word)
+		}
+		scene := tt.Scene()
+		found := false
+		for _, op := range scene.Ops {
+			if op.Stops[1]-op.Stops[0] < 3 {
+				continue
+			}
+			r := ui.Rect(op.Transform.Bounds(op.Rect))
+			if abs32(r.H-58*scene.Scale) > 1 || abs32(r.W-r.H) > 1 || r.X < (word.X+word.W)*scene.Scale ||
+				abs32(r.Center().Y-word.Center().Y*scene.Scale) > 2 {
+				continue
+			}
+			for _, stop := range scene.Stops[op.Stops[0]:op.Stops[1]] {
+				c := stop.Color
+				if c.R == state.ink.R && c.G == state.ink.G && c.B == state.ink.B {
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Errorf("health %q: expected a trailing status orb with color %v", state.word, state.ink)
+		}
+	}
+}
+
 func TestCommit2DarkTooltipSurfaceAndOriginalToastBehavior(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)

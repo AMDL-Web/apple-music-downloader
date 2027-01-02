@@ -50,6 +50,7 @@ func (a View) orderField(f *ConfigField, locked func() bool) {
 		IsPhone:      a.IsPhone,
 		RowKeyPrefix: "codec-",
 		UnusedKey:    "unused",
+		HeadingInset: uitheme.PadCard - uitheme.PadControl,
 		RowPadX:      13,
 		Metrics:      orderlist.CodecOrderMetrics,
 		Min:          f.min,

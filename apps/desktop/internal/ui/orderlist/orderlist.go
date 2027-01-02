@@ -264,6 +264,7 @@ type Config[T ~string] struct {
 	KeyPrefix    string
 	RowKeyPrefix string
 	UnusedKey    string
+	HeadingInset float32
 	RowPadX      float32
 	Metrics      Metrics
 	Min          int
@@ -403,7 +404,7 @@ func Render[T ~string](cfg Config[T]) {
 			s.FontSize(12), s.FontWeight(600), s.TextColor(uitheme.AdaptiveInk.Muted),
 			s.Position(s.Absolute),
 			s.Top(func() s.Length { return s.Px(blocks().onH + 9) }),
-			s.Left(0),
+			s.Left(cfg.HeadingInset),
 			ui.Animate(OrderSlide),
 		)
 

@@ -84,7 +84,7 @@ func testMyGoMigrationNoDiagnosticsOrIdleFrameLoops(t *testing.T) {
 		tt.SetReduceMotion(false)
 	}
 
-	// Settings (with ReduceMotion for idle check since planet breathes at 5s loop)
+	// Settings, with and without reduced motion.
 	a.GoSettings("quality")
 	tt.Frame()
 	checkClean("settings-quality", false)

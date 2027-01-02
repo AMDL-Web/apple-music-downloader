@@ -224,7 +224,7 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 				uikit.Pill(pillBad, icCross, locales.LinkLookupFailed())
 			case linkPillRunning:
 				if pk.openable && !inButton {
-					ui.ButtonBase().Key("open-running").Style(style.Radius(radiusInner), style.Cursor(style.CursorPointer)).
+					ui.ButtonBase().Key("open-running").Style(style.Radius(radiusFull), style.Cursor(style.CursorPointer)).
 						Label(locales.TileInQueueOpenLabel()).OnClick(openLink).Children(func() {
 						uikit.Pill(pillRun, icClock, locales.LinkAlreadyRunning())
 					})
@@ -234,7 +234,7 @@ func (a *App) linkCard(item *ui.Store[omniLinkSnap], width func() float32) {
 			case linkPillHeld:
 				if pk.openable && !inButton {
 					btn := ui.ButtonBase().Key("open-held").Style(
-						style.Radius(radiusInner), style.Cursor(style.CursorPointer),
+						style.Radius(radiusFull), style.Cursor(style.CursorPointer),
 					).Label(func() string {
 						return locales.LinkOpenInLibrary(textMemo.Get()[0])
 					}).Tooltip(locales.LinkOpenInLibraryTip()).OnClick(openLink)

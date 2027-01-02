@@ -232,6 +232,10 @@ func (a *App) sectionFields(id string) {
 					a.tagSettings(in[0])
 					return
 				}
+				if id == "quality" && g == "" {
+					a.codecSettings(in)
+					return
+				}
 				if g != "" && g != "Lyrics" {
 					uikit.SettingsHeading(settingsui.FieldGroupLabel(g))
 				}
@@ -256,10 +260,6 @@ func (a *App) sectionFields(id string) {
 						uikit.SettingsHelp(locales.FieldGroupSyncHint)
 					}
 					uikit.SettingsGroup("fields-"+g, func() {
-						if id == "quality" && g == "" {
-							a.codecSettings(in)
-							return
-						}
 						for _, f := range in {
 							if f.Key == mediaCDNAutoKey {
 								a.mediaCDNAutoRow(f)

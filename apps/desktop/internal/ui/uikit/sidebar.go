@@ -52,9 +52,66 @@ func HostOf(u string) string {
 // sections, so neither the sections nor the connection card move.
 const NowHeight, NowGap = 56, 8
 
-// PaintSideFill paints a sidebar row or card's resting, hover, and pressed
-// fills in a Draw callback so pointer movement across sidebar items takes
-// MyGo's paint-only fast path without rebuilding the whole view.
+// Keep the primary rows short enough for the mini player and footer in
+// a 560 DIP window. Both sidebars use the same icon and label insets.
+const (
+	NavRailPadX     = 10
+	NavItemPadX     = 10
+	NavItemGap      = 9
+	NavListGap      = 2
+	NavIconSize     = 15
+	NavRowHeight    = 28
+	SubNavRowHeight = 30
+)
+
+type NavRowPalette struct {
+	SelectedBg, HoverBg, PressedBg style.Color
+	ActiveIcon, ActiveText, Idle   style.Color
+}
+
+func DefaultNavRowPalette() NavRowPalette {
+	ink := &uitheme.AdaptiveInk
+	return NavRowPalette{
+		SelectedBg: ink.Track, HoverBg: ink.Wash, PressedBg: ink.TrackPressed,
+		ActiveIcon: ink.Accent, ActiveText: ink.Fg, Idle: ink.Muted,
+	}
+}
+
+// NavRow gives both sidebar levels the same selection and hover states.
+// Settings can supply higher-contrast colors when drawn over a wallpaper.
+func NavRow(key, title string, icon *ui.SVG, height float32, selected func() bool, palette func() NavRowPalette, trailing func()) ui.Element {
+	item := ui.ButtonBase().Key(key).Label(title).Style(
+		style.Height(height), style.Padding(0, NavItemPadX), style.Gap(NavItemGap),
+		style.Radius(uitheme.RadiusControl), style.Align(style.Center), style.Justify(style.Start),
+		StPointerCursor,
+		style.Dynamic(func() style.Attr {
+			p := palette()
+			pressed := style.Pressed(style.Background(p.PressedBg))
+			if selected() {
+				return style.Of(style.Background(p.SelectedBg), pressed)
+			}
+			return style.Of(style.Hover(style.Background(p.HoverBg)), pressed)
+		}),
+	)
+	item.Children(func() {
+		ui.Icon(icon).Style(style.FontSize(NavIconSize), style.NoShrink(true), style.TextColor(func() style.Color {
+			p := palette()
+			return Pick(selected(), p.ActiveIcon, p.Idle)
+		}))
+		ui.Text(title).Style(
+			style.FontSize(13), style.FontWeight(func() style.Weight { return Pick[style.Weight](selected(), 600, 500) }),
+			style.TextColor(func() style.Color {
+				p := palette()
+				return Pick(selected(), p.ActiveText, p.Idle)
+			}),
+			style.Grow(1), style.Shrink(1), style.MinWidth(0), style.SingleLine(true), style.Ellipsis("…"),
+		)
+		trailing()
+	})
+	return item
+}
+
+// PaintSideFill gives sidebar rows and cards the same corners and press state.
 func PaintSideFill(b ui.Element, rest, hover style.Color) {
 	paintHoverBg(b, rest, hover, uitheme.AdaptiveInk.TrackPressed, uitheme.RadiusControl)
 }

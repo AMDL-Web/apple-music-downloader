@@ -275,30 +275,31 @@ func (a View) miniControls(card, gap ui.Element, open *ui.Signal[bool]) {
 					return locales.PlayerQueue()
 				}
 				return locales.PlayerVolume()
-			}).Style(
-				s.Radius(uitheme.RadiusControl),
-				s.Dynamic(func() s.Attr {
-					if sideRight {
-						return s.Of(
-							s.Width(uitheme.SidebarWidth-20),
-							s.Background(uitheme.AdaptiveInk.Popover),
-							s.Shadow(s.BoxShadow{X: 0, Y: 12, Blur: 28, Spread: 0, Color: s.RGBA(0, 0, 0, 0.30)}),
-						)
-					}
-					// Only back the wash with solid sidebar paint when the tool would
-					// otherwise show navigation text through it on a short window.
-					height := float32(miniButtonSize + 2*volumePad)
-					if queue.Get() {
-						height = queueHeight()
-					}
-					if space.Get().Height >= height+offset {
-						return s.Background(s.Transparent)
-					}
-					bg := ctx.Theme().Resolve(uitheme.AdaptiveInk.SidebarBg)
-					bg.A = 255
-					return s.Background(bg)
-				}),
-			)
+			})
+			if sideRight {
+				panel.Style(
+					s.Width(uitheme.SidebarWidth-20),
+					uikit.PopoverPanelFrame(uitheme.RadiusControl),
+				)
+			} else {
+				panel.Style(
+					s.Radius(uitheme.RadiusControl),
+					s.Dynamic(func() s.Attr {
+						// Only back the wash with solid sidebar paint when the tool would
+						// otherwise show navigation text through it on a short window.
+						height := float32(miniButtonSize + 2*volumePad)
+						if queue.Get() {
+							height = queueHeight()
+						}
+						if space.Get().Height >= height+offset {
+							return s.Background(s.Transparent)
+						}
+						bg := ctx.Theme().Resolve(uitheme.AdaptiveInk.SidebarBg)
+						bg.A = 255
+						return s.Background(bg)
+					}),
+				)
+			}
 			panel.OnKey(func(k ui.KeyEvent) bool {
 				if k.Key == ui.KeyEscape && k.Mods == 0 {
 					target := activeTrigger

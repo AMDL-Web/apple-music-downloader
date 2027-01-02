@@ -92,17 +92,17 @@ const (
 	PillWarn
 )
 
-// Pill is a status: icon, word and color together, never color alone. Its
-// corners are a tag's (radiusInner), as every label's in the app.
+// Pill keeps the icon and label aligned across state changes. Routine
+// successes need no extra fill next to a completed progress bar.
 func Pill(kind pillKind, ic *ui.SVG, text string) ui.Element {
 	bg, fg := uitheme.AdaptiveInk.AccentSoft, uitheme.AdaptiveInk.Accent
 	switch kind {
 	case PillOK:
-		bg, fg = uitheme.AdaptiveInk.OKSoft, uitheme.AdaptiveInk.OK
+		bg, fg = style.Transparent, uitheme.AdaptiveInk.OK
 	case PillBad:
 		bg, fg = uitheme.AdaptiveInk.BadSoft, uitheme.AdaptiveInk.Bad
 	case PillWait:
-		bg, fg = uitheme.AdaptiveInk.Track, uitheme.AdaptiveInk.Muted
+		bg, fg = uitheme.AdaptiveInk.Wash, uitheme.AdaptiveInk.Muted
 	case PillWarn:
 		bg, fg = uitheme.AdaptiveInk.WarnSoft, uitheme.AdaptiveInk.Warn
 	}
@@ -248,7 +248,7 @@ const (
 	ButtonGhost
 	// ButtonPill is Mole's big white pill, the one action of a bar.
 	ButtonPill
-	// ButtonOnArt sits on an album-colored hero: translucent white.
+	// ButtonOnArt shares the adaptive secondary face on album-colored heroes.
 	ButtonOnArt
 )
 
@@ -287,12 +287,13 @@ func ButtonRooms(kind ButtonKind, text string, ic *ui.SVG, off bool, rooms ...st
 	case ButtonPill:
 		btnStyle = stBtnPill
 		fg = uitheme.AdaptiveInk.PillInk
-	case ButtonOnArt:
-		btnStyle = stBtnOnArt
 	default:
-		btnStyle = stBtnPlain
+		btnStyle = StBtnPlain
 	}
 	b := ui.ButtonBase().Disabled(off).Style(btnStyle)
+	if kind == ButtonOnArt && ic != nil && text == "" {
+		b.Style(style.Width(30), style.Padding(0))
+	}
 	if kind == ButtonGhost {
 		b.Group()
 	}
@@ -530,7 +531,9 @@ func Toggle(key string, on *ui.Signal[bool], name string) ui.Element {
 	sw.Draw(func(p *ui.Painter, r ui.Rect) {
 		t := phase.Peek()
 		th := p.Theme()
-		p.Fill(r, th.Resolve(uitheme.AdaptiveInk.Track).Mix(th.Resolve(uitheme.AdaptiveInk.Accent), t), uitheme.RadiusFull)
+		// The white thumb must remain visible on light cards when off.
+		rail := th.Resolve(uitheme.AdaptiveInk.Faint).Alpha(.72)
+		p.Fill(r, rail.Mix(th.Resolve(uitheme.AdaptiveInk.Accent), t), uitheme.RadiusFull)
 		// The colored rail fills under a stretching bead, never moving
 		// the switch's hit box or arranging the settings row.
 		left, right := LiquidSpan(2, 18, 16, 32, t, 14)

@@ -60,7 +60,7 @@ func (a *App) loadingState() {
 					uikit.Skeleton(0, 8)
 				})
 			})
-			ui.Row().Style(style.Padding(14, 18, 10, 18), style.Gap(10), style.Align(style.Center)).Children(func() {
+			ui.Row().Style(uikit.StToolbar).Children(func() {
 				uikit.Display(locales.NavQueue(), 22)
 				ui.DynamicOn(func() bool {
 					_ = a.sig.appRuntime.Get()

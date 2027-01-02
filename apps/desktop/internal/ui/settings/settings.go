@@ -975,12 +975,18 @@ func (a View) settingsNavigation(available func() bool) {
 			).TrackScroll(navSt)
 			a.BindScrollbar(nav)
 			nav.Children(func() {
-				ui.Column().Role(ui.RoleNavigation).Label(locales.NavSettings()).FocusGroup(ui.Vertical).Style(style.Padding(navPadTop, 10, navPadBottom, 10), style.Gap(2)).Children(func() {
+				ui.Column().Role(ui.RoleNavigation).Label(locales.NavSettings()).FocusGroup(ui.Vertical).Style(style.Padding(navPadTop, uikit.NavRailPadX, navPadBottom, uikit.NavRailPadX), style.Gap(uikit.NavListGap)).Children(func() {
 					settingsGroups(available, func(group settingsNavGroup) {
 						if group.Title != nil {
 							ui.Text(group.Title()).Role(ui.RoleHeading).Level(2).Style(
-								style.FontSize(11.5), style.FontWeight(600), style.TextColor(idle.Get),
-								style.SingleLine(true), style.Padding(12, 10, 3, 10))
+								style.FontSize(11.5), style.FontWeight(600), style.TextColor(func() style.Color {
+									bp := bpMemo.Get()
+									if bp.Inverted || a.Tokens().HasWallpaper {
+										return idle.Get()
+									}
+									return uitheme.AdaptiveInk.Faint
+								}),
+								style.SingleLine(true), style.Padding(12, uikit.NavItemPadX, 3, uikit.NavItemPadX))
 						}
 						for _, p := range group.Pages {
 							if a.ShowSettingsPage(p) {
@@ -1234,8 +1240,8 @@ func (a View) settingsSection(p SettingsPage, body func()) {
 		// Clip non-edge sections with a square hardware scissor so off-screen
 		// sections cache O(1) ink bounds and skip painting during scroll.
 		// NoShrink prevents flex-shrink rounding triggered by non-visible
-		// overflow. Leave Status board (planet outer glow) and Connection
-		// (edge-aligned mode cards and "Setup checks" focus rings) unclipped.
+		// overflow. Leave the Status and Connection sections unclipped for
+		// edge-aligned cards and keyboard focus rings.
 		sec.Style(style.Overflow(style.Clip), style.NoShrink(true))
 	}
 	sec.Children(func() {
@@ -1516,18 +1522,31 @@ func (a View) SettingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui
 	active := func() bool {
 		return pageSel.Is(p.Id)
 	}
-	it := ui.ButtonBase().Key("nav-"+p.Id).Label(title).TooltipTruncated().Style(
-		style.Height(30), style.Padding(0, 10, 0, 10), style.Gap(9),
-		style.Radius(uitheme.RadiusControl), style.Align(style.Center),
-		style.Cursor(style.CursorPointer),
-		style.Dynamic(func() style.Attr {
-			pal := bp()
-			if active() {
-				return style.Background(pal.ActiveBg)
+	navPal := func() uikit.NavRowPalette {
+		pal := bp()
+		colors := uikit.DefaultNavRowPalette()
+		colors.Idle = idle()
+		if pal.Inverted {
+			colors.SelectedBg, colors.HoverBg = pal.ActiveBg, pal.HoverBg
+			colors.PressedBg = pal.ActiveBg.Mix(pal.Fg, 0.08)
+			colors.ActiveIcon, colors.ActiveText = pal.Accent, pal.Fg
+		}
+		return colors
+	}
+	it := uikit.NavRow("nav-"+p.Id, title, p.Icon, uikit.SubNavRowHeight, active, navPal, func() {
+		type navMarkKey struct {
+			ic  *ui.SVG
+			col style.Color
+		}
+		ui.DynamicOn(func() navMarkKey {
+			ic, mark := a.NavMark(p.Id)
+			return navMarkKey{ic: ic, col: mark}
+		}, func(mk navMarkKey) {
+			if mk.ic != nil {
+				ui.Icon(mk.ic).Style(style.FontSize(13), style.NoShrink(true), style.TextColor(mk.col))
 			}
-			return style.Hover(style.Background(pal.HoverBg))
-		}),
-	)
+		})
+	}).TooltipTruncated()
 	// A deep link or a scroll of the main pane can select a row well
 	// outside a short navigation pane. Keep it clear of edge fades while
 	// leaving manual nav scrolling alone.
@@ -1607,39 +1626,6 @@ func (a View) SettingsNavItem(nav ui.Element, navSt *ui.ScrollState, pageSel *ui
 				f.FocusSectionSeq = wantSeq
 			}
 		}
-	})
-	col := func() style.Color {
-		if active() {
-			return bp().Fg
-		}
-		return idle()
-	}
-	weight := func() style.Weight {
-		if active() {
-			return 600
-		}
-		return 500
-	}
-	it.Children(func() {
-		ui.Icon(p.Icon).Style(style.FontSize(15), style.TextColor(func() style.Color {
-			if active() {
-				return bp().Accent
-			}
-			return idle()
-		}))
-		ui.Text(title).Style(style.FontSize(13), style.FontWeight(weight), style.TextColor(col), style.Grow(1), style.SingleLine(true))
-		type navMarkKey struct {
-			ic  *ui.SVG
-			col style.Color
-		}
-		ui.DynamicOn(func() navMarkKey {
-			ic, mark := a.NavMark(p.Id)
-			return navMarkKey{ic: ic, col: mark}
-		}, func(mk navMarkKey) {
-			if mk.ic != nil {
-				ui.Icon(mk.ic).Style(style.FontSize(13), style.TextColor(mk.col))
-			}
-		})
 	})
 }
 

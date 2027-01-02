@@ -233,7 +233,7 @@ func (a *App) hero(initial *store.Job, compact bool) {
 						).Children(func() {
 							stepBtn := func(key, lbl string, ic *ui.SVG, delta int) {
 								b := ui.ButtonBase().Key(key).Label(lbl).Tooltip(lbl).Style(
-									s.Width(26), s.Height(26), s.Radius(radiusControl-2),
+									s.Width(26), s.Height(26), s.Radius(radiusFull),
 									s.Align(s.Center), s.Justify(s.Center), s.Cursor(s.CursorPointer),
 									s.Hover(s.Opacity(0.72)), s.Pressed(s.Scale(0.94)),
 								).OnClick(func() {
@@ -265,16 +265,9 @@ func (a *App) hero(initial *store.Job, compact bool) {
 							a.Sync()
 						})
 					})
-					b := ui.ButtonBase().Style(
-						s.Height(30), s.Padding(0, 12, 0, 12), s.Radius(radiusControl),
-						s.Align(s.Center), s.Justify(s.Center),
-						s.Background(hcLive.title.Get), s.Hover(s.Opacity(0.92)), s.Cursor(s.CursorPointer),
-					).OnClick(func() {
+					uikit.ArtButtonFn(locales.ActionDetails(), hcLive.title.Get, hcLive.ink.Get).OnClick(func() {
 						a.openingFrom(heroFrom(curJob()))
 						a.OpenJob(jobID)
-					})
-					b.Children(func() {
-						ui.Text(locales.ActionDetails()).Style(s.FontSize(12.5), s.FontWeight(650), s.TextColor(hcLive.ink.Get), s.SingleLine(true))
 					})
 				})
 			})
@@ -677,7 +670,7 @@ func (a *App) heroCover(curJob func() *store.Job, size float32, compact bool, sh
 	})
 	b.Children(func() {
 		a.inScreen(ScreenQueue, func() {
-			a.flySourceCoverFn(show(), from, radiusCover, nil, nil, func() float32 { return 1 }, func() bool {
+			a.flySourceCoverFn(show(), from, radiusCover, nil, nil, func() float32 { return 1 }, s.Color{}, func() bool {
 				return !compact && a.motionActive(curJob().MotionArtworkURL)
 			}, func() string { return curJob().ArtworkURL })
 		})

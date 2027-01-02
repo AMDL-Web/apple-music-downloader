@@ -104,28 +104,23 @@ func FieldBoxSecret(key string, value *ui.Signal[string], shown *ui.Signal[bool]
 // FieldBoxSecretLabeled is fieldBoxSecret with an explicit accessible label.
 func FieldBoxSecretLabeled(key, label string, value *ui.Signal[string], shown *ui.Signal[bool], placeholder string, monoFace bool) (box ui.Element, in *ui.TextInputElement) {
 	box, in = fieldBoxShell(key, label, value, placeholder, monoFace, style.Pad(0, 4, 0, FieldPadX), style.Pad(0, 4, 0, 0), func(_ ui.Element, _ *ui.TextInputElement) {
-		ui.DynamicOn(func() bool { return shown.Get() }, func(vis bool) {
-			ic := uitheme.IcEye
-			lbl := locales.ActionShow()
-			if vis {
-				ic = uitheme.IcEyeOff
-				lbl = locales.ActionHide()
-			}
-			ui.ButtonBase().Key(key+"-eye").Label(lbl).Style(
-				style.Dynamic(func() style.Attr {
-					if PhoneLayout() {
-						return style.Of(style.Width(34), style.Height(34))
-					}
-					return style.Of(style.Width(26), style.Height(26))
-				}),
-				style.Radius(uitheme.RadiusInner),
-				style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
-				StPointerCursor, style.Hover(style.Background(uitheme.AdaptiveInk.Wash)),
-			).OnClick(func() {
-				shown.Set(!shown.Peek())
-			}).Children(func() {
-				ui.Icon(ic).Style(style.FontSize(14), style.TextColor(uitheme.AdaptiveInk.Muted))
-			})
+		// Inset the face and its keyboard ring. Keep the original target
+		// area and the same focusable element while visibility changes.
+		size := func() float32 { return Pick[float32](PhoneLayout(), 30, 22) }
+		ui.ButtonBase().Key(key+"-eye").Label(func() string {
+			return Pick(shown.Get(), locales.ActionHide(), locales.ActionShow())
+		}).Style(
+			style.Width(size), style.Height(size), style.HitSlop(2),
+			style.Radius(uitheme.RadiusFull),
+			style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+			StPointerCursor, style.Hover(style.Background(uitheme.AdaptiveInk.Wash)),
+			style.Pressed(style.Background(uitheme.AdaptiveInk.Track)),
+		).OnClick(func() {
+			shown.Set(!shown.Peek())
+		}).Children(func() {
+			ui.Icon(func() *ui.SVG {
+				return Pick(shown.Get(), uitheme.IcEyeOff, uitheme.IcEye)
+			}).Style(style.FontSize(14), style.TextColor(uitheme.AdaptiveInk.Muted))
 		})
 	})
 	in.Password(func() bool { return !shown.Get() })

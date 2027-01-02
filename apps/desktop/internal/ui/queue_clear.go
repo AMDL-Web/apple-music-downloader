@@ -76,16 +76,13 @@ func (a *App) clearMenuButton(compact func() bool) {
 			}
 		}
 		b := ui.ButtonBase().Key("queue-clear").Style(
+			uikit.StBtnPlain, s.Gap(5),
 			s.Dynamic(func() s.Attr {
 				if a.isPhone() {
-					return s.Of(s.Height(32), s.Padding(0, 8, 0, 8))
+					return s.Of(s.Height(32), s.Padding(0, 9))
 				}
-				return s.Of(s.Height(30), s.Padding(0, 10, 0, 10))
+				return s.Padding(0, 11)
 			}),
-			s.Gap(5), s.Radius(radiusControl),
-			s.Align(s.Center), s.Justify(s.Center),
-			s.Background(adaptiveInk.Raise), s.BorderWidth(1), s.BorderColor(adaptiveInk.Line2),
-			s.Hover(s.Opacity(0.92)), s.Cursor(s.CursorPointer),
 		).Label(locales.ActionClear())
 		b.PopoverMenuButton(menu)
 		b.Children(func() {

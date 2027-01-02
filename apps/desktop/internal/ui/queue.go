@@ -1356,7 +1356,7 @@ func (a *App) queueScreen(_ bool) {
 								})
 								return
 							}
-							ui.Row().Style(style.Padding(14, 18, 10, 18), style.Gap(12), style.Align(style.Center)).Children(func() {
+							ui.Row().Style(uikit.StToolbar).Children(func() {
 								uikit.Display(locales.NavQueue(), 22).Style(style.SingleLine(true))
 								uikit.SegmentedRoomFn("tabs", a.sig.tab, tabLabels, tabRooms, tabColors)
 								ui.Spacer()
@@ -2108,7 +2108,7 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 			return rowCoverState{url: j.ArtworkURL, pal: jobPalette(j, false), color: 1, dim: 0}
 		})
 		a.inScreen(ScreenQueue, func() {
-			a.flySourceCover(cover, "row:"+jobID, radiusInner, 1, 0, 0, style.Color{}, func() string { return curJob().ArtworkURL })
+			a.flySourceCover(cover, "row:"+jobID, radiusInner, 1, 0, 0, uikit.LightCoverBorder(), func() string { return curJob().ArtworkURL })
 		})
 		ui.DynamicOn(a.isPhone, func(phone bool) {
 			if phone {
@@ -2278,7 +2278,7 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 					}
 					b := ui.ButtonBase().Key("focus-hero-"+jobID).Label(focusLbl).Tooltip(focusLbl).Style(
 						style.Width(28), style.Height(28), style.NoShrink(true),
-						style.Radius(radiusControl), style.Align(style.Center), style.Justify(style.Center),
+						style.Radius(radiusFull), style.Align(style.Center), style.Justify(style.Center),
 						style.Cursor(style.CursorPointer),
 						style.Background(func() style.Color {
 							if isHero.Get() {

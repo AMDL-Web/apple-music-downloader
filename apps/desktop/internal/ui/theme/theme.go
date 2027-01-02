@@ -101,6 +101,8 @@ type Ink struct {
 	// Derived paint-time adaptive mixes precomputed once as LightDark pairs so
 	// view code never allocates LightDark slots on render or animation frames.
 	TrackPressed       style.Color
+	ButtonFill         style.Color
+	ButtonHover        style.Color
 	SidebarBg          style.Color
 	SidebarDrawer      style.Color
 	Dialog             style.Color
@@ -152,8 +154,8 @@ const (
 	custSkip
 	custWash
 	custTrack
-	custPill
-	custPillInk
+	custButtonFill
+	custButtonHover
 	custTileHome
 	custTileQueue
 	custTileLibrary
@@ -201,11 +203,14 @@ func makeAdaptiveInk() Ink {
 		OKSoft: cs(custOKSoft), WarnSoft: cs(custWarnSoft), BadSoft: cs(custBadSoft),
 		Skip: cs(custSkip),
 		Wash: cs(custWash), Track: cs(custTrack),
-		Pill: cs(custPill), PillInk: cs(custPillInk),
+		// ThemeFromTokens already binds these two colors to the inverse palette.
+		Pill: style.Palette.Inverse, PillInk: style.Palette.InverseText,
 		TileHome: cs(custTileHome), TileQueue: cs(custTileQueue), TileLibrary: cs(custTileLibrary),
 		TileSystem: cs(custTileSystem), TileSettings: cs(custTileSettings), TileDisk: cs(custTileDisk),
 
 		TrackPressed:       cs(custTrackPressed),
+		ButtonFill:         cs(custButtonFill),
+		ButtonHover:        cs(custButtonHover),
 		SidebarBg:          cs(custSidebarBg),
 		SidebarDrawer:      cs(custSidebarDrawer),
 		Dialog:             cs(custDialog),
@@ -365,8 +370,6 @@ func ThemeFromTokens(k *Tokens, scrollbarAlpha float32) *ui.Theme {
 	t.Custom[custSkip] = k.Skip
 	t.Custom[custWash] = k.Wash
 	t.Custom[custTrack] = k.Track
-	t.Custom[custPill] = k.Pill
-	t.Custom[custPillInk] = k.PillInk
 	t.Custom[custTileHome] = k.TileHome
 	t.Custom[custTileQueue] = k.TileQueue
 	t.Custom[custTileLibrary] = k.TileLibrary
@@ -375,6 +378,13 @@ func ThemeFromTokens(k *Tokens, scrollbarAlpha float32) *ui.Theme {
 	t.Custom[custTileDisk] = k.TileDisk
 
 	t.Custom[custTrackPressed] = k.Track.Mix(k.Fg, 0.08)
+	// Light cards need more separation than a row's faint hover wash.
+	// Keep non-interactive washes and pressed tracks unchanged.
+	if k.Dark {
+		t.Custom[custButtonFill], t.Custom[custButtonHover] = k.Wash, k.Track
+	} else {
+		t.Custom[custButtonFill], t.Custom[custButtonHover] = k.Track, k.Track.Mix(k.Fg, 0.04)
+	}
 	t.Custom[custSidebarBg] = sidebarBg
 	// Floating surfaces (modals, popovers, mobile drawer) sit over sharp page
 	// content rather than the blurred wallpaper, so keep the theme's exact tint

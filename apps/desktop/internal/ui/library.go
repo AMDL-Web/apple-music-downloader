@@ -250,11 +250,8 @@ func (a *App) libraryScreen(_ bool) {
 	// light of the screen left fades over it as over the title bar, with no
 	// edge where the bar ends.
 	hdr := ui.Row().Key("library-header").Style(style.Dynamic(func() style.Attr {
-		if a.isPhone() {
-			return style.Of(style.Padding(12, 16, 8, 16), style.GapX(8), style.GapY(8), style.MinHeight(58))
-		}
-		return style.Of(style.Padding(14, 18, 10, 18), style.GapX(12), style.GapY(8), style.MinHeight(54))
-	}), style.Align(style.Center), style.AlignContent(style.Center), style.Justify(style.SpaceBetween), style.Wrap(true))
+		return uikit.Pick(a.isPhone(), uikit.StPhoneToolbar, uikit.StToolbar)
+	}), style.AlignContent(style.Center), style.Justify(style.SpaceBetween), style.Wrap(true))
 	a.noteReplayLayoutEl("replay-header", hdr)
 	hdr.Children(func() {
 		uikit.Display(locales.NavLibrary(), 22).Style(style.SingleLine(true), style.NoShrink(true))

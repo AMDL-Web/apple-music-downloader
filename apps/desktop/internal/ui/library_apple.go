@@ -464,6 +464,19 @@ func (a *App) appleList() {
 		}
 	}
 
+	filterOrPeriod := func() {
+		ui.DynamicOn(a.isLibraryReplayTracked, func(inReplay bool) {
+			if inReplay {
+				a.replayPeriodSelect()
+				return
+			}
+			// A filter with no matches is still an active input. Only hide
+			// the idle field once the collection is known to be empty.
+			ui.Show(func() bool {
+				return curFilter() != "" || curState() != "empty"
+			}, func() { a.appleFilterFieldWith(curFilter, filterCache) })
+		})
+	}
 	ui.DynamicOn(a.isPhone, func(phone bool) {
 		appleTabs := []string{
 			locales.SearchGroupAlbums(),
@@ -483,13 +496,7 @@ func (a *App) appleList() {
 					})
 				}).Style(style.Width(style.Fill))
 				ui.Row().Style(style.Width(style.Fill), style.Gap(8), style.Align(style.Center)).Children(func() {
-					ui.DynamicOn(a.isLibraryReplayTracked, func(inReplay bool) {
-						if inReplay {
-							a.replayPeriodSelect()
-							return
-						}
-						a.appleFilterFieldWith(curFilter, filterCache)
-					})
+					filterOrPeriod()
 					a.appleAccounts()
 				})
 			})
@@ -498,13 +505,7 @@ func (a *App) appleList() {
 		ui.Row().Style(style.Padding(0, libraryPadX, 10, libraryPadX), style.ZIndex(1), style.Gap(8), style.Align(style.Center)).Children(func() {
 			uikit.Segmented("apple", f.appleSig, appleTabs, nil)
 			ui.Spacer()
-			ui.DynamicOn(a.isLibraryReplayTracked, func(inReplay bool) {
-				if inReplay {
-					a.replayPeriodSelect()
-					return
-				}
-				a.appleFilterFieldWith(curFilter, filterCache)
-			})
+			filterOrPeriod()
 			a.appleAccounts()
 		})
 	})
@@ -1077,6 +1078,12 @@ func (a *App) appleFilterFieldWith(curFilter func() string, filterCache *appleFi
 		}
 		return fmt.Sprintf("%d", total), fullCount
 	}
+	const (
+		filterHeight    = 30
+		filterBorder    = 1
+		clearSize       = 22
+		clearRightSpace = (filterHeight-clearSize)/2 - filterBorder
+	)
 	c := ui.Current()
 	wrap := ui.Box().Key("apple-filter-wrap").Style(
 		style.Dynamic(func() style.Attr {
@@ -1089,18 +1096,22 @@ func (a *App) appleFilterFieldWith(curFilter func() string, filterCache *appleFi
 			_ = c.Locale()
 			tw := c.ShapeText(phFn(), style.Of(style.FontSize(12.5), style.SingleLine(true)), 0).Width
 			cw := float32(0)
-			if short, _ := countBadgeFn(); short != "" {
-				cw = c.ShapeText(short, style.Of(style.FontSize(11.5), style.FontFeatures("tnum"), style.SingleLine(true)), 0).Width + 14
+			// Reserve the widest loading or filtered count up front. Measuring
+			// the current count would shift the field when typing or paging.
+			if total := max(l.Apple.Total, len(l.Apple.Items)); total > 0 {
+				room := fmt.Sprintf("%d/%d…", total, total)
+				cw = c.ShapeText(room, style.Of(style.FontSize(11.5), style.FontFeatures("tnum"), style.SingleLine(true)), 0).Width + 14
 			}
 			w := min(float32(300), max(float32(210), tw+cw+56))
 			return style.Width(w)
 		}),
-		style.Height(30), style.Radius(radiusControl),
+		style.Height(filterHeight), style.Radius(radiusFull),
 	)
 	var in *ui.TextInputElement
 	wrap.Children(func() {
 		box := inputRowBox("apple-filter-box",
 			style.Width(style.Fill), style.Height(style.Fill),
+			style.Radius(radiusFull),
 			style.Background(adaptiveInk.Raise), style.BorderColor(adaptiveInk.Line),
 		)
 		a.glassSurface(box)
@@ -1154,9 +1165,14 @@ func (a *App) appleFilterFieldWith(curFilter func() string, filterCache *appleFi
 			})
 			ui.Show(hasFilter, func() {
 				clr := ui.ButtonBase().Key("apple-filter-clear").Style(
-					style.Width(18), style.Height(18), style.Margin(0, 10, 0, 0), style.Radius(radiusFull),
-					style.Align(style.Center), style.Justify(style.Center),
-					uikit.StPointerCursor, style.Hover(style.Background(adaptiveInk.Track)),
+					style.Width(clearSize), style.Height(clearSize),
+					style.Margin(0, clearRightSpace, 0, 0),
+					style.Radius(radiusFull),
+					style.Align(style.Center), style.Justify(style.Center), style.NoShrink(true),
+					style.Background(adaptiveInk.Wash),
+					style.Hover(style.Background(adaptiveInk.Track)),
+					style.Pressed(style.Background(adaptiveInk.TrackPressed)),
+					uikit.StPointerCursor,
 				).Label(locales.LibraryClearFilter())
 				clr.OnClick(func() {
 					f.updateFilter("")
@@ -1168,7 +1184,7 @@ func (a *App) appleFilterFieldWith(curFilter func() string, filterCache *appleFi
 			})
 		})
 	})
-	uikit.BindInputFocusFrame(wrap, in.Element, radiusControl, inputFrameBorderHitSlop, in.Focused)
+	uikit.BindInputFocusFrame(wrap, in.Element, radiusFull, inputFrameBorderHitSlop, in.Focused)
 }
 
 // appleListKey scopes scroll and list state to both account and kind so

@@ -124,20 +124,23 @@ func (a View) groupFieldStatus(fields []*ConfigField) {
 
 func (a View) CodecSettings(fields []*ConfigField) {
 	order, fallback := fields[0], fields[1]
-	ui.Column().Style(style.Padding(12, 0), style.Gap(10)).Children(func() {
-		ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-			ui.Text(order.Label()).Style(style.FontSize(13), style.FontWeight(600), style.Grow(1))
-			ui.Text(func() string {
-				if a.ConfigVal(fallback.Key) == false {
-					return locales.FieldFirstOnly()
-				}
-				return locales.FieldFallback()
-			}).Style(style.FontSize(12), style.TextColor(uitheme.AdaptiveInk.Muted))
-			a.fieldControl(fallback, a.controlOff(fallback))
-		})
-		a.orderField(order, a.controlOff(order))
-		a.groupFieldStatus(fields)
+	ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
+		uikit.SettingsHeading(order.Label()).Style(style.Grow(1), style.MinWidth(0))
+		ui.Text(func() string {
+			if a.ConfigVal(fallback.Key) == false {
+				return locales.FieldFirstOnly()
+			}
+			return locales.FieldFallback()
+		}).Style(style.FontSize(12), style.TextColor(uitheme.AdaptiveInk.Muted), style.SingleLine(true))
+		a.fieldControl(fallback, a.controlOff(fallback))
 	})
+	// The card border and the list's own inset are already part of the
+	// distance between the card and its first rounded row.
+	const pad = uitheme.RadiusTile - uitheme.RadiusControl - 1 - uitheme.PadControl
+	uikit.SettingsGroupCard("fields-" + order.Group).Style(style.Padding(pad)).Children(func() {
+		a.orderField(order, a.controlOff(order))
+	})
+	a.groupFieldStatus(fields)
 }
 
 func (a View) alacRemoteRepairEnabled() bool {

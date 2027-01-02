@@ -147,28 +147,14 @@ func (a *App) latestHero(initial *store.Job, compact bool) {
 						}
 					}
 					if dir == "" {
-						b := ui.ButtonBase().Style(
-							s.Height(30), s.Padding(0, 12, 0, 12), s.Radius(radiusControl),
-							s.Align(s.Center), s.Justify(s.Center),
-							s.Background(hcLive.title.Get), s.Hover(s.Opacity(0.92)), s.Cursor(s.CursorPointer),
-						)
+						b := uikit.ArtButtonFn(locales.ActionDetails(), hcLive.title.Get, hcLive.ink.Get)
 						b.OnClick(openDetails(b))
-						b.Children(func() {
-							ui.Text(locales.ActionDetails()).Style(s.FontSize(12.5), s.FontWeight(650), s.TextColor(hcLive.ink.Get), s.SingleLine(true))
-						})
 						return
 					}
 					detBtn := button(buttonOnArt, locales.ActionDetails(), nil)
 					detBtn.OnClick(openDetails(detBtn))
-					b := ui.ButtonBase().Style(
-						s.Height(30), s.Padding(0, 12, 0, 12), s.Radius(radiusControl),
-						s.Align(s.Center), s.Justify(s.Center),
-						s.Background(hcLive.title.Get), s.Hover(s.Opacity(0.92)), s.Cursor(s.CursorPointer),
-					).OnClick(func() {
+					uikit.ArtButtonFn(revealLabel(), hcLive.title.Get, hcLive.ink.Get).OnClick(func() {
 						a.Act.Reveal(dir)
-					})
-					b.Children(func() {
-						ui.Text(revealLabel()).Style(s.FontSize(12.5), s.FontWeight(650), s.TextColor(hcLive.ink.Get), s.SingleLine(true))
 					})
 				})
 			})
@@ -332,8 +318,9 @@ func (a *App) wallCover(item *ui.Store[wallJobSnap], size float32) {
 		)
 		// A lifted cover's shadow is a hero cover's at its size, which the
 		// page's cover keeps as it leaves.
+		edge := uikit.LightCoverBorder()
 		a.inScreen(ScreenQueue, func() {
-			a.flySourceCoverFn(frame, source, radiusControl, nil, nil, lift.Peek, func() bool {
+			a.flySourceCoverFn(frame, source, radiusControl, nil, nil, lift.Peek, edge, func() bool {
 				return (hover.Peek() || (a.fly.moving && a.fly.from == source)) && a.motionActive(coverMemo.Peek().motionURL)
 			}, func() string { return coverMemo.Peek().artURL })
 		})
@@ -361,6 +348,7 @@ func (a *App) wallCover(item *ui.Store[wallJobSnap], size float32) {
 					Placeholder:     ParsePalette(cv.bg, "", "", "", "").Bg,
 					Size:            size,
 					Radius:          radiusControl,
+					Border:          edge,
 					Color:           1,
 					Video:           video,
 					HoldVideo:       holdMotion,

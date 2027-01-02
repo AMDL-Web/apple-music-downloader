@@ -1103,6 +1103,11 @@ func (a View) textField(f *ConfigField, savedFn func() string, width float32, of
 	if width > 0 {
 		box.Style(style.Grow(0), style.Width(width))
 	}
+	// Keep number fields in one column on desktop. Bind the breakpoint
+	// to the frame so resizing preserves the edit and the caret.
+	if f.Kind == fieldNumber {
+		box.Style(style.When(func() bool { return !a.IsPhone() }, style.MinWidth(uikit.SettingsChoiceWidth/2)))
+	}
 	box.Style(
 		style.Background(func() style.Color {
 			if off() {

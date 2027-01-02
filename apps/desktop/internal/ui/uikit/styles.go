@@ -14,6 +14,15 @@ import (
 // Locale-dependent typography (Latin vs. CJK) is split into separate constant
 // bundles chosen at runtime via isCJK() so live locale switches stay accurate.
 var (
+	// Reserve one row above the content even when the toolbar contains
+	// just a title. The library toolbar can grow to accommodate a second row.
+	StToolbar = style.Of(
+		style.Padding(14, 18, 10, 18), style.MinHeight(ToolbarHeight), style.Align(style.Center), style.GapX(12), style.GapY(8),
+	)
+	StPhoneToolbar = style.Of(
+		style.Padding(12, 16, 8, 16), style.MinHeight(PhoneToolbarHeight), style.Align(style.Center), style.Gap(8),
+	)
+
 	// Typography bundles.
 	StLabelLatin = style.Of(
 		style.FontSize(11), style.FontWeight(600), style.LetterSpacing(0.77),
@@ -65,7 +74,7 @@ var (
 	// Pills, tags, and chips.
 	stPillBase = style.Of(
 		style.Height(20), style.Padding(0, 8, 0, 8), style.Gap(5),
-		style.Radius(uitheme.RadiusInner), style.Align(style.Center),
+		style.Radius(uitheme.RadiusFull), style.Align(style.Center),
 	)
 	StPillText = style.Of(
 		style.FontSize(11), style.FontWeight(600), style.SingleLine(true),
@@ -80,7 +89,7 @@ var (
 		style.BorderWidth(1), style.BorderColor(uitheme.AdaptiveInk.Warn.Alpha(0.55)),
 	)
 	stChipBase = style.Of(
-		style.Padding(2, 7, 2, 7), style.Radius(uitheme.RadiusInner), style.Background(uitheme.AdaptiveInk.Track),
+		style.Padding(2, 7, 2, 7), style.Radius(uitheme.RadiusInner), style.Background(uitheme.AdaptiveInk.Wash),
 	)
 
 	// Interactive cursor and single-line text input bundles. Disabled states
@@ -100,17 +109,19 @@ var (
 		StTextCursor,
 	)
 
-	// Buttons.
+	// Action faces are capsules at any height, including the smaller inline
+	// actions. Fields and technical tags keep their own corner radii.
 	stBtnBase = style.Of(
 		style.Height(30), style.Padding(0, 12, 0, 12), style.Gap(6),
-		style.Radius(uitheme.RadiusControl), style.Align(style.Center), style.Justify(style.Center),
+		style.Radius(uitheme.RadiusFull), style.Align(style.Center), style.Justify(style.Center),
 		StPointerCursor,
 	)
-	stBtnPlain = style.Of(
-		stBtnBase,
-		style.Background(uitheme.AdaptiveInk.Raise),
-		style.BorderWidth(1), style.BorderColor(uitheme.AdaptiveInk.Line2),
-		style.Hover(style.Opacity(0.92)),
+	// StBtnPlain also styles menu triggers with custom children.
+	StBtnPlain = style.Of(
+		stBtnBase, style.Padding(0, 13),
+		style.Background(uitheme.AdaptiveInk.ButtonFill),
+		style.Hover(style.Background(uitheme.AdaptiveInk.ButtonHover)),
+		style.Pressed(style.Background(uitheme.AdaptiveInk.TrackPressed)),
 	)
 	stBtnPrimary = style.Of(
 		stBtnBase,
@@ -125,25 +136,15 @@ var (
 		style.Pressed(style.Background(uitheme.AdaptiveInk.TrackPressed), style.TextColor(uitheme.AdaptiveInk.Fg)),
 	)
 	stBtnPill = style.Of(
-		style.Height(44), style.Padding(0, 34), style.Gap(6),
-		style.Radius(uitheme.RadiusFull), style.Align(style.Center), style.Justify(style.Center),
-		StPointerCursor,
+		stBtnBase, style.Height(44), style.Padding(0, 34),
 		style.Background(uitheme.AdaptiveInk.Pill),
 		style.Hover(style.Opacity(0.92)),
 	)
-	stBtnOnArt = style.Of(
-		stBtnBase,
-		style.Background(style.RGBA(255, 255, 255, 0.08)),
-		style.BorderWidth(1), style.BorderColor(style.RGBA(247, 235, 246, 0.16)),
-		style.Hover(style.Opacity(0.92)),
-	)
 	stArtBtnBase = style.Of(
-		style.Height(30), style.Padding(0, 12, 0, 12), style.Radius(uitheme.RadiusControl),
-		style.Align(style.Center), style.Justify(style.Center),
-		style.Hover(style.Opacity(0.92)), StPointerCursor,
+		stBtnBase, style.Hover(style.Opacity(0.92)),
 	)
 	stMoreBtn = style.Of(
-		style.Width(28), style.Height(28), style.Radius(uitheme.RadiusControl),
+		style.Width(28), style.Height(28), style.Radius(uitheme.RadiusFull),
 		style.Align(style.Center), style.Justify(style.Center),
 		style.Hover(style.Background(uitheme.AdaptiveInk.Track)), StPointerCursor,
 	)
