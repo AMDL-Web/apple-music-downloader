@@ -197,8 +197,8 @@ const strings = {
   depBody2Proxy: [
     "默认接入限流后端 %，免登录可听无损、播 MV 与下载，可在设置关闭。",
     "預設接入限流後端 %，免登入可聽無損、播 MV 與下載，可在設定關閉。",
-    "制限付き % に既定接続。ログイン不要で再生・MV・保存が可能（設定で解除可）。",
-    "Uses rate-limited % for sign-in-free playback, MVs & downloads; toggle in Settings.",
+    "制限付き % に接続。ログイン不要で再生・MV・保存可（設定で解除可）。",
+    "Uses rate-limited % for music, MVs & downloads; toggle in Settings.",
   ],
   linkRepo: ["主仓库源码", "主儲存庫原始碼", "リポジトリ", "Repository"],
   linkWisp: ["Wisp 中继源码", "Wisp 中繼原始碼", "Wisp リレー", "Wisp relay"],
