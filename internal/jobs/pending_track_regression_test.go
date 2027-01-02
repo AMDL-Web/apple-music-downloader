@@ -34,11 +34,20 @@ func pendingSong(t *testing.T, m *Manager) int64 {
 	return row.ID
 }
 
-func waitResolved(t *testing.T, store *db.Store, id int64) {
+func waitResolved(t *testing.T, m *Manager, id int64) {
 	t.Helper()
-	// Wait on the durable row only. No status read should be needed to settle.
+	// resolveOne holds coordMu across both the row deletion and finishResolve.
+	// Sample between transitions so the tracker has caught up when the row
+	// disappears, without polling GetPendingStatus for the expected outcome.
 	testwait.Until(t, 5*time.Second, "resolver drained pending add", func() bool {
-		_, err := store.GetPending(t.Context(), id)
+		if !m.coordMu.TryLock() {
+			return false
+		}
+		defer m.coordMu.Unlock()
+		_, err := m.store.GetPending(t.Context(), id)
+		if err != nil && !errors.Is(err, db.ErrPendingNotFound) {
+			t.Fatalf("read pending %d: %v", id, err)
+		}
 		return errors.Is(err, db.ErrPendingNotFound)
 	}, func(done bool) bool { return done })
 }
@@ -103,7 +112,7 @@ func TestPendingTrackUnplannedRunningJobIncludesAppendedSong(t *testing.T) {
 			} else {
 				id = pendingSong(t, m)
 			}
-			waitResolved(t, store, id)
+			waitResolved(t, m, id)
 			if tc.wantSlot != domain.AudioDone {
 				if st := pendingStatus(t, m, id, domain.PendingStatusQueuedForPicker); len(st.JobIDs) != 0 {
 					t.Fatalf("claimed unplanned run: %+v", st)
@@ -172,7 +181,7 @@ func TestPendingTrackStopBeforePlan(t *testing.T) {
 			} else {
 				id = pendingSong(t, m)
 			}
-			waitResolved(t, store, id)
+			waitResolved(t, m, id)
 			if action == "cancel" {
 				if err := m.Cancel(ctx, first); err != nil {
 					t.Fatal(err)
@@ -243,7 +252,7 @@ func TestPendingTrackPlanSelectedBeforeWidening(t *testing.T) {
 	m, store := newRecordManager(t, proc, config.Default())
 	first := startSong101(t, m, &proc.recordProcessor)
 	id := pendingSong(t, m)
-	waitResolved(t, store, id)
+	waitResolved(t, m, id)
 	close(proc.hold)
 	st := waitPendingStatus(t, m, id, domain.PendingStatusJobCreated)
 	if len(st.JobIDs) != 1 || st.JobIDs[0] == first {
@@ -609,7 +618,7 @@ func TestPendingTrackNewAddAfterSlotGaveUpInActivePlan(t *testing.T) {
 		t.Fatalf("slot 102 = %+v", f)
 	}
 	id := pendingSong(t, m)
-	waitResolved(t, store, id)
+	waitResolved(t, m, id)
 	if st := pendingStatus(t, m, id, domain.PendingStatusFailed); len(st.JobIDs) != 0 {
 		t.Fatalf("matched a slot that had already given up: %+v", st)
 	}
