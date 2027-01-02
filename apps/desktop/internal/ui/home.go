@@ -22,7 +22,7 @@ const (
 	// window.
 	fieldHeight   = 64
 	fieldMaxLines = 8
-	fieldMaxWidth = 720
+	fieldMaxWidth = 768
 	// mobileFieldHeight / mobileFieldPad / mobileFieldTextY / mobileLinksMaxH
 	// give narrow phone screens a sleeker 50 DIP single-line search bar whose
 	// 36×36 circular icon well sits equidistant (6 DIP) from top, left, and

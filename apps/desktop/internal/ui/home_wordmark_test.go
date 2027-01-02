@@ -21,11 +21,14 @@ func TestHomeWordmarkDesktopProportions(t *testing.T) {
 	t.Cleanup(tt.Close)
 	const scale = 2
 	tt.SetScale(scale)
-	for _, width := range []float32{1280, 680} {
-		tt.Resize(width, 800)
+	for _, tc := range []struct{ width, inkWidth float32 }{
+		{1280, 338}, // Wide field, unchanged artwork.
+		{680, 301},  // Compact field, 47% of 640 DIP.
+	} {
+		tt.Resize(tc.width, 800)
 		tt.Frame()
 		field := visibleTarget(t, tt, ui.RoleTextField, locales.HomePlaceholder())
-		pill := enclosingGlassBorder(t, tt, width, "search field", field)
+		pill := enclosingGlassBorder(t, tt, tc.width, "search field", field)
 		mark := visibleTarget(t, tt, ui.RoleButton, locales.HomeLogoSwitch())
 
 		// Compare with the flat background at the transparent corner. Include
@@ -41,8 +44,8 @@ func TestHomeWordmarkDesktopProportions(t *testing.T) {
 				}
 			}
 		}
-		if w := float32(ink.Dx()) / scale; abs32(w-pill.W*0.47) > 1 {
-			t.Errorf("visible wordmark width %.1f DIP, want 47%% of %.1f", w, pill.W)
+		if w := float32(ink.Dx()) / scale; abs32(w-tc.inkWidth) > 1 {
+			t.Errorf("visible wordmark width %.1f DIP for %.1f DIP field, want %.1f", w, pill.W, tc.inkWidth)
 		}
 		if gap := pill.Y - float32(ink.Max.Y)/scale; abs32(gap-32) > 1 {
 			t.Errorf("visible wordmark gap %.1f DIP, want 32", gap)
@@ -70,6 +73,9 @@ func TestHomeWordmarkDefaultClickHoverCloseAndSettings(t *testing.T) {
 	markRect := visibleTarget(t, tt, ui.RoleButton, locales.HomeLogoSwitch())
 	fieldRect := visibleTarget(t, tt, ui.RoleTextField, locales.HomePlaceholder())
 	pillRect := enclosingGlassBorder(t, tt, 1280, "search field", fieldRect)
+	if pillRect.W != 768 || pillRect.H != 64 {
+		t.Errorf("desktop search field %.1f×%.1f DIP, want 768×64", pillRect.W, pillRect.H)
+	}
 	assertCenterY(t, "idle search field", pillRect, 800*0.46)
 	if markRect.Y+markRect.H > pillRect.Y {
 		t.Fatalf("wordmark bottom %.1f overlaps search pill top %.1f", markRect.Y+markRect.H, pillRect.Y)

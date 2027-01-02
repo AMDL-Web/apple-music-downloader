@@ -45,7 +45,9 @@ func homeLogoRect(fieldW, liftH float32, phone bool) homeLogoLayout {
 
 	const inkWidth, bottomPad = 817, 38
 	const gap = 32 - homeTop
-	scale := min(fieldW*0.47/inkWidth, (liftH-topClearance-gap)/(brand.WordmarkHeight-bottomPad))
+	// Keep the artwork at its original size as the search field widens.
+	visibleW := min(fieldW*0.47, 338)
+	scale := min(visibleW/inkWidth, (liftH-topClearance-gap)/(brand.WordmarkHeight-bottomPad))
 	if brand.WordmarkHeight*scale < 44 {
 		return homeLogoLayout{}
 	}
