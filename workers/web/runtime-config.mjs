@@ -10,6 +10,10 @@ const VALID_CHANNELS = new Set(["stable", "rc", "main"]);
 const VALID_THEMES = new Set(["default", "apple-music", "album-glass", "oled", "warm-vinyl"]);
 const VALID_ATMOS = new Set(["", "ec3", "headphones", "speakers"]);
 
+export function validTurnstileSiteKey(key) {
+  return typeof key === "string" && (key === "" || /^[0-9A-Za-z_-]{8,128}$/.test(key));
+}
+
 function parseOrigin(raw) {
   const value = String(raw || "").trim().replace(/\/+$/, "");
   if (!value) return "";
@@ -74,7 +78,7 @@ export function applyRuntimeEnvOverrides(baseInstance, env = {}) {
     allowedHosts: baseAllowedHosts,
     allowedOrigins: Array.isArray(base.wisp?.allowedOrigins) ? [...base.wisp.allowedOrigins] : ["same-origin"],
   };
-  const next = { ...base, wisp };
+  const next = { ...base, wisp, turnstileSiteKey: validTurnstileSiteKey(base.turnstileSiteKey) ? base.turnstileSiteKey : "" };
   const changed = [];
 
   if (typeof env.AMDL_TITLE === "string" && env.AMDL_TITLE.trim()) {
@@ -133,6 +137,11 @@ export function applyRuntimeEnvOverrides(baseInstance, env = {}) {
       next.wrapperUrl = parsed;
       changed.push(["wrapperUrl", parsed]);
     }
+  }
+  const siteKey = env.AMDL_TURNSTILE_SITE_KEY;
+  if (validTurnstileSiteKey(siteKey) && siteKey !== next.turnstileSiteKey) {
+    next.turnstileSiteKey = siteKey;
+    changed.push(["turnstileSiteKey", siteKey]);
   }
   if (typeof env.AMDL_WRAPPER_RATE_LIMIT === "string") {
     const raw = env.AMDL_WRAPPER_RATE_LIMIT.trim();

@@ -10,6 +10,7 @@ const DEFAULT_INSTANCE = Object.freeze({
   onboarding: "privacy",
   channels: ["main", "stable", "rc"],
   wrapperUrl: "",
+  turnstileSiteKey: "",
   wrapperRateLimit: null,
   defaultTheme: "album-glass",
   defaultAtmos: "",
@@ -210,7 +211,7 @@ function normalizeOrigin(raw) {
 export function renderStaticPage(localeIndex, liveBuilds, instance = DEFAULT_INSTANCE, options = {}) {
   const cfg = { ...DEFAULT_INSTANCE, ...(instance || {}), wisp: { ...DEFAULT_INSTANCE.wisp, ...(instance?.wisp || {}) } };
   const lang = locales[localeIndex] || "en";
-  const t = translator(localeIndex);
+  const t = translator(localeIndex, Boolean(cfg.turnstileSiteKey));
   const channelOrder = Array.isArray(cfg.channels) && cfg.channels.length ? cfg.channels : allChannels;
   const builds = serializeBuilds(liveBuilds, channelOrder);
 
@@ -347,6 +348,7 @@ export function renderStaticPage(localeIndex, liveBuilds, instance = DEFAULT_INS
     channels: channelOrder,
     wispUrl: cfg.wisp.url,
     wrapperUrl: cfg.wrapperUrl || "",
+    turnstileSiteKey: cfg.turnstileSiteKey || "",
     wrapperRateLimit: typeof cfg.wrapperRateLimit === "number" ? cfg.wrapperRateLimit : null,
     defaultTheme: cfg.defaultTheme || "",
     defaultAtmos: cfg.defaultAtmos || "",
@@ -437,7 +439,11 @@ export function renderStaticPage(localeIndex, liveBuilds, instance = DEFAULT_INS
       </form>
       <noscript>${escapeHTML(cfg.title)} requires JavaScript and WebAssembly.</noscript>
     </div>
-  </main>
+  </main>${cfg.turnstileSiteKey ? `
+  <aside id="demo-verification" role="dialog" aria-labelledby="verification-title" hidden>
+    <div id="verification-title">${escapeHTML(t("verifySession"))}</div>
+    <div id="demo-turnstile"></div>
+  </aside>` : ""}
 </body>
 </html>
 `;

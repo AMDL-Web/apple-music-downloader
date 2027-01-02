@@ -10,6 +10,7 @@
   "onboarding": "privacy",
   "channels": ["main", "stable", "rc"],
   "wrapperUrl": "https://demo.amdl.dev/wrapper",
+  "turnstileSiteKey": "0x4AAAAAAHNl6YKcltmQQrAi",
   "wrapperRateLimit": 5,
   "defaultTheme": "album-glass",
   "defaultAtmos": "ec3",

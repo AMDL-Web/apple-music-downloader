@@ -14,6 +14,7 @@ import {
   selectDatabaseForBuild,
 } from "./profile.js";
 import { t } from "./strings.js";
+import { createDemoSessionManager } from "./demo-session.js";
 
 const $ = id => document.getElementById(id);
 const storageKey = "amdl:demo:v1";
@@ -35,6 +36,7 @@ let slideIndex = 0, maxReached = 0, totalSlides = 4;
 let pageTitle = "AMDL", instanceMode = "self-hosted", defaultWispSetting = "same-origin", seedConfig = null;
 let configuredChannels = [...defaultChannels];
 let wrapperUrl = "", wrapperRateLimit = null, defaultTheme = "", defaultAtmos = "";
+let demoSession = null;
 let updateCheckIntervals = null;
 let availableUpdate = null, updateWatcherStarted = false, lastCheckAt = 0, checkingUpdate = false;
 let activeDatabase = "", pendingSchemaFallback = "", pendingDatabase = "";
@@ -487,6 +489,8 @@ async function bootApp(database) {
     backendCacheKey: b.split ? backendCacheKey(b) : "",
     seedConfig,
     wrapperUrl,
+    dpopPrivateKey: demoSession ? await demoSession.getDpopPrivateKey() : null,
+    refreshWrapperSession: demoSession?.refreshSession,
     wrapperRateLimit,
     defaultTheme,
     defaultAtmos,
@@ -669,6 +673,23 @@ async function init() {
   if (state && Array.isArray(state.channels) && state.channels.length) configuredChannels = state.channels;
   if (state && typeof state.wispUrl === "string") defaultWispSetting = state.wispUrl;
   if (state && typeof state.wrapperUrl === "string") wrapperUrl = state.wrapperUrl;
+  if (state?.turnstileSiteKey && wrapperUrl) {
+    const sheet = $("demo-verification");
+    const manager = createDemoSessionManager({
+      siteKey: state.turnstileSiteKey,
+      wrapperUrl,
+      container: $("demo-turnstile"),
+      onInteractiveChange(visible) { if (sheet) sheet.hidden = !visible; },
+    });
+    if (manager.enabled) {
+      demoSession = manager;
+      manager.startLifecycle();
+      void manager.ensureSession({ reason: "boot" });
+      window.addEventListener("pagehide", event => {
+        if (!event.persisted) manager.dispose();
+      });
+    }
+  }
   if (state && typeof state.wrapperRateLimit === "number") wrapperRateLimit = state.wrapperRateLimit;
   if (state && typeof state.defaultTheme === "string") defaultTheme = state.defaultTheme;
   if (state && typeof state.defaultAtmos === "string") defaultAtmos = state.defaultAtmos;

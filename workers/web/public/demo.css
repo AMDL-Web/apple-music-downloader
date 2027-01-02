@@ -74,6 +74,26 @@ html, body {
 
 .demo, .demo * { box-sizing: border-box; }
 .demo [hidden], #welcome[hidden] { display: none !important; }
+
+/* Sibling of #welcome so verification also works after the app takes over. */
+#demo-verification {
+  position: fixed;
+  z-index: 2147483647;
+  right: max(8px, min(3vw, 24px));
+  top: max(16px, env(safe-area-inset-top));
+  padding: 16px;
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--raise) 92%, transparent);
+  backdrop-filter: blur(24px);
+  box-shadow: 0 8px 36px var(--line2);
+  color: var(--fg);
+  font: 600 14px/20px var(--sans);
+}
+#demo-turnstile { margin-top: 12px; line-height: 0; min-height: 65px; }
+@media (max-width: 355px) {
+  #demo-verification { right: 0; padding: 10px; }
+}
+
 html[data-demo-boot="auto"] #welcome { display: none !important; }
 html[data-demo-boot="update"] .slide[data-slide="0"] { opacity: 0; visibility: hidden; }
 html[data-demo-boot="update"] .slide[data-slide="3"] { opacity: 1; visibility: visible; z-index: 2; }
