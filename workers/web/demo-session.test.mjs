@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { applyRuntimeEnvOverrides } from "./runtime-config.mjs";
 import { validateInstanceConfig, loadInstanceConfig } from "./config.mjs";
-import { createDemoSessionManager } from "./public/demo-session.js";
+import { attachDemoSessionProperties, createDemoSessionManager } from "./public/demo-session.js";
 
 const origin = "https://demo.amdl.dev";
 const siteKey = "0x4AAAAAAA_demo_test_sitekey";
@@ -392,4 +392,92 @@ test("requireActivity skips proactive Turnstile refresh after the user pauses or
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(posts, 1);
   assert.equal(loads, 1);
+});
+
+test("legacy builds that read wrapperUrl without refreshWrapperSession warm an L1 session, while modern builds stay demand-driven", async () => {
+  const idb = makeFakeIndexedDB();
+  let probes = 0, loads = 0, posts = 0, activeJkt = "";
+  let legacyMinted = Promise.withResolvers();
+  let reloadProbed = Promise.withResolvers();
+
+  const fetchFn = async (url, init = {}) => {
+    const u = new URL(url);
+    if ((init.method || "GET") === "GET") {
+      probes++;
+      const jkt = u.searchParams.get("jkt") || "";
+      const active = Boolean(activeJkt && jkt === activeJkt);
+      if (probes === 2) queueMicrotask(() => reloadProbed.resolve());
+      return Response.json({ ok: true, active, refreshAfterMs: active ? 2_400_000 : 0 });
+    }
+    posts++;
+    const body = JSON.parse(init.body);
+    const { crv, kty, x, y } = body.dpopJwk;
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify({ crv, kty, x, y })));
+    activeJkt = Buffer.from(digest).toString("base64url");
+    queueMicrotask(() => legacyMinted.resolve());
+    return Response.json({ ok: true, refreshAfterMs: 2_400_000 });
+  };
+
+  // 1) Modern build (>= PR #880): reads wrapperUrl + refreshWrapperSession in the same boot turn -> stays strictly on-demand.
+  const modernMgr = createDemoSessionManager({
+    ...options,
+    indexedDBObj: idb,
+    requireActivity: true,
+    loadTurnstile: () => { loads++; return widget(opts => opts.callback("unexpected-modern")); },
+    fetchFn,
+  });
+  modernMgr.startLifecycle();
+  const modernDemo = attachDemoSessionProperties({}, modernMgr, {
+    wrapperUrl,
+    dpopPrivateKey: await modernMgr.getDpopPrivateKey(),
+  });
+  assert.equal(modernDemo.wrapperUrl, wrapperUrl);
+  assert.equal(typeof modernDemo.refreshWrapperSession, "function");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(probes, 0);
+  assert.equal(loads, 0);
+  assert.equal(posts, 0);
+  modernMgr.dispose();
+
+  // 2) Legacy build (<= v2.8.3): reads wrapperUrl but NEVER reads refreshWrapperSession -> probes and mints L1 session.
+  const legacyMgr = createDemoSessionManager({
+    ...options,
+    indexedDBObj: idb,
+    requireActivity: true,
+    loadTurnstile: () => { loads++; return widget(opts => opts.callback("legacy-tok")); },
+    fetchFn,
+  });
+  legacyMgr.startLifecycle();
+  const legacyDemo = attachDemoSessionProperties({}, legacyMgr, {
+    wrapperUrl,
+    dpopPrivateKey: await legacyMgr.getDpopPrivateKey(),
+  });
+  assert.equal(legacyDemo.wrapperUrl, wrapperUrl);
+  await legacyMinted.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(probes, 1);
+  assert.equal(loads, 1);
+  assert.equal(posts, 1);
+  legacyMgr.dispose();
+
+  // 3) Reload on legacy build reuses the active cookie via GET /_session?jkt=... without loading Turnstile again.
+  const reloadedLegacy = createDemoSessionManager({
+    ...options,
+    indexedDBObj: idb,
+    requireActivity: true,
+    loadTurnstile: () => { loads++; return widget(opts => opts.callback("unexpected-reload")); },
+    fetchFn,
+  });
+  reloadedLegacy.startLifecycle();
+  const reloadedDemo = attachDemoSessionProperties({}, reloadedLegacy, {
+    wrapperUrl,
+    dpopPrivateKey: await reloadedLegacy.getDpopPrivateKey(),
+  });
+  assert.equal(reloadedDemo.wrapperUrl, wrapperUrl);
+  await reloadProbed.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(probes, 2);
+  assert.equal(loads, 1);
+  assert.equal(posts, 1);
+  reloadedLegacy.dispose();
 });
