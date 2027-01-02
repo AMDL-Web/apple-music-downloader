@@ -23,7 +23,13 @@
   --wash: rgba(20, 22, 34, 0.05);
   --track: rgba(20, 22, 34, 0.10);
   --track-pressed: rgba(20, 22, 34, 0.16);
-  --icon-rim: rgba(0, 0, 0, 0.10);
+  --mark-bg: #ffffff;
+  --mark-ring: rgba(15, 23, 42, 0.12);
+  --mark-b1: #ff3b6b;
+  --mark-b2: #ffb000;
+  --mark-b3: #00a6ff;
+  --mark-b4: #12c964;
+  --mark-b5: #7a6bff;
   --prism-rose: rgba(251, 113, 133, 0.11);
   --prism-indigo: rgba(129, 140, 248, 0.12);
   --prism-amber: rgba(251, 191, 36, 0.10);
@@ -55,7 +61,13 @@
     --wash: rgba(236, 238, 248, 0.06);
     --track: rgba(236, 238, 248, 0.10);
     --track-pressed: rgba(236, 238, 248, 0.17);
-    --icon-rim: rgba(255, 255, 255, 0.14);
+    --mark-bg: #181a20;
+    --mark-ring: rgba(255, 255, 255, 0.15);
+    --mark-b1: #ff4d79;
+    --mark-b2: #ffc71a;
+    --mark-b3: #26c2ff;
+    --mark-b4: #2ae37b;
+    --mark-b5: #8d80ff;
     --prism-rose: rgba(251, 113, 133, 0.15);
     --prism-indigo: rgba(129, 140, 248, 0.17);
     --prism-amber: rgba(251, 191, 36, 0.11);
@@ -203,51 +215,25 @@ html[data-demo-boot="update"] #start span { opacity: 0; }
 .demo .app-mark {
   width: 44px;
   height: 44px;
-  border-radius: 12px;
-  background: #0a0a0a;
-  border: 1px solid var(--icon-rim);
-  display: inline-flex;
-  align-items: flex-end;
-  justify-content: center;
-  gap: 3px;
-  padding-bottom: 10px;
+  display: block;
   margin-bottom: 4px;
   flex-shrink: 0;
 }
 
-.demo .app-mark i {
-  display: block;
-  width: 5px;
-  border-radius: 999px;
-}
-.demo .app-mark i:nth-child(1) { height: 14px; background: #ff4f79; }
-.demo .app-mark i:nth-child(2) { height: 24px; background: #ffaa33; }
-.demo .app-mark i:nth-child(3) { height: 11px; background: #32d583; }
-.demo .app-mark i:nth-child(4) { height: 19px; background: #7c8cff; }
-
 .demo .mini-mark {
   width: 20px;
   height: 20px;
-  border-radius: 5.5px;
-  background: #0a0a0a;
-  border: 1px solid var(--icon-rim);
-  display: inline-flex;
-  align-items: flex-end;
-  justify-content: center;
-  gap: 1.5px;
-  padding-bottom: 4.5px;
+  display: block;
   flex-shrink: 0;
 }
 
-.demo .mini-mark i {
-  display: block;
-  width: 2.2px;
-  border-radius: 999px;
-}
-.demo .mini-mark i:nth-child(1) { height: 6.5px; background: #ff4f79; }
-.demo .mini-mark i:nth-child(2) { height: 11px; background: #ffaa33; }
-.demo .mini-mark i:nth-child(3) { height: 5px; background: #32d583; }
-.demo .mini-mark i:nth-child(4) { height: 8.8px; background: #7c8cff; }
+.demo .mark-bg { fill: var(--mark-bg); }
+.demo .mark-ring { stroke: var(--mark-ring); }
+.demo .mark-b1 { fill: var(--mark-b1); }
+.demo .mark-b2 { fill: var(--mark-b2); }
+.demo .mark-b3 { fill: var(--mark-b3); }
+.demo .mark-b4 { fill: var(--mark-b4); }
+.demo .mark-b5 { fill: var(--mark-b5); }
 
 .demo .eyebrow-row {
   display: flex;
@@ -731,14 +717,7 @@ html[lang="en"] .demo .section-label {
   .demo .mini-mark {
     width: 16px;
     height: 16px;
-    border-radius: 4.5px;
-    padding-bottom: 3.5px;
   }
-  .demo .mini-mark i { width: 1.8px; }
-  .demo .mini-mark i:nth-child(1) { height: 5px; }
-  .demo .mini-mark i:nth-child(2) { height: 8.5px; }
-  .demo .mini-mark i:nth-child(3) { height: 4px; }
-  .demo .mini-mark i:nth-child(4) { height: 7px; }
   .demo .flow-conn {
     flex: 1 1 10px;
     min-width: 10px;

@@ -165,10 +165,10 @@ const strings = {
   ],
   relayTitle3: ["白名单与自建中继", "白名單與自建中繼", "宛先制限と自前リレー", "Allowlist & custom relay"],
   relayBody3: [
-    "仅放行白名单域名（%），可在设置中更换自建 wss://。",
-    "僅放行白名單網域（%），可在設定中更換自建 wss://。",
-    "許可リスト（%）のみ接続。設定で自前 wss:// に切替可能。",
-    "Allowlisted hosts only (%), or switch to your own wss:// relay.",
+    "仅放行 %，设置中可更换自建 wss://。",
+    "僅放行 %，設定中可更換自建 wss://。",
+    "% のみ接続。設定で自前 wss:// に切替可。",
+    "Only %; set a custom wss:// in Settings.",
   ],
 
   // Page 4 · Hosting & launch
@@ -197,8 +197,8 @@ const strings = {
   depBody2Proxy: [
     "默认接入限流后端 %，免登录可听无损、播 MV 与下载，可在设置关闭。",
     "預設接入限流後端 %，免登入可聽無損、播 MV 與下載，可在設定關閉。",
-    "制限付き % に既定接続。ログイン不要で再生・MV・保存が可能（設定で解除可）。",
-    "Uses rate-limited % for sign-in-free playback, MVs & downloads; toggle in Settings.",
+    "制限付き % に接続。ログイン不要で再生・MV・保存可（設定で解除可）。",
+    "Uses rate-limited % for music, MVs & downloads; toggle in Settings.",
   ],
   linkRepo: ["主仓库源码", "主儲存庫原始碼", "リポジトリ", "Repository"],
   linkWisp: ["Wisp 中继源码", "Wisp 中繼原始碼", "Wisp リレー", "Wisp relay"],
