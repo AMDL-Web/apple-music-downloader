@@ -275,6 +275,12 @@
 
   function handleWorkerMessage(msg) {
     if (!msg || typeof msg !== "object") return;
+    if (msg.type === "demo-session-activity") {
+      if (window.__amdlDemo && typeof window.__amdlDemo.onWrapperActivity === "function") {
+        window.__amdlDemo.onWrapperActivity();
+      }
+      return;
+    }
     if (msg.type === "demo-session-refresh") {
       void refreshDemoSession(msg);
       return;

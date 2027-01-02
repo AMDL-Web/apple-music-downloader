@@ -1,4 +1,74 @@
 const apiURL = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+const KEY_DB_NAME = "amdl-demo-session";
+const KEY_STORE_NAME = "kv";
+const KEY_RECORD_ID = "dpop-key-v1";
+
+function base64url(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function computeJkt(subtle, jwk) {
+  if (!subtle || !jwk?.x || !jwk?.y) return "";
+  const canonical = JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y });
+  const digest = await subtle.digest("SHA-256", new TextEncoder().encode(canonical));
+  return base64url(new Uint8Array(digest));
+}
+
+function withKeyDB(idb, fn) {
+  if (!idb || typeof idb.open !== "function") return Promise.resolve(null);
+  return new Promise(resolve => {
+    try {
+      const req = idb.open(KEY_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(KEY_STORE_NAME)) db.createObjectStore(KEY_STORE_NAME);
+      };
+      req.onerror = () => resolve(null);
+      req.onsuccess = () => {
+        const db = req.result;
+        const done = value => { try { db.close(); } catch {} resolve(value); };
+        Promise.resolve(fn(db)).then(done, () => done(null));
+      };
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+function loadPersistedBinding(idb) {
+  return withKeyDB(idb, db => new Promise(resolve => {
+    try {
+      const tx = db.transaction(KEY_STORE_NAME, "readonly");
+      const req = tx.objectStore(KEY_STORE_NAME).get(KEY_RECORD_ID);
+      req.onsuccess = () => {
+        const rec = req.result;
+        if (rec?.privateKey && rec?.jwk?.kty === "EC" && rec?.jwk?.crv === "P-256" && rec?.jwk?.x && rec?.jwk?.y) {
+          resolve({ privateKey: rec.privateKey, jwk: rec.jwk, jkt: typeof rec.jkt === "string" ? rec.jkt : "" });
+        } else {
+          resolve(null);
+        }
+      };
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  }));
+}
+
+function savePersistedBinding(idb, record) {
+  return withKeyDB(idb, db => new Promise(resolve => {
+    try {
+      const tx = db.transaction(KEY_STORE_NAME, "readwrite");
+      tx.oncomplete = () => resolve(true);
+      tx.onabort = tx.onerror = () => resolve(false);
+      tx.objectStore(KEY_STORE_NAME).put(record, KEY_RECORD_ID);
+    } catch {
+      resolve(false);
+    }
+  }));
+}
 
 function sessionEndpoint(wrapperUrl, origin) {
   try {
@@ -11,13 +81,22 @@ function sessionEndpoint(wrapperUrl, origin) {
   }
 }
 
-async function createBinding() {
+async function createBinding(idb) {
   const subtle = globalThis.crypto?.subtle;
   if (!subtle) return null;
   try {
+    const saved = await loadPersistedBinding(idb);
+    if (saved) {
+      if (!saved.jkt) saved.jkt = await computeJkt(subtle, saved.jwk);
+      return saved;
+    }
     const pair = await subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]);
     const { kty, crv, x, y } = await subtle.exportKey("jwk", pair.publicKey);
-    return { privateKey: pair.privateKey, jwk: { kty, crv, x, y } };
+    const jwk = { kty, crv, x, y };
+    const jkt = await computeJkt(subtle, jwk);
+    const record = { privateKey: pair.privateKey, jwk, jkt };
+    await savePersistedBinding(idb, record);
+    return record;
   } catch (error) {
     console.warn("Demo proof key unavailable", error);
     return null;
@@ -50,15 +129,16 @@ export function createDemoSessionManager({
   siteKey, wrapperUrl, origin = globalThis.location?.origin,
   fetchFn = globalThis.fetch, loadTurnstile, container, now = Date.now,
   onInteractiveChange = () => {}, documentObj = globalThis.document, windowObj = globalThis.window,
+  indexedDBObj = globalThis.indexedDB, requireActivity = false,
 }) {
   const endpoint = sessionEndpoint(wrapperUrl, origin);
   const enabled = Boolean(endpoint && typeof siteKey === "string" && siteKey.trim());
   let binding, inFlight, refreshTimer;
-  let lastMintedAt = null, refreshAt = null;
-  let started = false, disposed = false;
+  let lastMintedAt = null, refreshAt = null, lastActivityAt = null;
+  let started = false, disposed = false, warmed = false;
 
   function getBinding() {
-    return binding ??= createBinding();
+    return binding ??= createBinding(indexedDBObj);
   }
 
   async function getDpopPrivateKey() {
@@ -70,9 +150,16 @@ export function createDemoSessionManager({
     return !documentObj || documentObj.visibilityState === "visible";
   }
 
+  function hasRecentActivity() {
+    if (!requireActivity) return true;
+    if (lastActivityAt === null) return false;
+    return lastMintedAt === null || lastActivityAt > lastMintedAt;
+  }
+
   function schedule() {
     clearTimeout(refreshTimer);
     if (!started || disposed || !visible() || refreshAt === null) return;
+    if (requireActivity && !hasRecentActivity()) return;
     const delay = refreshAt - now();
     if (delay <= 0) void ensureSession({ reason: "proactive" });
     else refreshTimer = setTimeout(schedule, Math.min(delay, 0x7fffffff));
@@ -113,6 +200,23 @@ export function createDemoSessionManager({
     }
   }
 
+  async function probeSession(signal, aborted, keys) {
+    try {
+      const key = await Promise.race([keys, aborted]);
+      const probeUrl = key?.jkt ? `${endpoint}?jkt=${encodeURIComponent(key.jkt)}` : endpoint;
+      const response = await Promise.race([
+        fetchFn(probeUrl, { method: "GET", credentials: "same-origin", redirect: "error", signal }),
+        aborted,
+      ]);
+      if (!response?.ok) return null;
+      const result = await Promise.race([response.json(), aborted]);
+      if (result?.ok === true && result?.active === true) return result;
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   async function mint(attempt) {
     const { controller } = attempt;
     const { signal } = controller;
@@ -126,8 +230,24 @@ export function createDemoSessionManager({
     }
 
     try {
-      deadline(10000, "Turnstile load");
       const keys = getBinding();
+      if (attempt.probeFirst) {
+        deadline(8000, "Demo session probe");
+        const active = await probeSession(signal, aborted, keys);
+        if (disposed) throw Error("Demo session disposed");
+        if (active && attempt.probeFirst) {
+          const delay = active.refreshAfterMs;
+          // Reuse an already-valid session across reloads or after sliding renewal
+          // without invoking Turnstile unless it is right near expiry.
+          if (!attempt.proactive || (Number.isFinite(delay) && delay > 60_000)) {
+            lastMintedAt = now();
+            refreshAt = Number.isFinite(delay) && delay > 0 ? lastMintedAt + delay : null;
+            schedule();
+            return { ok: true };
+          }
+        }
+      }
+      deadline(10000, "Turnstile load");
       const loading = loadTurnstile ? loadTurnstile() : loadAPI(documentObj, windowObj, signal);
       const api = await Promise.race([loading, aborted]);
       if (disposed) throw Error("Demo session disposed");
@@ -166,14 +286,21 @@ export function createDemoSessionManager({
     if (inFlight) {
       // A playback 401 can join a scheduled check while the script loads.
       // Keep that shared attempt alive even if the tab has since been hidden.
-      if (!proactive) inFlight.proactive = false;
+      if (!proactive) {
+        inFlight.proactive = false;
+        if (reason !== "warm") inFlight.probeFirst = false;
+      }
       return inFlight.promise;
     }
     clearTimeout(refreshTimer);
+    if (proactive && requireActivity && !hasRecentActivity()) {
+      return Promise.resolve({ ok: false, error: "Demo wrapper idle" });
+    }
     // Retry a deferred or failed attempt on the next visible/online event.
     refreshAt = 0;
     if (proactive && !visible()) return Promise.resolve({ ok: false, error: "Demo page hidden" });
-    inFlight = { proactive, controller: new AbortController() };
+    const probeFirst = reason === "warm" || (proactive && requireActivity);
+    inFlight = { proactive, probeFirst, controller: new AbortController() };
     inFlight.promise = mint(inFlight)
       .catch(error => {
         const message = String(error?.message || error);
@@ -184,7 +311,20 @@ export function createDemoSessionManager({
     return inFlight.promise;
   }
 
+  function noteActivity() {
+    if (!enabled || disposed) return;
+    lastActivityAt = now();
+    if (!warmed) {
+      warmed = true;
+      void ensureSession({ reason: "warm" });
+      return;
+    }
+    schedule();
+  }
+
   function refreshSession({ startedAt, reason } = {}) {
+    lastActivityAt = now();
+    warmed = true;
     // The request and mint may share a millisecond on coarse browser clocks.
     if (!disposed && lastMintedAt !== null && Number.isFinite(startedAt) && lastMintedAt >= startedAt) {
       return Promise.resolve({ ok: true });
@@ -210,5 +350,5 @@ export function createDemoSessionManager({
     }
   }
 
-  return { enabled, getDpopPrivateKey, ensureSession, refreshSession, startLifecycle, dispose };
+  return { enabled, getDpopPrivateKey, ensureSession, noteActivity, refreshSession, startLifecycle, dispose };
 }

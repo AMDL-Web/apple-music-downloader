@@ -490,6 +490,7 @@ async function bootApp(database) {
     seedConfig,
     wrapperUrl,
     dpopPrivateKey: demoSession ? await demoSession.getDpopPrivateKey() : null,
+    onWrapperActivity: demoSession?.noteActivity,
     refreshWrapperSession: demoSession?.refreshSession,
     wrapperRateLimit,
     defaultTheme,
@@ -679,12 +680,12 @@ async function init() {
       siteKey: state.turnstileSiteKey,
       wrapperUrl,
       container: $("demo-turnstile"),
+      requireActivity: true,
       onInteractiveChange(visible) { if (sheet) sheet.hidden = !visible; },
     });
     if (manager.enabled) {
       demoSession = manager;
       manager.startLifecycle();
-      void manager.ensureSession({ reason: "boot" });
       window.addEventListener("pagehide", event => {
         if (!event.persisted) manager.dispose();
       });
