@@ -4959,7 +4959,9 @@ paths:
           in: query
           description: >-
             Filter by job type; repeat the parameter or separate values with commas.
-            Allowed values: song, album, playlist, artist, station, music-video.
+            Exact stored type. Current downloads use album (including selected tracks),
+            playlist or music-video. Station is supported for compatibility.
+            Deprecated song and artist match only imported history.
           schema:
             type: array
             items:
@@ -7138,7 +7140,11 @@ components:
             enum: [job_queued, job_finished, job_failed, job_cancelled, account_auth_failed, library_sync_failed, disk_check_issues]
         job_types:
           type: array
-          description: An empty array means the entry matches every job type.
+          description: >-
+            Empty matches all. Choose album, playlist, music-video or station.
+            Deprecated song also matches album records with wanted_all false.
+            Deprecated artist also matches artist-triggered runs. Multiple
+            matching filters dispatch once.
           items:
             type: string
             enum: [song, album, playlist, artist, station, music-video]
@@ -7213,7 +7219,11 @@ components:
             enum: [job_queued, job_finished, job_failed, job_cancelled, account_auth_failed, library_sync_failed, disk_check_issues]
         job_types:
           type: array
-          description: An empty array matches every job type.
+          description: >-
+            Empty matches all. Choose album, playlist, music-video or station.
+            Deprecated song also matches album records with wanted_all false.
+            Deprecated artist also matches artist-triggered runs. Multiple
+            matching filters dispatch once.
           items:
             type: string
             enum: [song, album, playlist, artist, station, music-video]
@@ -8452,15 +8462,12 @@ components:
         urls:
           type: array
           description: >-
-            List of Apple Music links (song/album/playlist/artist/station). Each
-            element may contain several URLs separated by newlines or whitespace,
-            which the server splits automatically; at most 100 URLs per request
-            after splitting. Stations (station, shaped like
-            .../station/.../ra.xxxx) are supported only for personalized/curated
-            stations that resolve to a track list, and require a media-user-token
-            (from a signed-in account or manual token); live radio
-            stations (Apple Music 1, etc.) have no static track list and cannot
-            be downloaded.
+            Apple Music links (album, song, playlist, music video, artist or
+            station). Whitespace or newlines separate multiple links
+            per element, up to 100 per request. A selected song queues an album
+            run for that track. Artist links expand to individual records.
+            Station jobs support track lists and time-bounded live radio clips
+            controlled by download.radio_duration_seconds (default 30 seconds).
           minItems: 1
           items:
             type: string
@@ -11223,6 +11230,27 @@ components:
         force:
           type: boolean
           description: Mark what is missing even when more than half the checked files are.
+    AlbumProgress:
+      type: object
+      readOnly: true
+      description: >-
+        Current album record coverage on download list, detail and overview
+        upserts, independent of the run's total_items and progress. For whole
+        albums the denominator is tracks_wanted. For selections use the maximum
+        of tracks_wanted, tracks_done and release_track_count minus withheld_count,
+        or unknown if release_track_count is zero. A completed selection can
+        still have partial coverage.
+      required: [wanted_all, tracks_done, tracks_wanted, release_track_count, withheld_count, in_flight]
+      properties:
+        wanted_all: {type: boolean}
+        tracks_done: {type: integer, minimum: 0}
+        tracks_wanted: {type: integer, minimum: 0}
+        release_track_count: {type: integer, minimum: 0}
+        withheld_count: {type: integer, minimum: 0}
+        in_flight:
+          type: number
+          minimum: 0
+          description: Sum of outstanding main audio track fractions. Add to tracks_done before dividing by the known denominator.
     Job:
       type: object
       required: [id, input, type, status, total_items, completed_items, skipped_items, failed_items, cancelled_items, created_at, updated_at]
@@ -11234,6 +11262,9 @@ components:
         type:
           type: string
           enum: [song, album, playlist, artist, station, music-video]
+          description: Album (including song selections), playlist or music-video. Station is retained for compatibility. Song and artist are deprecated history types.
+        album_progress:
+          $ref: '#/components/schemas/AlbumProgress'
         storefront:
           type: string
         title:

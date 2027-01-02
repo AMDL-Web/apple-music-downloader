@@ -863,7 +863,16 @@ func (a *App) nowCard(j *store.Job) {
 				if cur == nil {
 					cur = j
 				}
-				line := locales.SidebarTracksProgress(cur.Done(), cur.TotalItems)
+				var line string
+				if p, ok := a.queueCoverage(cur); ok {
+					if total := p.Total(); total > 0 {
+						line = locales.SidebarTracksProgress(p.TracksDone, total)
+					} else {
+						line = coverageCount(p)
+					}
+				} else {
+					line = locales.SidebarTracksProgress(cur.Done(), cur.TotalItems)
+				}
 				if sp := cur.ShownSpeed(c.Now()); sp > 0 {
 					line += " · " + format.Rate(sp)
 				}

@@ -2082,7 +2082,7 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 		}),
 	).Focusable().Label(func() string {
 		_ = a.sig.revJobStatus.Get()
-		return curJob().Name()
+		return a.heroDisplayName(curJob())
 	})
 	a.paintRowHover(row, adaptiveInk.Track.Alpha(0.5), func() float32 {
 		_ = a.sig.revJobStatus.Get()
@@ -2115,7 +2115,7 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(4)).Children(func() {
 					ui.Text(func() string {
 						_ = a.sig.revJobStatus.Get()
-						return curJob().Name()
+						return a.heroDisplayName(curJob())
 					}).Style(uikit.StRowTitle)
 					metaLine := func() string {
 						_ = a.jobRev(jobID)
@@ -2184,7 +2184,7 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(2)).Children(func() {
 				ui.Text(func() string {
 					_ = a.sig.revJobStatus.Get()
-					return curJob().Name()
+					return a.heroDisplayName(curJob())
 				}).Style(uikit.StRowTitle)
 				a.rowSubFn(func() string {
 					_ = a.sig.revJobStatus.Get()
@@ -2249,7 +2249,7 @@ func (a *App) jobRow(jobID string, initial *store.Job, compact func() bool, plac
 						_ = a.sig.revJobStatus.Get()
 						return curJob().Phase()
 					}, func(_ store.Phase) {
-						statusPill(curJob())
+						a.statusPill(curJob())
 					})
 				})
 			})
@@ -2314,7 +2314,7 @@ func rowSubtitle(j *store.Job) string {
 	if j.ArtistName != "" || j.CuratorName != "" {
 		parts = append(parts, j.By())
 	}
-	if kind := locales.MediaKind(j.Kind()); kind != "" {
+	if kind := locales.MediaKind(j.Type); kind != "" {
 		parts = append(parts, kind)
 	}
 	if j.Status == domain.JobCompleted && j.FinishedAt != nil {
@@ -2379,7 +2379,7 @@ func rowNote(j *store.Job, quality string, compact bool) (string, style.Color) {
 	return quality, adaptiveInk.Muted
 }
 
-func statusPill(j *store.Job) {
+func (a *App) statusPill(j *store.Job) {
 	switch j.Phase() {
 	case store.PhaseQueued:
 		uikit.Pill(pillWait, icClock, locales.QueueStatusQueued())
@@ -2392,6 +2392,12 @@ func statusPill(j *store.Job) {
 	case store.PhaseFinishing:
 		uikit.Pill(pillRun, icNote, locales.QueueStatusTagging())
 	case store.PhaseDone:
+		// During the transition to a record row the run may already be
+		// terminal. Keep the same coverage pill across that frame.
+		if p, ok := a.queueCoverage(j); ok && (p.CanExpand() || p.TracksDone < p.Total()) {
+			uikit.Pill(pillWait, nil, coverageCount(p))
+			return
+		}
 		uikit.Pill(pillOK, icCheck, locales.QueueStatusDone())
 	case store.PhaseFailed:
 		uikit.Pill(pillBad, icCross, locales.QueueStatusFailed())

@@ -172,3 +172,18 @@ func TestApplyClearsWaitNoticeWhenOmittedFromItemProgress(t *testing.T) {
 		t.Fatalf("after resumed event WaitNotice = %+v, want nil", d.Items[0].WaitNotice)
 	}
 }
+
+func TestCompactJobKeepsRunAndAlbumScopes(t *testing.T) {
+	t.Parallel()
+	d := client.DownloadDetail{Job: domain.Job{Type: "album", Status: domain.JobCompleted, TotalItems: 1, AlbumProgress: &domain.AlbumProgress{TracksDone: 1, TracksWanted: 1, ReleaseTrackCount: 12}}, Items: []domain.JobItem{{Status: domain.ItemCompleted}}}
+	for _, v := range []map[string]any{Row(d.Job), Summary(d)} {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var j domain.Job
+		if err := json.Unmarshal(raw, &j); err != nil || j.TotalItems != 1 || j.AlbumProgress == nil || j.AlbumProgress.Total() != 12 {
+			t.Fatalf("compact job lost album coverage: %s, %v", raw, err)
+		}
+	}
+}

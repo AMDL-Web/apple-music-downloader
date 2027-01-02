@@ -548,8 +548,8 @@ func (a *App) queueLabels(c *ui.Context) []pageLabel {
 		if q := jobQuality(j); q != "" {
 			labels = append(labels, pageLabel{q, tag, colors.meta})
 		}
-		if n := a.heroTrackCount(j); n > 0 {
-			labels = append(labels, pageLabel{locales.CountTracks(n), tag, colors.meta})
+		if label := a.heroTrackLabel(j); label != "" {
+			labels = append(labels, pageLabel{label, tag, colors.meta})
 		}
 		if j.FinishedAt != nil && j.Bytes() > 0 {
 			num, unit, _ := strings.Cut(format.Bytes(j.Bytes()), " ")
@@ -577,13 +577,13 @@ func (a *App) queueLabels(c *ui.Context) []pageLabel {
 		var name, sub string
 		switch {
 		case r.Record != nil:
-			name, sub = uikit.RecordName(*r.Record), a.recordSub(r.Record)
+			name, sub = recordDisplayName(r.Record), a.recordSub(r.Record)
 			if r.Record.TracksWanted > 0 {
-				count := strconv.Itoa(r.Record.TracksDone) + "/" + strconv.Itoa(r.Record.TracksWanted)
+				count := coverageCount(r.Record.Coverage())
 				labels = append(labels, pageLabel{count, uikit.MonoStyle(11), muted})
 			}
 		case r.Run != nil:
-			name, sub = r.Run.Name(), a.jobSubtitle(r.Run)
+			name, sub = a.heroDisplayName(r.Run), a.jobSubtitle(r.Run)
 		default:
 			continue
 		}

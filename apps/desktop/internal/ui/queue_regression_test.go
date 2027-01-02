@@ -540,3 +540,38 @@ func TestQueueRowMenuAndMissingTab(t *testing.T) {
 		}
 	})
 }
+
+func TestRemainingTracksMenuSubmitsOnlyParentAlbum(t *testing.T) {
+	t.Parallel()
+	ui.TakeTurn(t)
+	submitted := make(chan []string, 1)
+	a, run := queueRegApp(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/downloads" {
+			return false
+		}
+		var body domain.DownloadRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		submitted <- body.URLs
+		testkit.Reply(w, http.StatusAccepted, domain.BatchSubmitResponse{Accepted: 1, Results: []domain.SubmitResult{{Status: domain.SubmitAccepted}}})
+		return true
+	})
+	a.Screen = ScreenQueue
+	r := store.Record{Ref: domain.ResourceRef{Kind: domain.ResourceAlbum, ID: "123"}, Name: "Selection", Storefront: "jp", ResolvedAt: true, Rollup: domain.Rollup{TracksDone: 1, TracksWanted: 1, State: domain.RecordComplete}}
+	single := r
+	single.Name, single.Ref.ID, single.ReleaseTrackCount = "Single", "456", 1
+	a.Store.SeedQueue([]store.Record{r, single})
+	a.Sync()
+	tt := stillTester(a.View, 1280, 800)
+	defer tt.Close()
+	tt.Frame()
+	if menu := openRowMenuItem(t, tt, single.Name, ""); slices.Contains(menu, locales.AlbumDownloadRest()) {
+		t.Fatalf("single menu: %q", menu)
+	}
+	openRowMenuItem(t, tt, r.Name, locales.AlbumDownloadRest())
+	run(func() bool { return len(submitted) > 0 })
+	if got := <-submitted; !slices.Equal(got, []string{"https://music.apple.com/jp/album/123"}) {
+		t.Fatalf("whole-album submission %q", got)
+	}
+}

@@ -517,7 +517,7 @@ func (a *App) panelNow(initial *store.Job, closing *bool) {
 				_ = a.sig.revJobStatus.Get()
 				return curJob().By()
 			}, 10.5).Style(style.TextColor(func() style.Color { return colors.Get().t2 }), style.Ellipsis("…"))
-			albumProgressFn(func() *store.Job {
+			a.albumProgressFn(func() *store.Job {
 				_ = a.jobRev(jobID)
 				_ = a.sig.revJobStatus.Get()
 				_ = a.sig.etaTick.Get()
@@ -585,7 +585,13 @@ func (a *App) panelMini(item *ui.Store[panelMiniSnap]) {
 				ui.Show(queuedMemo.Get, func() {
 					uikit.MetaText(locales.PanelQueuedLower(), 10.5).Style(style.TextColor(adaptiveInk.Muted))
 				}, func() {
-					ui.Textf("%d/%d · %d%%", doneMemo, totalMemo, pctMemo).Style(uikit.MetaStyle(10.5), style.TextColor(adaptiveInk.Muted))
+					ui.Text(func() string {
+						_ = a.jobRev(jobID)
+						if j := a.Store.Job(jobID); j != nil && j.ResourceKind == domain.ResourceAlbum {
+							return a.jobCount(j)
+						}
+						return fmt.Sprintf("%d/%d · %d%%", doneMemo.Get(), totalMemo.Get(), pctMemo.Get())
+					}).Style(uikit.MetaStyle(10.5), style.TextColor(adaptiveInk.Muted))
 				})
 			})
 			c := ui.Current()

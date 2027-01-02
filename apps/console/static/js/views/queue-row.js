@@ -15,6 +15,9 @@ const VIDEO_ART = artWidths(80);
 
 const JobRowInner = memo(function JobRowInner({ job, record, href, selected, onSelect, also = '', region = '', defaultStorefront = '' }) {
   // With a region tag the second line does not say the storefront again.
+  if (job.type === 'album' && record) {
+    job = { ...job, title: record.name || job.title, artist_name: record.artist_name || job.artist_name, album_progress: job.album_progress || record };
+  }
   const v = rowView(job, region ? job.storefront : defaultStorefront, record);
   const video = job.type === 'music-video';
   const specs = video ? videoSpecs(videoFile(record, job)) : '';

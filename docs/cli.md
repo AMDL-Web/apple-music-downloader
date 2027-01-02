@@ -165,7 +165,10 @@ strings for `body` and `secret`.
 - **`jobs get` prints a summary by default**: the job, `album_progress`
   (`total` tracks; `finished`, every track that ended, cancelled and failed ones included;
   `done`, those with a file, saved or already on disk; `failed`; and the overall `percent`,
-  weighted by stage) and one short entry per track
+  weighted by stage). These fields describe the run. For album runs the same
+  object includes [current album coverage](api.md#query-cancel-retry-move-delete).
+  A selected song can finish at 100% of the run with 1 of 12 album tracks saved.
+  The summary also includes one short entry per track
   (`index, title, status, quality, file_size, output_path, error`). `--view full` prints
   the API's `DownloadDetail`.
 - **Streams are NDJSON.** `jobs watch <job_id>` prints each `Event` as one line,

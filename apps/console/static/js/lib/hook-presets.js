@@ -28,13 +28,17 @@ const KNOWN_EVENT_IDS = new Set(ALL_HOOK_EVENTS.map((e) => e.id));
 
 /** The job types a hook can be limited to, in the editor's order. */
 export const HOOK_TYPES = [
-  { id: 'song', label: 'Songs' },
   { id: 'album', label: 'Albums' },
   { id: 'playlist', label: 'Playlists' },
-  { id: 'artist', label: 'Artists' },
   { id: 'station', label: 'Stations' },
   { id: 'music-video', label: 'Music videos' },
 ];
+
+export const LEGACY_TYPES = [
+  { id: 'song', label: 'Songs (legacy)' },
+  { id: 'artist', label: 'Artists (legacy)' },
+];
+const filters = [...HOOK_TYPES, ...LEGACY_TYPES];
 
 /** The preset kinds GET /hooks/presets names, in the editor's order, with their headings. */
 export const PRESET_KINDS = [
@@ -115,19 +119,18 @@ export function toggleEvent(events, id) {
   return [...ordered, ...unknown];
 }
 
-/** The job types after a click on `id` ('all' clears them); all five is the same as none: every type. */
+// Existing legacy filters are removable, never selectable. Only the
+// explicit All choice also opts into future job types.
 export function toggleType(types, id) {
   if (id === 'all') return [];
-  const next = types.includes(id) ? types.filter((t) => t !== id) : [...types, id];
-  const ordered = HOOK_TYPES.map((t) => t.id).filter((t) => next.includes(t));
-  return ordered.length === HOOK_TYPES.length ? [] : ordered;
+  if (types.includes(id)) return types.filter((t) => t !== id);
+  return HOOK_TYPES.some((t) => t.id === id) ? [...types, id] : types;
 }
 
 /** The job types a hook is limited to in words, "" for all of them. */
 export function typesLabel(types) {
   const list = Array.isArray(types) ? types : [];
-  if (list.length === 0 || HOOK_TYPES.every((t) => list.includes(t.id))) return '';
-  return HOOK_TYPES.filter((t) => list.includes(t.id))
+  return filters.filter((t) => list.includes(t.id))
     .map((t) => t.label)
     .join(', ');
 }
@@ -162,7 +165,7 @@ export function hookWrite(draft, entries) {
   if (events.length === 0) return { error: 'Pick when it runs' };
   const body = {
     events,
-    job_types: HOOK_TYPES.map((t) => t.id).filter((t) => draft.types.includes(t)),
+    job_types: filters.map((t) => t.id).filter((t) => draft.types.includes(t)),
     skip_empty: Boolean(draft.skipEmpty),
   };
   const isLibrary = Boolean(draft.isLibrary || (draft.preset && draft.preset.kind === 'library'));

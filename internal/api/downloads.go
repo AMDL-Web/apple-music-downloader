@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 
 	"amdl/internal/config"
@@ -178,9 +180,37 @@ func (s *Server) fillProgress(ctx context.Context, jobs []domain.Job) error {
 	if err != nil {
 		return err
 	}
+	return s.projectProgress(ctx, jobs, items)
+}
+
+func (s *Server) projectProgress(ctx context.Context, jobs []domain.Job, items map[string][]domain.JobItem) error {
+	coverage, err := s.store.AlbumCoverage(ctx, jobs)
+	if err != nil {
+		return err
+	}
 	for i := range jobs {
 		p := jobProgress(jobs[i].Status, items[jobs[i].ID])
 		jobs[i].Progress = &p
+		c := coverage[jobs[i].ID]
+		if c == nil {
+			continue
+		}
+		jobs[i].AlbumProgress = &c.Progress
+		if len(c.MainSongs) == 0 {
+			continue
+		}
+		// Even duplicate attempts for the same slot contribute at most once.
+		fractions := make(map[string]float64, len(c.MainSongs))
+		for _, it := range items[jobs[i].ID] {
+			song, ok := c.MainSongs[it.ID]
+			if !ok || it.Status == domain.ItemFailed || it.Status == domain.ItemCancelled || it.Status == domain.ItemUnavailable {
+				continue
+			}
+			fractions[song] = max(fractions[song], progress.ItemFraction(it))
+		}
+		for _, song := range slices.Sorted(maps.Keys(fractions)) {
+			c.Progress.InFlight += fractions[song]
+		}
 	}
 	return nil
 }
@@ -291,8 +321,12 @@ func (s *Server) getDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.manager.AttachLiveNotices(items)
-	p := jobProgress(job.Status, items)
-	job.Progress = &p
+	jobs := []domain.Job{job}
+	if err := s.projectProgress(r.Context(), jobs, map[string][]domain.JobItem{id: items}); err != nil {
+		writeStoreError(w, "read album progress", err)
+		return
+	}
+	job = jobs[0]
 	// The snapshot and the SSE stream are two access modes of one state, so
 	// hook outcomes — which the stream pushes as hook_* events — must be
 	// visible here too, derived from those same persisted events. Check

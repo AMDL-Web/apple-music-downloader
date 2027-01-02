@@ -13,7 +13,7 @@
 import { CloudUploadDialog } from './cloud-library-dialog.js';
 import { useCloudAccounts, useStatus } from '../ui/system-status.js';
 import { html, useState, useEffect, useRef } from '../ui/preact.js';
-import { getRecord, pauseRecord, resumeRecord, resetRecord, repairRecordALAC, deleteRecord, downloadRecord, listDownloads } from '../api.js';
+import { createDownload, getRecord, pauseRecord, resumeRecord, resetRecord, repairRecordALAC, deleteRecord, downloadRecord, listDownloads } from '../api.js';
 import { alacRepairRemoteActive } from '../lib/settings.js';
 import { isCheckFinished } from '../lib/library-actions.js';
 import { artPalette, paletteStyle, artWidths, trackLength, count } from '../lib/format.js';
@@ -22,14 +22,15 @@ import { slotChoices, CHOICE_LABEL } from '../lib/download-ask.js';
 import { alacDamageView, codecFallbackView, fallbackSummary } from '../lib/status.js';
 import { buildHash } from '../lib/route.js';
 import { artistIdFromUrl } from '../lib/links.js';
-import { useApp, Artwork, Badge, Button, Empty, ErrorNote, SkeletonRows, StatusText, Chip, Icon } from '../ui/components.js';
+import { useApp, Artwork, Badge, JobProgress, Button, Empty, ErrorNote, SkeletonRows, StatusText, Chip, Icon } from '../ui/components.js';
 import { ConfirmDialog } from '../ui/dialogs.js';
 import { MenuButton } from '../ui/menu.js';
 import { JobRow } from './queue-row.js';
 import { VideoArt, VideoRecord, videoMeta } from './drawer-video.js';
 import { TrackIdentity } from './drawer-tracks.js';
 import { videoSlot, videoStill } from '../lib/music-video.js';
-import { recordFailed } from '../lib/queue-rows.js';
+import { canExpand } from '../lib/album-coverage.js';
+import { recordFailed, wholeAlbumLink } from '../lib/queue-rows.js';
 import { RegionTag, useRegions } from './region-tag.js';
 import { regionTag } from '../lib/accounts.js';
 
@@ -80,12 +81,19 @@ function useRecord(app, kind, id) {
           (m.type === 'download_upserted' && m.job && m.job.resource && m.job.resource.id === id),
       );
       if (!mine) return;
-      clearTimeout(timer.current);
-      timer.current = setTimeout(() => setStamp((n) => n + 1), REFRESH_MS);
+      // Progress ticks may arrive faster than REFRESH_MS. Keep the first
+      // deadline so a steady stream cannot postpone updates until completion.
+      if (timer.current === null) {
+        timer.current = setTimeout(() => {
+          timer.current = null;
+          setStamp((n) => n + 1);
+        }, REFRESH_MS);
+      }
     });
     return () => {
       off();
       clearTimeout(timer.current);
+      timer.current = null;
     };
   }, [key]);
   return [state, () => setStamp((n) => n + 1)];
@@ -153,7 +161,7 @@ function RecordBody({ kind, record, runs, reload, onClose, upload }) {
   const palette = artPalette(recordPalette(record));
   const run = record.active_job_id ? runs.find((j) => j.id === record.active_job_id) : null;
   const { view, flags } = recordView(record, run ? run.status : '');
-  const sub = recordSub(record);
+  const sub = [recordSub(record), kind === 'albums' && 'Album'].filter(Boolean).join(' · ');
   const year = record.release_date ? record.release_date.slice(0, 4) : '';
   // While the accounts serve two regions or more, its region is a tag by its
   // state; the storefront of its last read is said only where it differs.
@@ -161,7 +169,7 @@ function RecordBody({ kind, record, runs, reload, onClose, upload }) {
   const read = record.storefront_read ? record.storefront_read.toUpperCase() : '';
   const isMV = kind === 'music-videos';
   const kindLabel = kind === 'playlists' ? 'Playlist' : 'Album';
-  const meta = isMV ? videoMeta(record) : [kindLabel, year, record.genre, trackCountText(record), read !== region ? read : ''].filter(Boolean).join(' · ');
+  const meta = isMV ? videoMeta(record) : [kind === 'albums' ? '' : kindLabel, year, record.genre, trackCountText(record), read !== region ? read : ''].filter(Boolean).join(' · ');
   // The quality most tracks have is said once, with the record's other
   // qualities; a track shows a chip only where its main quality differs.
   // With another quality, each track's state names every quality it has.
@@ -291,6 +299,9 @@ function RecordBody({ kind, record, runs, reload, onClose, upload }) {
         </div>
       </div>
     </header>
+    ${kind === 'albums' && (run || canExpand(record))
+      ? html`<${JobProgress} job=${{ ...run, type: 'album', album_progress: run?.album_progress || record }} />`
+      : null}
 
     ${fbSummary && fbSummary.isDowngrade
       ? html`<div class="notice" data-role="warning"><${Icon} name="triangle-alert" /><div class="notice-body">${fbSummary.banner}</div></div>`
@@ -326,6 +337,9 @@ function RecordBody({ kind, record, runs, reload, onClose, upload }) {
               onChoose=${addQuality}
             />
         ${toggle}
+        ${kind === 'albums' && canExpand(record)
+          ? html`<${Button} icon="download" disabled=${Boolean(busy)} onClick=${() => act('remaining', () => createDownload({ urls: [wholeAlbumLink(record, app.defaultStorefront)] }), 'Album added')}>Download remaining tracks</${Button}>`
+          : null}
         ${record.tracks_missing
           ? html`<${Button} icon="download" className="record-missing" disabled=${Boolean(busy) || active} title=${active ? 'Pause it first' : undefined} onClick=${() => act('missing', () => resetRecord(kind, record.id, { what: 'audio', states: ['missing'] }), (out) => resetNote(out, record, `Downloading ${count(record.tracks_missing)} missing`))}>Download missing</${Button}>`
           : null}

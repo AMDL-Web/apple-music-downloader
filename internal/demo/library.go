@@ -5,52 +5,38 @@ import (
 	"amdl/internal/domain"
 )
 
-// onDisk is the demo's stand-in for a done slot: a track some job finished,
-// downloaded or skipped as already there. The caller holds b.mu.
-func (b *Backend) onDisk(songID string) bool {
-	for _, j := range b.jobs {
-		for _, it := range j.items {
-			if it.AdamID == songID && (it.Status == domain.ItemCompleted || it.Status == domain.ItemSkipped) {
-				return true
-			}
+func (sel *selection) progress(a *album) domain.AlbumProgress {
+	p := domain.AlbumProgress{WantedAll: sel.all, TracksWanted: len(sel.slots), ReleaseTrackCount: len(a.tracks)}
+	for _, slot := range sel.slots {
+		if slot.state == domain.AudioDone {
+			p.TracksDone++
 		}
 	}
-	return false
+	return p
 }
 
-// albumMark is a's record mark, as the backend's records give it, and each
-// track's main slot state in track order: nil and empty states when no job
-// ever held the album. The caller holds b.mu.
+// albumMark reports the selection's rollup and the state of each catalog
+// track. Unselected tracks have no slot.
 func (b *Backend) albumMark(a *album) (*domain.ResourceMark, []domain.AudioState) {
 	states := make([]domain.AudioState, len(a.tracks))
-	done := 0
+	sel := b.selections[a.id]
+	if sel == nil {
+		return nil, states
+	}
+	p := sel.progress(a)
 	for i := range a.tracks {
-		if b.onDisk(songID(a, i)) {
-			states[i] = domain.AudioDone
-			done++
-		}
+		states[i] = sel.slots[songID(a, i)].state
 	}
-	j, held := b.priorJob(a.id)
-	if b.removed[a.id] || (!held && done == 0 && !b.paused[a.id]) {
-		return nil, make([]domain.AudioState, len(a.tracks))
-	}
-	for i := range states {
-		if states[i] == "" {
-			states[i] = domain.AudioPending
-		}
-	}
-	// The demo's records always want the whole album.
-	m := &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: a.id, TracksDone: done, TracksWanted: len(a.tracks), WantedAll: true, State: domain.RecordPartial}
+	m := &domain.ResourceMark{Kind: domain.ResourceAlbum, ID: a.id, TracksDone: p.TracksDone, TracksWanted: p.TracksWanted, WantedAll: sel.all, State: domain.RecordPartial, Paused: b.paused[a.id]}
 	switch {
-	case done == len(a.tracks):
+	case p.TracksDone == p.TracksWanted:
 		m.State = domain.RecordComplete
-	case done == 0:
+	case p.TracksDone == 0:
 		m.State = domain.RecordNone
 	}
-	if held && !j.Status.IsTerminal() {
+	if j := b.activeRun(a); j != nil {
 		m.ActiveJobID = j.ID
 	}
-	m.Paused = b.paused[a.id]
 	return m, states
 }
 

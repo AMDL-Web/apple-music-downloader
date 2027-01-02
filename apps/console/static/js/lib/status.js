@@ -2,6 +2,7 @@
 // {icon, role, label, detail?} view, so color is never the only cue.
 // Roles are the status token families in css/tokens.css.
 
+import { albumTotal } from './album-coverage.js';
 import { errorSummary } from './format.js';
 
 const clamp01 = (v) => (typeof v === 'number' && v > 0 ? Math.min(1, v) : 0);
@@ -255,9 +256,17 @@ export function connectionView(state) {
   }
 }
 
+function displayCounts(job) {
+  const p = job?.album_progress;
+  if (!p) return jobCounts(job);
+  const done = p.tracks_done || 0;
+  return { total: albumTotal(p), done, completed: done, skipped: 0, failed: 0, cancelled: 0 };
+}
+
 /**
  * Segmented progress of a job: done (completed + skipped), failed, of total.
- * While a job runs, one measure fills it from start to end: the job's overall
+ * Album records show release coverage across runs. For other jobs,
+ * while a job runs, one measure fills it from start to end: the job's overall
  * progress (Job.progress, the mean of its tracks' stage-weighted progress,
  * which counts a finished track whole), and the text is its percentage; a
  * count would stand still for a whole track and, once the first track
@@ -267,7 +276,17 @@ export function connectionView(state) {
  * is not resolving anything yet.
  */
 export function jobProgress(job) {
-  const c = jobCounts(job);
+  const c = displayCounts(job);
+  if (job?.album_progress) {
+    const working = job.status === 'running' && c.total > 0;
+    const live = working ? job.album_progress.in_flight || 0 : 0;
+    const fraction = c.total ? clamp01((c.done + live) / c.total) : 0;
+    const percent = working ? Math.min(99, Math.round(fraction * 100)) : 0;
+    const text = `${c.done}/${c.total || '—'}`;
+    let aria = c.total ? `${c.done} of ${c.total} tracks` : `${c.done} of unknown tracks`;
+    if (working) aria += `, ${percent}% done`;
+    return { ...c, working, indeterminate: !c.total, fraction, text, aria };
+  }
   const indeterminate = c.total === 0 && Boolean(job) && job.status === 'running';
   const waiting = c.total === 0 && Boolean(job) && job.status === 'queued';
   const working = Boolean(job) && job.status === 'running' && c.total > 0;
@@ -306,7 +325,7 @@ const CELL_ROLES = { completed: 'success', skipped: 'skipped', failed: 'danger',
  * @returns {{state: string, role: string}[] | null}
  */
 export function progressCells(job) {
-  const c = jobCounts(job);
+  const c = displayCounts(job);
   if (c.total === 0 || c.total > CELL_MAX) return null;
   const out = [];
   const push = (state, n) => {
@@ -330,7 +349,7 @@ const LEGEND_LABELS = { completed: 'saved', skipped: 'on disk', failed: 'failed'
  * @returns {{state: string, role: string, n: number, label: string}[] | null}
  */
 export function progressLegend(job) {
-  const c = jobCounts(job);
+  const c = displayCounts(job);
   if (c.total === 0) return null;
   let left = c.total;
   const take = (n) => {

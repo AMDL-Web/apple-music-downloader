@@ -74,7 +74,7 @@ test('search the catalog and start an album download', async ({ page }) => {
 
   const submitted = page.getByRole('region', { name: 'Submitted' });
   await expect(submitted.getByText('Started 1 download')).toBeVisible();
-  await expect(submitted.getByRole('link', { name: /^Salt & Static Nightjar Coast 0 of 9 tracks/ })).toBeVisible();
+  await expect(submitted.getByRole('link', { name: /^Salt & Static Nightjar Coast · Album 0 of 9 tracks/ })).toBeVisible();
 
   // The new job is in Activity, queued behind the two that run.
   await page.getByRole('link', { name: 'View in Activity' }).click();

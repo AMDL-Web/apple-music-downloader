@@ -160,12 +160,20 @@ func (e Entry) MatchesEvent(event string) bool {
 	return false
 }
 
-func (e Entry) MatchesJobType(jobType string) bool {
+// matchesRun keeps legacy selectors scoped to their original intent. A nil
+// context is the cheap preflight before the album record has been read.
+func (e Entry) matchesRun(job domain.Job, run *RunContext) bool {
 	if len(e.JobTypes) == 0 {
 		return true
 	}
 	for _, t := range e.JobTypes {
-		if t == jobType {
+		if t == job.Type || t == "artist" && job.Trigger == domain.TriggerArtist {
+			return true
+		}
+		if t != "song" || job.Type != string(domain.ResourceAlbum) {
+			continue
+		}
+		if run == nil || run.Resource != nil && run.Resource.Kind == string(domain.ResourceAlbum) && !run.WantedAll {
 			return true
 		}
 	}

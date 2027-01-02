@@ -551,9 +551,15 @@ native artist views: `all` (the default, the deduplicated union of the four prim
 Apple's unfiltered `/artists/{id}/albums` relationship, alternate editions and guest credits
 included).
 
-For album links carrying `?i=<song_id>`, `catalog.album_track_url_mode` decides the task
-type: `song` (default) treats it as a single-song job using the `i` parameter, `album`
-ignores `i` and downloads the whole album.
+A song link, an ISRC, a song search hit or an Apple Library song selects that track
+on its parent album. An album link with `?i=<song_id>` selects only that track in
+`catalog.album_track_url_mode=song` (default). Mode `album` ignores the query and
+requests the whole album. Both produce `album` runs. Adding a song extends the
+wanted set without narrowing earlier selections.
+
+To download the remaining tracks, submit the parent album URL without `?i=` to
+`POST /downloads`. This widens `wanted_all` and keeps completed files.
+`POST /library/albums/{id}/download` resumes only the existing selection.
 
 ### Job overrides
 
@@ -624,7 +630,7 @@ curl 'http://localhost:18080/api/v1/downloads?limit=20&offset=0&status=failed,ca
 ```
 
 Parameters: `limit` (default 50, max 200), `offset`, `status`, `type`, `resource_kind`
-(`album`, `playlist`, or `none` for the runs of no record: stations, a library playlist
+(`album`, `playlist`, `music-video`, or `none` for the runs of no record: stations, a library playlist
 without a catalog id and the 1.x history) and `resource_id` (one record's runs), `trigger`, `current=true`
 (leaves out a run once its record, or a station's link, has a newer run, and a run of a
 complete record with no failed, given-up or missing slot), `q` (substring of
@@ -636,7 +642,25 @@ list in submission order whichever `order` is asked for, so a batch reads in pas
 Multi-value parameters accept repeated keys or comma-separated values. The response adds `status_counts` (for the same
 filter), `total`, `limit`, `offset` and the global `event_cursor`.
 
-Every job carries `total_items` (tracks the input resolved to) and four disjoint item
+The `type` filter matches stored runs exactly. Use `album` for both selected
+tracks and whole albums, `playlist` for playlists and `music-video` for standalone
+videos. `station` remains supported. Deprecated `song` and `artist` match only
+imported 1.x runs. Use `trigger=artist` for runs started by an artist link.
+
+Album runs on the list, detail and overview SSE `download_upserted` carry a
+read-only `album_progress` snapshot of the **current** record, even on older runs.
+A record is `complete` when all wanted tracks are done and stays in Done.
+
+- With `wanted_all=true`, the denominator is `tracks_wanted`.
+- For a selection, use `max(tracks_wanted, tracks_done, release_track_count - withheld_count)`.
+  If `release_track_count` is zero, display `tracks_done/—` and leave completion unknown.
+- Divide `tracks_done + in_flight` by the known denominator for the bar.
+  `in_flight` sums active main audio track fractions once per outstanding song.
+  Extra qualities, lyrics and covers contribute nothing. Half a track on a
+  12-track release shows 4.17%, then 8.33% when saved. A complete one-track
+  release shows 1/1.
+
+Every job carries `total_items` (planned slots in this run) and four disjoint item
 counters, always present: `completed_items` (written by this job), `skipped_items`
 (already at the slot's path, or `unavailable`: not offered), `failed_items` and
 `cancelled_items`. `resource` names the record a run downloads for (absent for a station),
@@ -645,7 +669,7 @@ counters, always present: `completed_items` (written by this job), `skipped_item
 monitor's): queued runs start by class, then `queue_order`. They are derived from the job's
 items on every read, so a running job's counters match its `items`. `progress` (0 to 1, to
 three decimals) is the job's overall progress, the mean of its tracks' stage-weighted
-progress as the console's album bar shows it (`internal/progress#Overall`): below 1 while
+progress (`internal/progress#Overall`): below 1 while
 a track has not finished, 1 once the job completed. It is derived on every read too, and
 event payloads leave it out. `started_at` is set
 when a worker first starts the current run and kept across restarts; a retry starts a
@@ -740,7 +764,7 @@ invalidating cached control-plane state on reconnect);
 A move in the queue is a milestone too: queued jobs sort by `queue_order`, so a client
 re-sorts on the upsert.
 Progress has no milestone, so every 2 seconds (`internal/api#feedProgressInterval`) the
-feed also sends `download_upserted` for each running job whose `progress` moved since it
+feed also sends `download_upserted` for each running job whose `progress` or album coverage changed since it
 last sent it, with the `event_id` already reached. The feed never ends on its own. It is the only stream that delivers a motion artwork resolved
 after a job finished.
 

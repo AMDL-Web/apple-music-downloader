@@ -34,12 +34,13 @@ var (
 		{"account_auth_failed", locales.HookEventAccountAuth}, {"library_sync_failed", locales.HookEventLibrarySync}, {"disk_check_issues", locales.HookEventDiskCheck},
 	}
 	AllHookEvents = append(slices.Clone(hookEvents), hookSystemEvents...)
-	HookTypes     = []struct {
-		Id    string
-		label func() string
-	}{
-		{"song", locales.HookTypeSongs}, {"album", locales.HookTypeAlbums}, {"playlist", locales.HookTypePlaylists}, {"artist", locales.HookTypeArtists}, {"station", locales.HookTypeStations}, {"music-video", locales.FieldGroupMusicVideos},
+	HookTypes     = []hookEventOption{
+		{"album", locales.HookTypeAlbums}, {"playlist", locales.HookTypePlaylists},
+		{"station", locales.HookTypeStations}, {"music-video", locales.FieldGroupMusicVideos},
 	}
+	// Use the same bit positions for summaries and the write path.
+	AllHookTypes = append(slices.Clone(HookTypes),
+		hookEventOption{"song", locales.HookTypeSongs}, hookEventOption{"artist", locales.HookTypeArtists})
 )
 
 // hookTestShown is how long a row says how its test went.
@@ -294,11 +295,14 @@ func (a View) hookRow(item *ui.Store[HookSnap]) {
 			}
 		}
 		var types []string
-		allTypes := uint8((1 << len(HookTypes)) - 1)
-		if h.JobTypesMask != 0 && h.JobTypesMask != allTypes {
-			for idx, tp := range HookTypes {
+		if h.JobTypesMask != 0 {
+			for idx, tp := range AllHookTypes {
 				if h.JobTypesMask&(1<<idx) != 0 {
-					types = append(types, tp.label())
+					label := tp.label()
+					if idx >= len(HookTypes) {
+						label += " (" + locales.HookLegacy() + ")"
+					}
+					types = append(types, label)
 				}
 			}
 		}
@@ -681,7 +685,11 @@ func (a View) OpenHookEditor(e *client.HookEntry, preset string) {
 			d.BaseSnap = HookEntrySnapshot(*e)
 			d.BaseRev = e.Revision
 		}
-		d.loadEntry(*e)
+		if e.Type == "exec" {
+			d.loadEntry(client.HookEntry{Events: d.command.Events, JobTypes: d.command.JobTypes, SkipEmpty: d.command.SkipEmpty})
+		} else {
+			d.loadEntry(*e)
+		}
 	} else if preset != "" {
 		a.ChoosePreset(d, preset)
 	}
@@ -1424,8 +1432,7 @@ func (a View) hookForm(d *HookSheet) {
 					clearErr()
 					a.Sync()
 				})
-				for _, tItem := range HookTypes {
-					t := tItem
+				for _, t := range HookTypes {
 					ChoiceChip("type-"+t.Id, t.label(), func() bool {
 						_ = a.RevHookForm().Get()
 						return d.Types[t.Id]
@@ -1435,11 +1442,20 @@ func (a View) hookForm(d *HookSheet) {
 						} else {
 							d.Types[t.Id] = true
 						}
-						if len(d.Types) == len(HookTypes) {
-							d.Types = map[string]bool{}
-						}
 						clearErr()
 						a.Sync()
+					})
+				}
+				for _, t := range AllHookTypes[len(HookTypes):] {
+					ui.Show(func() bool {
+						_ = a.RevHookForm().Get()
+						return d.Types[t.Id]
+					}, func() {
+						ChoiceChip("type-"+t.Id, t.label()+" ("+locales.HookLegacy()+") ×", func() bool { return true }, func() {
+							delete(d.Types, t.Id)
+							clearErr()
+							a.Sync()
+						})
 					})
 				}
 			})
@@ -1633,7 +1649,7 @@ func (a View) SaveHook(d *HookSheet) {
 		return
 	}
 	types := []string{}
-	for _, t := range HookTypes {
+	for _, t := range AllHookTypes {
 		if d.Types[t.Id] {
 			types = append(types, t.Id)
 		}

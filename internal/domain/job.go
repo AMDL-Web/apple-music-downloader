@@ -204,8 +204,9 @@ type Job struct {
 	// (internal/progress#Overall), never stored: the API fills it from the
 	// items in GET /downloads, GET /downloads/{id} and the overview feed, and
 	// leaves it out elsewhere (event payloads, hook payloads).
-	Progress *float64 `json:"progress,omitempty"`
-	Error    string   `json:"error,omitempty"`
+	Progress      *float64       `json:"progress,omitempty"`
+	AlbumProgress *AlbumProgress `json:"album_progress,omitempty"`
+	Error         string         `json:"error,omitempty"`
 	// StartedAt is set when a worker first starts the current run and kept
 	// across recovery after a restart; a retry starts a new run and clears it.
 	// FinishedAt is set on the terminal transition and cleared by retry. Both

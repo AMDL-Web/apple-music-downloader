@@ -6,7 +6,7 @@
 // address and keys again; Replace… points the hook at a service anew.
 
 import { html, useEffect, useRef, useState } from '../ui/preact.js';
-import { HOOK_EVENTS, HOOK_SYSTEM_EVENTS, HOOK_TYPES, entryPreset, freeName, hookWrite, presetGridCols, presetGroups, presetValues, toggleEvent, toggleType } from '../lib/hook-presets.js';
+import { HOOK_EVENTS, HOOK_SYSTEM_EVENTS, HOOK_TYPES, LEGACY_TYPES, entryPreset, freeName, hookWrite, presetGridCols, presetGroups, presetValues, toggleEvent, toggleType } from '../lib/hook-presets.js';
 import { getHookPresets, putHook } from '../api.js';
 import { Button, ErrorNote, Segmented } from '../ui/components.js';
 import { Dialog } from '../ui/dialogs.js';
@@ -239,7 +239,7 @@ export function HookSheet({ entries, editing, preset: startPreset, presets, offl
               id="hook-types-label"
               label="For"
               groupClass="hook-types-grid"
-              options=${[{ id: 'all', label: 'All' }, ...HOOK_TYPES]}
+              options=${[{ id: 'all', label: 'All' }, ...HOOK_TYPES, ...LEGACY_TYPES.filter((t) => d.types.includes(t.id))]}
               isOn=${(id) => (id === 'all' ? d.types.length === 0 : d.types.includes(id))}
               onToggle=${(id) => set({ types: toggleType(d.types, id) })}
             />

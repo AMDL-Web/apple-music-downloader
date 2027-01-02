@@ -3,6 +3,7 @@
 // say about a record, a track and a quality slot, and what a disk check or
 // a pending add reads as. No DOM.
 
+import { albumTotal, canExpand, partialView } from './album-coverage.js';
 import { codecName } from './overrides.js';
 import { count } from './format.js';
 
@@ -74,6 +75,7 @@ export function recordView(r, runStatus = '') {
   else if (active) view = { icon: 'clock', role: 'info', label: 'In the queue' };
   else if (r.paused && r.state !== 'complete') view = { icon: 'pause', role: 'neutral', label: 'Paused' };
   else if (r.catalog_state && r.catalog_state !== 'ok') view = { icon: 'circle-slash', role: 'warning', label: r.catalog_state === 'gone' ? 'Gone from Apple Music' : 'Not in your region' };
+  else if (canExpand(r)) view = partialView(r);
   else if (r.state === 'complete') view = { icon: 'circle-check', role: 'success', label: 'Downloaded' };
   else if (r.state === 'partial') view = { icon: 'circle-dashed', role: 'info', label: `${done} of ${wanted}` };
   else if (!r.resolved_at) view = { icon: 'circle-dashed', role: 'neutral', label: 'Not read yet' };
@@ -88,7 +90,8 @@ export function recordView(r, runStatus = '') {
 /** "9 tracks", or "9 tracks · 1 not in your region" with withheld ones. */
 export function trackCountText(r) {
   if (!r) return '';
-  const n = r.tracks_wanted || 0;
+  const n = albumTotal(r);
+  if (!n && canExpand(r)) return '— tracks';
   const parts = [`${count(n)} ${n === 1 ? 'track' : 'tracks'}`];
   if (r.withheld_count) parts.push(`${count(r.withheld_count)} not in your region`);
   return parts.join(' · ');

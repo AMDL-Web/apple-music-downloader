@@ -10,6 +10,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -63,18 +64,31 @@ type Backend struct {
 	covers         map[string][]byte
 	hooks          client.Hooks
 	rules          *outputrule.Manager
-	// paused and removed are the album records paused and removed from
-	// amdl. Checks are stored in ID order for this session.
-	paused, removed map[string]bool
-	checks          []*domain.CheckRun
-	upgrade         *demoUpgradeState
-	themes          *themes.Store
-	drm             *drm.Store
-	mediaCDNOpt     *client.MediaCDNOptimizeSnapshot
-	stateRevs       map[domain.StateDomain]uint64
+	// Selections and pause state are local to this demo session.
+	paused      map[string]bool
+	selections  map[string]*selection
+	checks      []*domain.CheckRun
+	upgrade     *demoUpgradeState
+	themes      *themes.Store
+	drm         *drm.Store
+	mediaCDNOpt *client.MediaCDNOptimizeSnapshot
+	stateRevs   map[domain.StateDomain]uint64
+}
+
+// A selection outlives a run. Its keys are the wanted song IDs, even
+// while their files are pending. Clearing run history leaves files intact.
+type selection struct {
+	all   bool
+	slots map[string]demoSlot
+}
+
+type demoSlot struct {
+	state domain.AudioState
+	size  int64
 }
 
 type job struct {
+	selection *selection
 	domain.Job
 	album  *album
 	items  []domain.JobItem
@@ -90,7 +104,7 @@ type job struct {
 // that moment: two running, one waiting, some finished, one failed.
 func New(now func() time.Time) *Backend {
 	b := &Backend{now: now, signedIn: true, accountEnabled: true, accountSync: true, accountApple: true, pending: map[string]bool{}, feeds: map[chan domain.DownloadFeedMessage]bool{}, covers: map[string][]byte{}, hooks: demoHooks(), rules: newDemoRules(),
-		paused: map[string]bool{}, removed: map[string]bool{}, upgrade: defaultDemoUpgrade(), themes: themes.NewMemoryStore(), drm: drm.NewMemoryStore(nil)}
+		paused: map[string]bool{}, selections: map[string]*selection{}, upgrade: defaultDemoUpgrade(), themes: themes.NewMemoryStore(), drm: drm.NewMemoryStore(nil)}
 	view, err := config.MutableView(config.Default())
 	if err != nil {
 		panic("demo: the default config does not render: " + err.Error())
@@ -118,7 +132,8 @@ func New(now func() time.Time) *Backend {
 	}
 	for i := len(seed) - 1; i >= 0; i-- {
 		s := seed[i]
-		j := b.newJob(s.album, nil, t.Add(-s.ago))
+		b.want(s.album, nil)
+		j := b.newJob(s.album, t.Add(-s.ago))
 		b.settle(j, s.status, s.done, t.Add(-s.ago))
 	}
 	return b
@@ -146,10 +161,37 @@ func (b *Backend) Transport() http.RoundTripper { return b.rt }
 // musicDir is the downloads folder the demo reports, a NAS's.
 const musicDir = "/volume1/music"
 
-// newJob adds a queued job for a, or for one of its songs, created at t.
-func (b *Backend) newJob(a *album, one *song, t time.Time) *job {
+// want widens a record, never narrowing a previous selection.
+func (b *Backend) want(a *album, one *song) bool {
+	sel := b.selections[a.id]
+	if sel == nil {
+		sel = &selection{slots: make(map[string]demoSlot)}
+		b.selections[a.id] = sel
+	}
+	changed := one == nil && !sel.all
+	sel.all = sel.all || one == nil
+	for i := range a.tracks {
+		id := songID(a, i)
+		if one != nil && one.id != id {
+			continue
+		}
+		if _, ok := sel.slots[id]; !ok {
+			sel.slots[id] = demoSlot{state: domain.AudioPending}
+			changed = true
+		}
+	}
+	return changed
+}
+
+// newJob starts only the outstanding wanted slots. Additional selections
+// join the same active run without disturbing its existing items.
+func (b *Backend) newJob(a *album, t time.Time) *job {
+	if active := b.activeRun(a); active != nil {
+		active.extend(t)
+		return active
+	}
 	b.nextJob++
-	j := &job{album: a, subs: map[chan domain.Event]bool{}}
+	j := &job{album: a, selection: b.selections[a.id], subs: map[chan domain.Event]bool{}}
 	j.Job = domain.Job{
 		ID: fmt.Sprintf("demo-%04d", b.nextJob), Input: a.url(), Type: "album", Storefront: "us",
 		Title: a.title, ArtworkURL: a.artwork(), ArtistName: a.artist.name, ArtistURL: a.artist.url(),
@@ -157,28 +199,33 @@ func (b *Backend) newJob(a *album, one *song, t time.Time) *job {
 		ArtworkTextColor2: "ffffff", Status: domain.JobQueued, QueueOrder: b.nextOrder(), CreatedAt: t, UpdatedAt: t,
 		ResourceKind: domain.ResourceAlbum, ResourceID: a.id, Trigger: domain.TriggerManual, Priority: domain.PriorityManual,
 	}
-	delete(b.removed, a.id)
 	delete(b.paused, a.id)
-	indexes := make([]int, len(a.tracks))
-	for i := range indexes {
-		indexes[i] = i
-	}
-	if one != nil {
-		j.Input, j.Type, j.Title, indexes = one.url(), "song", a.tracks[one.index], []int{one.index}
-	}
-	for n, i := range indexes {
+	j.extend(t)
+	b.jobs = append([]*job{j}, b.jobs...)
+	b.emit(j, domain.EventJobQueued, "", j.snapshot(), t)
+	return j
+}
+
+func (j *job) extend(t time.Time) {
+	a := j.album
+	for i := range a.tracks {
 		id := songID(a, i)
+		slot, ok := j.selection.slots[id]
+		if !ok || slot.state == domain.AudioDone || slices.ContainsFunc(j.items, func(it domain.JobItem) bool { return it.AdamID == id }) {
+			continue
+		}
+		j.selection.slots[id] = demoSlot{state: domain.AudioPending}
+		n := len(j.items)
+		j.ran = append(j.ran, 0)
 		j.items = append(j.items, domain.JobItem{
-			ID: fmt.Sprintf("%s-%02d", j.ID, n+1), JobID: j.ID, AdamID: id, Kind: "song", Index: n + 1,
+			ID: fmt.Sprintf("%s-%02d", j.ID, n+1), JobID: j.ID, AdamID: id, Kind: "song", Index: n + 1, Slot: domain.SlotMain, OwnerKind: domain.ResourceAlbum, OwnerID: a.id,
 			Title: a.tracks[i], Artist: a.artist.name, Album: a.title, DurationMS: durationMS(id),
 			ArtworkURL: a.artwork(), HasLyrics: hash(id)%3 != 0, Status: domain.ItemQueued,
 			Progress: domain.ItemProgress{Resolved: true}, CreatedAt: t, UpdatedAt: t,
 		})
 	}
-	j.TotalItems, j.ran = len(j.items), make([]time.Duration, len(j.items))
-	b.jobs = append([]*job{j}, b.jobs...)
-	b.emit(j, domain.EventJobQueued, "", j.snapshot(), t)
-	return j
+	j.TotalItems = len(j.items)
+	j.UpdatedAt = t
 }
 
 // settle puts a seeded job where it stands: done tracks finished, and for
@@ -201,6 +248,7 @@ func (b *Backend) settle(j *job, status domain.JobStatus, done int, t time.Time)
 			j.place(i, t)
 		case status == domain.JobFailed:
 			it := &j.items[i]
+			j.selection.slots[it.AdamID] = demoSlot{state: domain.AudioFailed}
 			it.Status, it.Error = domain.ItemFailed, "the song is not available in the us storefront"
 		case status == domain.JobCancelled:
 			j.items[i].Status = domain.ItemCancelled
@@ -321,6 +369,7 @@ func downloadTime(id string) time.Duration {
 func (j *job) place(i int, now time.Time) {
 	it := &j.items[i]
 	dl := downloadTime(it.AdamID)
+	j.selection.slots[it.AdamID] = demoSlot{state: domain.AudioRunning}
 	t := j.ran[i]
 	p := domain.ItemProgress{Resolved: true}
 	size := int64(durationMS(it.AdamID)) * 290
@@ -352,7 +401,9 @@ func (j *job) place(i int, now time.Time) {
 		p.Remuxed, p.Verified, p.Tagged, p.Saved = true, true, true, true
 		it.Status = domain.ItemCompleted
 		it.FileSize = size
-		it.OutputPath = fmt.Sprintf("%s/library/%s/%s/%02d. %s.m4a", musicDir, j.album.artist.name, j.album.title, it.Index, it.Title)
+		j.selection.slots[it.AdamID] = demoSlot{state: domain.AudioDone, size: size}
+		track, _ := findSong(it.AdamID)
+		it.OutputPath = fmt.Sprintf("%s/library/%s/%s/%02d. %s.m4a", musicDir, j.album.artist.name, j.album.title, track.index+1, it.Title)
 		if it.HasLyrics {
 			it.LyricsStatus = domain.LyricsFetched
 		}
@@ -389,6 +440,15 @@ func (j *job) snapshot() domain.Job {
 	}
 	p := j.progress()
 	s.Progress = &p
+	coverage := j.selection.progress(j.album)
+	if !j.Status.IsTerminal() {
+		for _, it := range j.items {
+			if !finished(it.Status) && j.selection.slots[it.AdamID].state != domain.AudioDone {
+				coverage.InFlight += progress.ItemFraction(it)
+			}
+		}
+	}
+	s.AlbumProgress = &coverage
 	return s
 }
 
@@ -498,6 +558,7 @@ func (b *Backend) cancel(j *job, now time.Time) {
 	for i := range j.items {
 		if !finished(j.items[i].Status) {
 			j.items[i].Status, j.items[i].UpdatedAt = domain.ItemCancelled, now
+			j.selection.slots[j.items[i].AdamID] = demoSlot{state: domain.AudioPending}
 		}
 	}
 	// Every demo run is a record's, and a record's run stops by its pause.
@@ -513,6 +574,11 @@ func (b *Backend) retry(j *job, now time.Time) {
 		if it.Status == domain.ItemCompleted || it.Status == domain.ItemSkipped {
 			continue
 		}
+		if j.selection.slots[it.AdamID].state == domain.AudioDone {
+			it.Status = domain.ItemSkipped
+			continue
+		}
+		j.selection.slots[it.AdamID] = demoSlot{state: domain.AudioPending}
 		it.ResetForRetry()
 		j.ran[i] = 0
 	}
@@ -627,25 +693,6 @@ func (b *Backend) move(j *job, req domain.MoveRequest, now time.Time) error {
 		b.lastOrder = *j.QueueOrder
 	}
 	return nil
-}
-
-// priorJob is the newest job holding the album or song id, for a search
-// hit's library mark.
-func (b *Backend) priorJob(id string) (*job, bool) {
-	for _, j := range b.jobs {
-		if j.Status == domain.JobFailed || j.Status == domain.JobCancelled {
-			continue
-		}
-		if j.album.id == id && (j.Type == "album" || !j.Status.IsTerminal()) {
-			return j, true
-		}
-		for _, it := range j.items {
-			if it.AdamID == id && (j.Type == "song" || j.Status == domain.JobCompleted) {
-				return j, true
-			}
-		}
-	}
-	return nil, false
 }
 
 // sortedJobs is the jobs newest first, as GET /downloads lists them.

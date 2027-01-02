@@ -328,6 +328,22 @@ func (s *Store) forgetRecord(ref domain.ResourceRef) {
 	}
 }
 
+// startingMark preserves the selection until resource_updated arrives. A
+// queued response can arrive before the first feed mark, when only the
+// library row (or the job projection) knows which tracks were requested.
+func (s *Store) startingMark(ref domain.ResourceRef, jobID string) domain.ResourceMark {
+	var mark domain.ResourceMark
+	if current := s.RecordMark(ref.Kind, ref.ID); current != nil {
+		mark = *current
+	}
+	if j := s.byID[jobID]; j != nil && j.AlbumProgress != nil && mark.ActiveJobID != jobID {
+		p := j.AlbumProgress
+		mark.WantedAll, mark.TracksDone, mark.TracksWanted, mark.WithheldCount = p.WantedAll, p.TracksDone, p.TracksWanted, p.WithheldCount
+	}
+	mark.Kind, mark.ID, mark.ActiveJobID = ref.Kind, ref.ID, jobID
+	return mark
+}
+
 // noteSubmitted marks the records a submit added with the run it queued,
 // before the feed says so.
 func (s *Store) noteSubmitted(res domain.BatchSubmitResponse) {
@@ -360,9 +376,7 @@ func (s *Store) noteSubmitted(res domain.BatchSubmitResponse) {
 		if cur := s.byID[job]; cur != nil && cur.Status.IsTerminal() {
 			continue
 		}
-		mark := s.Records.marks[*r.Resource]
-		mark.Kind, mark.ID, mark.ActiveJobID = r.Resource.Kind, r.Resource.ID, job
-		s.Records.marks[*r.Resource] = mark
+		s.Records.marks[*r.Resource] = s.startingMark(*r.Resource, job)
 		delete(s.Records.gone, *r.Resource)
 		s.markRecordDirty(*r.Resource)
 		s.bumpJobs()
@@ -474,7 +488,7 @@ func MarkTotal(r *domain.ResourceMark, tracks int) int {
 		return 0
 	}
 	if r.Kind == domain.ResourceAlbum && !r.WantedAll && tracks > 0 {
-		return max(r.TracksWanted, tracks-r.WithheldCount)
+		return max(r.TracksDone, r.TracksWanted, tracks-r.WithheldCount)
 	}
 	return r.TracksWanted
 }
@@ -643,8 +657,7 @@ func (s *Store) ResetWithReplaceSlots(ref domain.ResourceRef, songs, codecs []st
 				} else if oldMark, ok := s.Records.marks[ref]; ok && oldMark.State == domain.RecordComplete {
 					wasDone = true
 				}
-				mark := s.Records.marks[ref]
-				mark.Kind, mark.ID, mark.ActiveJobID = ref.Kind, ref.ID, job.ID
+				mark := s.startingMark(ref, job.ID)
 				if len(songs) == 0 && mark.State == domain.RecordComplete {
 					mark.State = domain.RecordPartial
 				}

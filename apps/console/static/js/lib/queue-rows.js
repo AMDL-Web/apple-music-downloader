@@ -6,6 +6,8 @@
 // activity_at, GET /downloads?resource_kind=none by updated_at, newest first),
 // each paged on its own, and merged here. No DOM.
 
+import { canExpand } from './album-coverage.js';
+
 /** The flags a record on the Failed tab has (one comma-separated query). */
 export const FAILED_FLAGS = 'failed,given_up,missing';
 
@@ -146,6 +148,15 @@ export function recordLink(kind, r) {
   return sf ? `https://music.apple.com/${sf}/${pathKind}/${encodeURIComponent(r.id)}` : '';
 }
 
+// Widen the selection via a parent album submission. A record download
+// only resumes existing wanted slots.
+export function wholeAlbumLink(r, fallback = '') {
+  const url = r.url?.split(/[?#]/)[0];
+  if (url?.includes('/album/')) return url;
+  const sf = r.pinned_storefront || r.storefront_read || fallback || 'us';
+  return `https://music.apple.com/${sf}/album/${encodeURIComponent(r.id)}`;
+}
+
 /** A record kind's word for routes and calls: albums, playlists or music-videos. */
 export const recordKind = (name) =>
   name === 'playlists' || name === 'playlist'
@@ -256,6 +267,7 @@ const MENU = {
   pause: 'Pause',
   resume: 'Resume',
   retry: 'Retry',
+  remaining: 'Download remaining tracks',
   again: 'Download again…',
   copy: 'Copy link',
   remove: 'Remove from amdl…',
@@ -282,6 +294,7 @@ export function recordMenu(r, run = null, place = {}, link = '') {
   if (r && r.paused && r.state !== 'complete' && !active) ids.push('resume');
   else if (active || (r && r.state !== 'complete')) ids.push('pause');
   if (!active && recordFailed(r)) ids.push('retry');
+  if (canExpand(run?.album_progress || r)) ids.push('remaining');
   if (!active && r && r.tracks_done) ids.push('again');
   if (link || (r && r.url)) ids.push('-', 'copy');
   if (!active) ids.push('-', 'remove');

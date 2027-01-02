@@ -32,23 +32,27 @@ ordered steps in one script (see [hook-recipes.md](hook-recipes.md)).
 Each entry in `entries` needs a unique `name`, a `type` (`webhook` or `exec`), and at least
 one event from `job_queued`, `job_finished`, `job_failed`, `job_cancelled`,
 `account_auth_failed`, `library_sync_failed`, or `disk_check_issues`. `job_types`
-filters download job events by `song`, `album`, `playlist`, `artist`, `station`; empty or
-omitted matches all (system alert events are not filtered by `job_types`).
+filters download events by `album`, `playlist`, `music-video` or `station`. An empty or
+omitted list matches all. System alerts ignore `job_types`. An album run can hold
+a single selected song. Artist links can start both album and music video runs.
+
+Existing `song` filters match 1.x song jobs and album records with `wanted_all=false`.
+Existing `artist` filters match 1.x artist jobs and runs with `trigger=artist`.
+A matching entry runs once per event even when several selectors match. Editors
+preserve these legacy filters until removed or **All** is selected.
+
 Set `skip_empty: true` to ignore `job_finished` runs that have zero completed items (every
 track skipped); library refresh presets default `skip_empty` to `true`, while notify, custom,
 and `exec` entries default to `false`. Library refresh presets (`plex`, `jellyfin`, `emby`,
 `navidrome`) also support `debounce_seconds` (`0..120`, default `15` on newly created presets,
 `0` = immediate) to coalesce bursts of `job_finished` events into a single library scan
 (flushed once on shutdown).
-A job is one run of a record, so its type is the record's kind, `album` or `playlist`, or
-`station`; `song` also matches the runs of an album whose tracks were added one by one,
-and `artist` the runs an artist link started.
 Every entry whose `enabled`, `events` and `job_types` all match runs, within its pool limit.
 
 - `job_queued` fires right after creation, before any track is resolved — the payload has
   no `items`, and `total_items` is 0. Every download of a record is a new job, so it fires
   for a retry, an automatic retry (`job.trigger` `retry`) and a reset too, and an artist
-  link fires it once per album. It **cannot** share an entry with a terminal download event;
+  link fires it once per queued record. It **cannot** share an entry with a terminal download event;
   put creation and terminal hooks in separate entries, which may point at the same URL or
   command.
 - `job_finished` means zero failed items; `job_failed` means at least one failed item or an
@@ -97,7 +101,7 @@ explicitly. These variables are set instead:
 ```text
 AMDL_EVENT            job_queued | job_finished | job_failed | job_cancelled
 AMDL_JOB_ID           job ID
-AMDL_JOB_TYPE         song | album | playlist | artist | station
+AMDL_JOB_TYPE         album | playlist | music-video | station (1.x: song | artist)
 AMDL_JOB_STATUS       queued | completed | failed | cancelled
 AMDL_JOB_INPUT        original Apple Music URL
 AMDL_STOREFRONT       storefront code, e.g. "us", "cn"

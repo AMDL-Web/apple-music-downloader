@@ -712,7 +712,7 @@ func TestA11yInputExplicitLabelsAndHookChoiceChips(t *testing.T) {
 		}
 	}
 
-	// All 14 multi-select choiceChips expose RoleToggleButton and toggle Checked.
+	// All 12 multi-select choiceChips expose RoleToggleButton and toggle Checked.
 	toggles := 0
 	var firstToggle ui.AccessInfo
 	for _, n := range htt.AccessAll() {
@@ -723,8 +723,8 @@ func TestA11yInputExplicitLabelsAndHookChoiceChips(t *testing.T) {
 			}
 		}
 	}
-	if toggles < 14 {
-		t.Fatalf("expected >= 14 RoleToggleButton choiceChips in hook-sheet, found %d", toggles)
+	if toggles < 12 {
+		t.Fatalf("expected >= 12 RoleToggleButton choiceChips in hook-sheet, found %d", toggles)
 	}
 	beforeChecked := firstToggle.Checked
 	htt.ClickAt(firstToggle.Bounds.Center())

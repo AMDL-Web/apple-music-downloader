@@ -7,6 +7,7 @@
 
 import { html, useState, useEffect, useRef } from '../ui/preact.js';
 import { listDownloads } from '../api.js';
+import { partialCoverage, coverageText } from '../lib/album-coverage.js';
 import { jobTitle, jobSubtitle, artPalette, paletteStyle, typeLabel, jobFacts, artWidths } from '../lib/format.js';
 import { uniqueByTarget } from '../lib/albums.js';
 import { buildHash } from '../lib/route.js';
@@ -108,10 +109,14 @@ export function RecentSection({ onLoaded }) {
 }
 
 /** The newest release: cover (its motion cover playing), kind, title, artist and one line of facts. */
+function recentSubtitle(job) {
+  return job.album_progress ? [jobSubtitle(job), 'Album'].filter(Boolean).join(' · ') : jobSubtitle(job);
+}
+
 function Latest({ job }) {
   const palette = artPalette(job);
   const f = jobFacts(job);
-  const facts = [f.genre, f.year, f.tracks, f.finished && `Finished ${f.finished}`].filter(Boolean).join(' · ');
+  const facts = [f.genre, f.year, job.album_progress ? coverageText(job.album_progress) : f.tracks, f.finished && `Finished ${f.finished}`].filter(Boolean).join(' · ');
   return html`<a class=${palette ? 'latest has-palette' : 'latest'} href=${buildHash('overview', {}, job.id)} style=${paletteStyle(palette)}>
     <${Artwork} url=${job.artwork_url} bg=${palette && palette.bg} px=${224} widths=${BANNER_ART} sizes="(max-width: 639px) 88px, 112px" className="art-square" eager>
       ${job.motion_artwork_url ? html`<${MotionCover} job=${job} size=${112} />` : null}
@@ -119,7 +124,7 @@ function Latest({ job }) {
     <span class="latest-text">
       <span class="latest-kicker">${typeLabel(job.type)}</span>
       <span class="latest-title" dir="auto" title=${jobTitle(job)}>${jobTitle(job)}</span>
-      <span class="latest-artist" dir="auto">${jobSubtitle(job) || ' '}</span>
+      <span class="latest-artist" dir="auto">${recentSubtitle(job) || ' '}</span>
       <span class="latest-facts" title=${facts}>${facts || ' '}</span>
     </span>
   </a>`;
@@ -140,7 +145,7 @@ function Tile({ job, playing, hover }) {
       ${playing && job.motion_artwork_url ? html`<${MotionCover} job=${job} size=${170} />` : null}
     </${Artwork}>
     <span class="wall-title" dir="auto" title=${title}>${title}</span>
-    <span class="wall-sub" dir="auto">${jobSubtitle(job) || typeLabel(job.type)}</span>
+    <span class="wall-sub" dir="auto">${[recentSubtitle(job) || typeLabel(job.type), partialCoverage(job.album_progress) && coverageText(job.album_progress)].filter(Boolean).join(' · ')}</span>
   </a>`;
 }
 

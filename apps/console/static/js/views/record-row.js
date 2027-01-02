@@ -5,7 +5,8 @@
 import { html, memo } from '../ui/preact.js';
 import { artPalette, paletteStyle, artWidths } from '../lib/format.js';
 import { recordTitle, recordSub, recordArt, recordPalette, recordView } from '../lib/records.js';
-import { Artwork, Badge, RelTime, Icon } from '../ui/components.js';
+import { canExpand } from '../lib/album-coverage.js';
+import { Artwork, Badge, JobProgress, RelTime, Icon } from '../ui/components.js';
 import { RegionTag } from './region-tag.js';
 import { videoFile, videoSpecs, videoSubtitle } from '../lib/music-video.js';
 
@@ -21,8 +22,9 @@ const VIDEO_ART = artWidths(80);
 export const RecordRow = memo(function RecordRow({ kind, record, href, selected, onSelect, bare = false, runStatus = '', region = '' }) {
   const palette = artPalette(recordPalette(record));
   const { view, flags } = recordView(record, runStatus);
+  const partial = kind === 'albums' && canExpand(record);
   const video = kind === 'music-videos';
-  const sub = video ? videoSubtitle(record) : recordSub(record);
+  const sub = video ? videoSubtitle(record) : [recordSub(record), kind === 'albums' && 'Album'].filter(Boolean).join(' · ');
   const specs = video ? videoSpecs(videoFile(record)) : '';
   const onClick = onSelect
     ? (e) => {
@@ -35,7 +37,7 @@ export const RecordRow = memo(function RecordRow({ kind, record, href, selected,
     class=${palette ? 'job-row record-row has-palette' : 'job-row record-row'}
     href=${href}
     data-row
-    data-progress=${specs ? 'file' : 'off'}
+    data-progress=${partial ? 'on' : specs ? 'file' : 'off'}
     data-state=${record.state}
     data-selected=${selected ? '' : undefined}
     style=${paletteStyle(palette)}
@@ -52,7 +54,7 @@ export const RecordRow = memo(function RecordRow({ kind, record, href, selected,
           </span>`
         : null}
     </span>
-    <span class="job-progress">${specs ? html`<span class="video-specs num" title=${specs}>${specs}</span>` : null}</span>
+    <span class="job-progress">${partial ? html`<${JobProgress} job=${{ type: 'album', album_progress: record }} />` : specs ? html`<span class="video-specs num" title=${specs}>${specs}</span>` : null}</span>
     <span class="job-status">${bare ? null : html`<${Badge} view=${view} />`}</span>
     <span class="job-updated"><${RelTime} value=${record.activity_at || record.updated_at} /></span>
     <span class="job-chevron"><${Icon} name="chevron-right" /></span>

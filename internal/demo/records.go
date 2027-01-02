@@ -108,7 +108,7 @@ func (b *Backend) albumRecord(a *album) (albumResource, bool) {
 	rec := albumResource{ActiveJobID: m.ActiveJobID, Album: domain.Album{
 		ID: a.id, Name: a.title, ArtistName: a.artist.name, ArtistID: a.artist.id, ReleaseDate: a.releaseDate(), Genre: a.artist.genre,
 		Artwork:    domain.Artwork{URL: a.artwork(), Colors: domain.ArtworkColors{Bg: a.bg, Text1: a.fg, Text2: "ffffff"}},
-		ResolvedAt: &t, ReleaseTrackCount: len(a.tracks), CatalogState: domain.CatalogOK, WantedAll: true, Paused: m.Paused,
+		ResolvedAt: &t, ReleaseTrackCount: len(a.tracks), CatalogState: domain.CatalogOK, WantedAll: m.WantedAll, Paused: m.Paused,
 		Priority: domain.PriorityManual, CoverState: domain.CoverDone, ArtistCoverState: domain.CoverDone, AddedAt: t, UpdatedAt: t,
 		Rollup: domain.Rollup{TracksWanted: m.TracksWanted, TracksDone: m.TracksDone, State: m.State},
 	}}
@@ -116,11 +116,9 @@ func (b *Backend) albumRecord(a *album) (albumResource, bool) {
 	if rec.ActivityAt.IsZero() {
 		rec.ActivityAt = t
 	}
-	if j := b.lastRun(a); j != nil && j.Status == domain.JobFailed {
-		for i, st := range states {
-			if st != domain.AudioDone && i < len(j.items) {
-				rec.TracksFailed++
-			}
+	for _, st := range states {
+		if st == domain.AudioFailed {
+			rec.TracksFailed++
 		}
 	}
 	return rec, true
@@ -229,11 +227,8 @@ func (b *Backend) recordDetail(w http.ResponseWriter, r *http.Request, a *album,
 	type track struct {
 		SongID string `json:"song_id"`
 		Name   string `json:"name"`
+		Wanted bool   `json:"wanted"`
 		Files  []slot `json:"files"`
-	}
-	var items []domain.JobItem
-	if j := b.lastRun(a); j != nil {
-		items = j.items
 	}
 	out := struct {
 		albumResource
@@ -241,24 +236,24 @@ func (b *Backend) recordDetail(w http.ResponseWriter, r *http.Request, a *album,
 		Tracks  []track  `json:"tracks"`
 	}{albumResource: rec, Sources: []string{"manual"}, Tracks: []track{}}
 	for i, t := range a.tracks {
-		s := slot{Slot: "main", AudioState: domain.AudioPending}
-		if b.onDisk(songID(a, i)) {
-			s.AudioState = domain.AudioDone
-			if i < len(items) {
-				s.FileSize = items[i].FileSize
+		id := songID(a, i)
+		f, wanted := b.selections[a.id].slots[id]
+		row := track{SongID: id, Name: t, Wanted: wanted, Files: []slot{}}
+		if wanted {
+			file := slot{Slot: domain.SlotMain, AudioState: f.state, FileSize: f.size}
+			if f.state == domain.AudioFailed {
+				file.Failures = 1
 			}
+			row.Files = append(row.Files, file)
 		}
-		out.Tracks = append(out.Tracks, track{SongID: songID(a, i), Name: t, Files: []slot{s}})
+		out.Tracks = append(out.Tracks, row)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
 // activeRun is a's queued or running job, nil for none.
 func (b *Backend) activeRun(a *album) *job {
-	if j, held := b.priorJob(a.id); held && !j.Status.IsTerminal() {
-		return j
-	}
-	return nil
+	return b.active(a.url())
 }
 
 func (b *Backend) downloadRecord(w http.ResponseWriter, r *http.Request, a *album, now time.Time) {
@@ -273,7 +268,7 @@ func (b *Backend) downloadRecord(w http.ResponseWriter, r *http.Request, a *albu
 		writeJSON(w, http.StatusOK, map[string]any{"status": "already_downloaded"})
 		return
 	}
-	j := b.newJob(a, nil, now)
+	j := b.newJob(a, now)
 	b.feed(j)
 	writeJSON(w, http.StatusAccepted, map[string]any{"status": "queued", "job": j.snapshot()})
 }
@@ -291,24 +286,26 @@ func (b *Backend) resetRecord(w http.ResponseWriter, r *http.Request, a *album, 
 	if req.What == "all" {
 		delete(b.paused, a.id)
 	}
-	if b.paused[a.id] {
-		// A paused record keeps its reset for its resume, as the backend's.
-		b.feedRecord(a)
-		writeJSON(w, http.StatusOK, map[string]any{"slots": len(a.tracks), "job": nil})
-		return
-	}
-	var one *song
-	if len(req.Songs) == 1 {
-		for i := range a.tracks {
-			if songID(a, i) == req.Songs[0] {
-				one = &song{id: req.Songs[0], album: a, index: i}
-			}
+	sel := b.selections[a.id]
+	slots := 0
+	for id, file := range sel.slots {
+		if len(req.States) > 0 && !slices.Contains(req.States, file.state) {
+			continue
+		}
+		if len(req.Songs) == 0 || slices.Contains(req.Songs, id) {
+			sel.slots[id] = demoSlot{state: domain.AudioPending}
+			slots++
 		}
 	}
-	j := b.newJob(a, one, now)
+	if b.paused[a.id] || slots == 0 {
+		b.feedRecord(a)
+		writeJSON(w, http.StatusOK, map[string]any{"slots": slots, "job": nil})
+		return
+	}
+	j := b.newJob(a, now)
 	b.feed(j)
 	snap := j.snapshot()
-	writeJSON(w, http.StatusOK, map[string]any{"slots": len(j.items), "job": snap})
+	writeJSON(w, http.StatusOK, map[string]any{"slots": slots, "job": snap})
 }
 
 func (b *Backend) pauseRecord(paused bool) func(http.ResponseWriter, *http.Request, *album, time.Time) {
@@ -321,7 +318,7 @@ func (b *Backend) pauseRecord(paused bool) func(http.ResponseWriter, *http.Reque
 		} else {
 			delete(b.paused, a.id)
 			if m, _ := b.albumMark(a); m != nil && m.State != domain.RecordComplete && b.activeRun(a) == nil {
-				b.feed(b.newJob(a, nil, now))
+				b.feed(b.newJob(a, now))
 			}
 		}
 		b.feedRecord(a)
@@ -335,7 +332,7 @@ func (b *Backend) removeRecord(w http.ResponseWriter, r *http.Request, a *album,
 		writeError(w, http.StatusConflict, "run_active", a.title+" has a queued or running run; pause it first")
 		return
 	}
-	b.removed[a.id] = true
+	delete(b.selections, a.id)
 	delete(b.paused, a.id)
 	for _, j := range slices.Clone(b.jobs) {
 		if j.album.id == a.id {
@@ -358,7 +355,7 @@ func (b *Backend) resetLibrary(w http.ResponseWriter, r *http.Request) {
 			skipped++
 			continue
 		}
-		b.feed(b.newJob(a, nil, now))
+		b.feed(b.newJob(a, now))
 		reset++
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"reset": reset, "skipped_active": skipped})
@@ -399,7 +396,7 @@ func (b *Backend) clearQueue(w http.ResponseWriter, r *http.Request) {
 	for _, a := range touched {
 		rec, ok := b.albumRecord(a)
 		if ok && rec.TracksDone == 0 {
-			b.removed[a.id] = true
+			delete(b.selections, a.id)
 			delete(b.paused, a.id)
 			for _, j := range slices.Clone(b.jobs) {
 				if j.album != nil && j.album.id == a.id {
@@ -451,7 +448,7 @@ func (b *Backend) clearDownloads(w http.ResponseWriter, r *http.Request) {
 			res.SkippedActive++
 			continue
 		}
-		b.removed[a.id] = true
+		delete(b.selections, a.id)
 		delete(b.paused, a.id)
 		for _, j := range slices.Clone(b.jobs) {
 			if j.album != nil && j.album.id == a.id {
@@ -511,6 +508,10 @@ func (b *Backend) retryJob(w http.ResponseWriter, r *http.Request) {
 		return
 	case j.Status != domain.JobFailed && j.Status != domain.JobCancelled:
 		writeError(w, errNotRetryable.status, errNotRetryable.code, errNotRetryable.message)
+		return
+	}
+	if active := b.activeRun(j.album); active != nil {
+		writeJSON(w, http.StatusAccepted, map[string]any{"status": "queued", "job": active.snapshot()})
 		return
 	}
 	delete(b.paused, j.album.id)
@@ -638,10 +639,10 @@ func (b *Backend) appleDownload(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case m != nil && m.SongState == domain.AudioDone:
 					resp.SkippedDownloaded++
-				case m != nil && m.ActiveJobID != "":
+				case m != nil && m.ActiveJobID != "" && m.SongState != "":
 					resp.SkippedActive++
 				default:
-					urls = append(urls, a.url()+"?i="+id)
+					urls = append(urls, "https://music.apple.com/us/song/"+id)
 				}
 			}
 		}

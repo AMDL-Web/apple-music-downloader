@@ -311,19 +311,9 @@ func (d *Dispatcher) WouldDispatch(event string, job domain.Job) bool {
 	if !cfg.Enabled || len(cfg.Entries) == 0 {
 		return false
 	}
-	jobTypes := make([]string, 0, 3)
-	jobTypes = append(jobTypes, job.Type)
-	// Album records whose tracks were added individually also match "song"
-	// hooks; include "song" conservatively so WouldDispatch never skips a match.
-	if job.ResourceKind == domain.ResourceAlbum || job.Type == string(domain.ResourceAlbum) {
-		jobTypes = append(jobTypes, "song")
-	}
-	if job.Trigger == domain.TriggerArtist {
-		jobTypes = append(jobTypes, "artist")
-	}
 	emptyFinished := event == string(domain.EventJobFinished) && job.CompletedItems == 0
 	for _, e := range cfg.Entries {
-		if e.IsEnabled() && e.MatchesEvent(event) && slices.ContainsFunc(jobTypes, e.MatchesJobType) {
+		if e.IsEnabled() && e.MatchesEvent(event) && e.matchesRun(job, nil) {
 			if emptyFinished && e.SkipEmpty {
 				continue
 			}
@@ -338,11 +328,8 @@ func (d *Dispatcher) Dispatch(event string, job domain.Job, items []domain.JobIt
 	d.DispatchRun(event, job, items, RunContext{})
 }
 
-// DispatchRun evaluates every entry against the event and the run's job
-// types, then launches the enabled matches asynchronously. A run's job types
-// are its type (album, playlist, station or a 1.x type), plus song for an
-// album record whose tracks were added one by one and artist for a run an
-// artist link started. A notification preset skips a job_failed that will be
+// DispatchRun evaluates each entry once, even if several filters match.
+// A notification preset skips a job_failed that will be
 // retried. Safe to call with a no-op Dispatcher (nil-safe) so callers don't
 // need to branch when hooks are disabled.
 func (d *Dispatcher) DispatchRun(event string, job domain.Job, items []domain.JobItem, run RunContext) {
@@ -353,13 +340,6 @@ func (d *Dispatcher) DispatchRun(event string, job domain.Job, items []domain.Jo
 	if !cfg.Enabled {
 		return
 	}
-	jobTypes := []string{job.Type}
-	if run.Resource != nil && run.Resource.Kind == string(domain.ResourceAlbum) && !run.WantedAll {
-		jobTypes = append(jobTypes, "song")
-	}
-	if job.Trigger == domain.TriggerArtist {
-		jobTypes = append(jobTypes, "artist")
-	}
 	willRetry := run.WillRetry && event == string(domain.EventJobFailed)
 	emptyFinished := event == string(domain.EventJobFinished) && job.CompletedItems == 0
 	matchEntries := func(c *Config) []Entry {
@@ -368,7 +348,7 @@ func (d *Dispatcher) DispatchRun(event string, job domain.Job, items []domain.Jo
 		}
 		var out []Entry
 		for _, e := range c.Entries {
-			if !e.IsEnabled() || !e.MatchesEvent(event) || !slices.ContainsFunc(jobTypes, e.MatchesJobType) {
+			if !e.IsEnabled() || !e.MatchesEvent(event) || !e.matchesRun(job, &run) {
 				continue
 			}
 			if willRetry && e.skipsRetries() {
