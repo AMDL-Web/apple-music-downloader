@@ -63,10 +63,10 @@ entries:
   #   # then: it resumes on the next start and fires its terminal event when it
   #   # finishes.
   #   events: ["job_finished"]
-  #   # list enum: song, album, playlist, artist, station. Empty list or
-  #   # omitted = all job types match. A job is one run of an album or
-  #   # playlist record, or a station; song also matches an album whose
-  #   # tracks were added one by one, artist the runs an artist link started.
+  #   # album (including selected songs), playlist, music-video, station.
+  #   # Empty or omitted matches all. Legacy song matches 1.x song jobs
+  #   # and albums with wanted_all=false. Legacy artist matches 1.x artist
+  #   # jobs and artist-triggered runs. Each entry fires at most once per event.
   #   job_types: ["album"]
   #   # bool: when true, a job_finished run with zero completed items (every
   #   # track skipped) does not trigger this hook. Library presets default true;
@@ -143,11 +143,11 @@ entries:
   #   # set instead:
   #   #   AMDL_EVENT           - job_queued | job_finished | job_failed | job_cancelled
   #   #   AMDL_JOB_ID          - job ID
-  #   #   AMDL_JOB_TYPE        - song | album | playlist | artist | station
+  #   #   AMDL_JOB_TYPE        - album | playlist | music-video | station (1.x: song | artist)
   #   #   AMDL_JOB_STATUS      - queued | completed | failed | cancelled
   #   #   AMDL_JOB_INPUT       - original Apple Music URL
   #   #   AMDL_STOREFRONT      - storefront code, e.g. "us", "cn"
-  #   #   AMDL_TOTAL_ITEMS     - total track count
+  #   #   AMDL_TOTAL_ITEMS     - planned slots in this run
   #   #   AMDL_COMPLETED_ITEMS - tracks this job wrote
   #   #   AMDL_SKIPPED_ITEMS   - tracks already at their path, or not offered
   #   #                          in the asked quality

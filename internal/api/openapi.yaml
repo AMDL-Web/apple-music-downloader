@@ -8463,11 +8463,11 @@ components:
           type: array
           description: >-
             Apple Music links (album, song, playlist, music video, artist or
-            track-based station). Whitespace or newlines separate multiple links
+            station). Whitespace or newlines separate multiple links
             per element, up to 100 per request. A selected song queues an album
             run for that track. Artist links expand to individual records.
-            Station compatibility requires a signed-in account and a track list.
-            Live streams have no downloadable track list.
+            Station jobs support track lists and time-bounded live radio clips
+            controlled by download.radio_duration_seconds (default 30 seconds).
           minItems: 1
           items:
             type: string

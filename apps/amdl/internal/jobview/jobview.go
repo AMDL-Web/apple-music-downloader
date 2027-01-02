@@ -40,6 +40,8 @@ type AlbumProgress struct {
 	Done     int `json:"done"`
 	Failed   int `json:"failed"`
 	Percent  int `json:"percent"`
+	// Embed the API record projection alongside the original run summary.
+	*domain.AlbumProgress
 }
 
 // Summary is the default view of a job: the Job without its cover palettes,
@@ -91,7 +93,7 @@ func Summary(d client.DownloadDetail) map[string]any {
 	// The bar's drawing (runs, fill ends, ticks) is for the console; an
 	// agent reads how far the job is.
 	a := progress.AlbumProgress(d.Job.Status, d.Items)
-	out["album_progress"] = AlbumProgress{Total: a.Total, Finished: a.Lit, Done: a.OnDisk, Failed: a.Failed, Percent: a.Percent}
+	out["album_progress"] = AlbumProgress{Total: a.Total, Finished: a.Lit, Done: a.OnDisk, Failed: a.Failed, Percent: a.Percent, AlbumProgress: d.Job.AlbumProgress}
 	out["tracks"] = tracks
 	return out
 }
@@ -161,6 +163,9 @@ func Row(j domain.Job) map[string]any {
 	out["skipped_items"] = j.SkippedItems
 	out["failed_items"] = j.FailedItems
 	out["cancelled_items"] = j.CancelledItems
+	if j.AlbumProgress != nil {
+		out["album_progress"] = j.AlbumProgress
+	}
 	if j.Progress != nil {
 		out["progress"] = *j.Progress
 	}

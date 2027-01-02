@@ -29,7 +29,8 @@ wins when they disagree, so details are not copied here.
 | FairPlay content key | The AES-128-CBC content key unwrapped in-process via FairPlay SPC/CKC (`amcore-hiro-go/fairplay`) and used to decrypt fMP4 samples directly in Go | `internal/wrapper#SampleDecrypter` |
 | Record | An album or catalog playlist amdl keeps: its tracks and per track its slots; the only truth of what is downloaded. The API calls it a resource | `internal/domain#Album`, `internal/domain#Playlist` |
 | Slot | One quality of one track copy: `main`, the first quality with the plain file name, or a codec, another quality with a suffixed name | `internal/domain#File` |
-| Job, run | One download pass over one record (or a station): `/api/v1/downloads` and hooks call it a job | `internal/domain#Job` |
+| Job, run | One download pass over an `album`, `playlist` or `music-video` record. A selected song runs under its parent album. Stations retain one-off runs. Imported 1.x jobs may have type `song` or `artist` | `internal/domain#Job` |
+| Album coverage | `album_progress` shows the current record’s main tracks across runs. A record is complete when all wanted tracks are done, even if the selection covers only part of the album | `internal/domain#AlbumProgress` |
 | Item | One planned slot (a station's track) inside a job | `internal/domain#JobItem` |
 | Stage breakdown | An item's durable per-stage flags (resolved, remuxed, verified, tagged, saved) that let a reconnecting client redraw progress | `internal/domain#ItemProgress` |
 | Terminal status | `completed`, `failed` or `cancelled`; written once, with its event | `internal/domain#JobStatus.IsTerminal` |

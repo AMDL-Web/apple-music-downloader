@@ -40,7 +40,7 @@ entries:
   - name: "musicbrainz-releasetype"
     type: "exec"
     events: ["job_finished"]
-    job_types: ["album", "song"]
+    job_types: ["album"]
     skip_empty: true
     timeout_seconds: 180
     command: "/opt/amdl/hooks/mb-releasetype.py"
@@ -157,6 +157,9 @@ if __name__ == "__main__":
 
 ## 2. Import completed album folders into `beets`
 
+The `album` filter includes selected tracks. A successful run may have saved
+just one song. Check the album record’s coverage before requiring a full release.
+
 Imports each completed directory in-place (`--nocopy --nomove`) so AMDL's library
 paths remain valid while `beets` indexes and tags your collection. Note that
 `output_dirs` can reflect partial runs (single-track adds or multi-codec slots), so
@@ -248,7 +251,7 @@ entries:
     type: "exec"
     protocol: "jsonl_v1"
     events: ["job_finished"]
-    job_types: ["album", "song"]
+    job_types: ["album"]
     skip_empty: true
     timeout_seconds: 180
     command: "/opt/amdl/hooks/verify-jsonl.py"
