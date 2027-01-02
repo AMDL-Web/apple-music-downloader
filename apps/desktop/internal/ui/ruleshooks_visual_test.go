@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	uitheme "amdl/apps/desktop/internal/ui/theme"
@@ -12,32 +13,14 @@ import (
 	"amdl/internal/client"
 )
 
-func paintedBorderlessCapsule(t *testing.T, tt *ui.Tester, role ui.AccessRole, label string) (ui.Rect, [4]uint8) {
+func paintedBorderlessCapsule(t *testing.T, tt *ui.Tester, role ui.AccessRole, label string) (ui.Rect, style.Color) {
 	t.Helper()
 	r := visibleTarget(t, tt, role, label)
-	scene := tt.Scene()
-	tol := max(float32(1), scene.Scale)
-	var matched bool
-	var faceColor [4]uint8
-	for _, op := range scene.Ops {
-		b := ui.Rect(op.Transform.Bounds(op.Rect))
-		if abs32(b.X-r.X*scene.Scale) > tol || abs32(b.Y-r.Y*scene.Scale) > tol ||
-			abs32(b.X+b.W-(r.X+r.W)*scene.Scale) > tol || abs32(b.Y+b.H-(r.Y+r.H)*scene.Scale) > tol {
-			continue
-		}
-		if op.Border[0] > 0 || op.Border[1] > 0 || op.Border[2] > 0 || op.Border[3] > 0 {
-			t.Errorf("%q painted an unexpected border %v on %v", label, op.Border, b)
-		}
-		if op.Color.A > 0 && op.Radii[0] > 0 {
-			assertCapsuleCorners(t, label, b, op.Radii)
-			matched = true
-			faceColor = [4]uint8{op.Color.R, op.Color.G, op.Color.B, op.Color.A}
-		}
+	face := checkPaintedCapsule(t, tt, label, r)
+	if face.border != [4]float32{} {
+		t.Errorf("%q: unexpected outline %v", label, face.border)
 	}
-	if !matched {
-		t.Errorf("%q: no painted capsule face matching %v DIP", label, r)
-	}
-	return r, faceColor
+	return r, face.color
 }
 
 func smallCapsLabel(s string) string {
@@ -55,27 +38,7 @@ func assertHoveredCircleIcon(t *testing.T, tt *ui.Tester, label string) {
 	}
 	tt.MoveTo(r.Center())
 	tt.Frame()
-	scene := tt.Scene()
-	tol := max(float32(1), scene.Scale)
-	found := false
-	for _, op := range scene.Ops {
-		if op.Color.A == 0 || op.Radii[0] == 0 {
-			continue
-		}
-		b := ui.Rect(op.Transform.Bounds(op.Rect))
-		if abs32(b.X-r.X*scene.Scale) <= tol && abs32(b.Y-r.Y*scene.Scale) <= tol &&
-			abs32(b.X+b.W-(r.X+r.W)*scene.Scale) <= tol && abs32(b.Y+b.H-(r.Y+r.H)*scene.Scale) <= tol {
-			if op.Border[0] > 0 || op.Border[1] > 0 || op.Border[2] > 0 || op.Border[3] > 0 {
-				t.Errorf("%q hovered circle icon painted border %v", label, op.Border)
-			}
-			assertCapsuleCorners(t, label, b, op.Radii)
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Errorf("%q: no circular hover face painted at %v DIP", label, r)
-	}
+	paintedBorderlessCapsule(t, tt, ui.RoleButton, label)
 }
 
 func TestRulesAndHooksPickersShareLightweightVisualLanguage(t *testing.T) {
@@ -361,6 +324,22 @@ func TestRulesAndHooksPickersFourLocalesAndNarrowLayouts(t *testing.T) {
 			if !(titleR.Y+titleR.H <= hintR.Y+1 && hintR.Y+hintR.H <= chipR.Y+1) {
 				t.Errorf("%s phone: expected Title -> Description -> Control, got title=%v hint=%v chip=%v", loc, titleR, hintR, chipR)
 			}
+			// On a standard desktop both final controls must clear the fixed
+			// footer, even when a localized set of choices wraps.
+			htt.Resize(1280, 800)
+			htt.Frame()
+			debounce := visibleTarget(t, htt, ui.RoleTextField, locales.HookDebounceSeconds())
+			cancel := visibleTarget(t, htt, ui.RoleButton, locales.ActionCancel())
+			if debounce.Y+debounce.H+8 > cancel.Y {
+				t.Errorf("last field %v clipped by the hook dialog footer at %v", debounce, cancel)
+			}
+			htt.ClickAt(debounce.Center())
+			htt.Type("2")
+			htt.Frame()
+			if !strings.Contains(ha.HookAsk.Debounce, "2") {
+				t.Error("last field did not accept input")
+			}
+
 		})
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
 	"amdl/apps/desktop/internal/store"
@@ -21,21 +22,37 @@ func checkActionCapsule(t *testing.T, tt *ui.Tester, role ui.AccessRole, label s
 	return r
 }
 
-func checkPaintedCapsule(t *testing.T, tt *ui.Tester, label string, r ui.Rect) {
-	t.Helper()
+type controlFace struct {
+	rect          ui.Rect
+	radii, border [4]float32
+	color         style.Color
+}
+
+func findControlFace(tt *ui.Tester, r ui.Rect) (controlFace, bool) {
+	// Translated scroll layers can snap their origin separately from
+	// the child. Allow one physical pixel to identify the matching face.
 	scene := tt.Scene()
 	for _, op := range scene.Ops {
 		if op.Blur > 0 || op.Color.A == 0 || op.Radii[0] == 0 {
 			continue
 		}
 		b := ui.Rect(op.Transform.Bounds(op.Rect))
-		if abs32(b.X-r.X*scene.Scale) <= .5 && abs32(b.Y-r.Y*scene.Scale) <= .5 &&
-			abs32(b.X+b.W-(r.X+r.W)*scene.Scale) <= .5 && abs32(b.Y+b.H-(r.Y+r.H)*scene.Scale) <= .5 {
-			assertCapsuleCorners(t, label, b, op.Radii)
-			return
+		if abs32(b.X-r.X*scene.Scale) <= 1 && abs32(b.Y-r.Y*scene.Scale) <= 1 &&
+			abs32(b.X+b.W-(r.X+r.W)*scene.Scale) <= 1 && abs32(b.Y+b.H-(r.Y+r.H)*scene.Scale) <= 1 {
+			return controlFace{b, op.Radii, op.Border, style.Color{R: op.Color.R, G: op.Color.G, B: op.Color.B, A: op.Color.A}}, true
 		}
 	}
-	t.Errorf("%q: no painted face matching %v DIP", label, r)
+	return controlFace{}, false
+}
+
+func checkPaintedCapsule(t *testing.T, tt *ui.Tester, label string, r ui.Rect) controlFace {
+	t.Helper()
+	face, ok := findControlFace(tt, r)
+	if !ok {
+		t.Fatalf("%q: no painted face matching %v DIP", label, r)
+	}
+	assertCapsuleCorners(t, label, face.rect, face.radii)
+	return face
 }
 
 func TestDesktopNavigationContours(t *testing.T) {

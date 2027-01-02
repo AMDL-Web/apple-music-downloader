@@ -31,6 +31,7 @@ func presetGroup(label string, build func()) {
 // steady horizontal gravity in both multi-column grids and wrapped option rows.
 func presetOption(key, title string, ic *ui.SVG, tint style.Color, onClick func()) ui.Element {
 	b := ui.ButtonBase().Key(key).Label(title).Style(
+		uikit.StBtnPlain,
 		style.Height(func() style.Length {
 			if uikit.PhoneLayout() {
 				return style.Px(presetOptionHMob)
@@ -41,13 +42,7 @@ func presetOption(key, title string, ic *ui.SVG, tint style.Color, onClick func(
 		style.Gap(8),
 		style.MinWidth(0),
 		style.MaxWidth(style.Percent(100)),
-		style.Radius(uitheme.RadiusFull),
-		style.Align(style.Center),
 		style.Justify(style.Start),
-		style.Background(uitheme.AdaptiveInk.Wash),
-		style.Hover(style.Background(uitheme.AdaptiveInk.Track)),
-		style.Pressed(style.Background(uitheme.AdaptiveInk.TrackPressed)),
-		uikit.StPointerCursor,
 	)
 	b.OnClick(onClick)
 	b.Children(func() {
@@ -69,11 +64,7 @@ func presetOption(key, title string, ic *ui.SVG, tint style.Color, onClick func(
 // and Processing Rules modal headers.
 func sheetBackButton(key string, disabled func() bool, onClick func()) ui.Element {
 	b := ui.ButtonBase().Key(key).Label(locales.ActionBack()).Disabled(disabled).Group().Style(
-		style.Width(28), style.Height(28), style.Radius(uitheme.RadiusFull),
-		style.Align(style.Center), style.Justify(style.Center),
-		uikit.StPointerCursor,
-		style.Hover(style.Background(uitheme.AdaptiveInk.Track)),
-		style.Pressed(style.Background(uitheme.AdaptiveInk.TrackPressed)),
+		uikit.StBtnGhost, style.Width(28), style.Height(28), style.Padding(0),
 		style.Disabled(style.Opacity(0.45)),
 	)
 	b.OnClick(onClick)

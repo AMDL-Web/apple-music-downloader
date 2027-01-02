@@ -1249,7 +1249,7 @@ func (a View) hookForm(d *HookSheet) {
 	formLabel := func(s string) {
 		ui.Text(s).Style(style.FontSize(12), style.FontWeight(600), style.TextColor(uitheme.AdaptiveInk.Muted))
 	}
-	ui.Column().Style(style.Gap(14)).Children(func() {
+	ui.Column().Style(style.Gap(12)).Children(func() {
 		focusedFirst := false
 		maybeAutoFocus := func(el ui.Element) {
 			if d.focusFirst && !focusedFirst {
@@ -1434,26 +1434,34 @@ func (a View) hookForm(d *HookSheet) {
 				}
 			})
 		})
-		ui.Row().Key("hook-skip-empty-row").Style(style.Reverse(true), style.Gap(12), style.Align(style.Center)).Children(func() {
-			uikit.Toggle("hook-skip-empty", d.skipEmptySig, locales.HookSkipEmpty()).OnChange(func() {
-				d.SkipEmpty = d.skipEmptySig.Peek()
-				clearErr()
-				a.Sync()
-			})
-			ui.Text(locales.HookSkipEmpty()).Style(style.FontSize(13), style.FontWeight(500), style.Grow(1))
-		})
-		if a.HookSheetIsLibrary(d) {
-			ui.Column().Style(style.Gap(6)).Children(func() {
-				formLabel(locales.HookDebounceSeconds())
-				in := uikit.FieldLabeled("hook-debounce", locales.HookDebounceSeconds(), d.DebounceSig, locales.HookDebouncePlaceholder(), true)
-				maybeAutoFocus(in.Element)
-				in.OnChange(func() {
-					d.Debounce = d.DebounceSig.Peek()
+		// Keep the two short delivery controls together, above the footer.
+		// Narrow sheets stack them without re-mounting either input.
+		ui.Row().Style(style.Gap(24), style.Align(style.Center),
+			style.When(a.IsPhone, style.Direction(style.Vertical), style.Align(style.Stretch), style.Gap(12)),
+		).Children(func() {
+			ui.Row().Key("hook-skip-empty-row").Style(style.Grow(1), style.Gap(12), style.Align(style.Center)).Children(func() {
+				ui.Text(locales.HookSkipEmpty()).Style(style.FontSize(13), style.FontWeight(500), style.Grow(1))
+				uikit.Toggle("hook-skip-empty", d.skipEmptySig, locales.HookSkipEmpty()).OnChange(func() {
+					d.SkipEmpty = d.skipEmptySig.Peek()
 					clearErr()
 					a.Sync()
 				})
 			})
-		}
+			if a.HookSheetIsLibrary(d) {
+				ui.Row().Style(style.Gap(12), style.Align(style.Center)).Children(func() {
+					label := locales.HookDebounceSeconds()
+					ui.Text(label).Style(style.FontSize(13), style.FontWeight(500), style.Grow(1))
+					box, in := uikit.FieldBoxLabeled("hook-debounce", label, d.DebounceSig, locales.HookDebouncePlaceholder(), true)
+					box.Style(style.Width(128), style.Grow(0))
+					maybeAutoFocus(in.Element)
+					in.OnChange(func() {
+						d.Debounce = d.DebounceSig.Peek()
+						clearErr()
+						a.Sync()
+					})
+				})
+			}
+		})
 	})
 }
 

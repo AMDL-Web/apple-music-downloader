@@ -15,22 +15,6 @@ import (
 	"amdl/internal/themes"
 )
 
-func paintedFaceFor(t *testing.T, tt *ui.Tester, r ui.Rect) (ui.Rect, [4]float32, style.Color, bool) {
-	t.Helper()
-	scene := tt.Scene()
-	for _, op := range scene.Ops {
-		if op.Color.A == 0 || op.Radii[0] == 0 {
-			continue
-		}
-		b := ui.Rect(op.Transform.Bounds(op.Rect))
-		if abs32(b.X-r.X*scene.Scale) <= .5 && abs32(b.Y-r.Y*scene.Scale) <= .5 &&
-			abs32(b.X+b.W-(r.X+r.W)*scene.Scale) <= .5 && abs32(b.Y+b.H-(r.Y+r.H)*scene.Scale) <= .5 {
-			return b, op.Radii, style.Color{R: op.Color.R, G: op.Color.G, B: op.Color.B, A: op.Color.A}, true
-		}
-	}
-	return ui.Rect{}, [4]float32{}, style.Color{}, false
-}
-
 func TestSidebarAndSettingsNavShareUnifiedCapsuleSemantics(t *testing.T) {
 	t.Parallel()
 	ui.TakeTurn(t)
@@ -58,18 +42,8 @@ func TestSidebarAndSettingsNavShareUnifiedCapsuleSemantics(t *testing.T) {
 			pri := visibleTarget(t, tt, ui.RoleButton, locales.NavSettings())
 			sub := visibleTarget(t, tt, ui.RoleButton, locales.SettingsNavStatus())
 
-			priB, priRadii, priCol, ok := paintedFaceFor(t, tt, pri)
-			if !ok {
-				t.Fatalf("primary Settings nav missing painted face for %v", pri)
-			}
-			assertCapsuleCorners(t, "primary Settings", priB, priRadii)
-
-			subB, subRadii, subCol, ok := paintedFaceFor(t, tt, sub)
-			if !ok {
-				t.Fatalf("secondary Status nav missing painted face for %v", sub)
-			}
-			assertCapsuleCorners(t, "secondary Status", subB, subRadii)
-
+			priCol := checkPaintedCapsule(t, tt, "primary Settings", pri).color
+			subCol := checkPaintedCapsule(t, tt, "secondary Status", sub).color
 			if priCol != subCol {
 				t.Errorf("selected capsule fill mismatch: primary=%v secondary=%v", priCol, subCol)
 			}
@@ -81,12 +55,9 @@ func TestSidebarAndSettingsNavShareUnifiedCapsuleSemantics(t *testing.T) {
 			toggle := visibleTarget(t, tt, ui.RoleButton, locales.SidebarHide())
 			tt.MoveTo(toggle.Center())
 			tt.Frame()
-			togB, togRadii, _, ok := paintedFaceFor(t, tt, toggle)
-			if !ok {
-				t.Fatalf("hovered sidebar-toggle missing painted face for %v", toggle)
-			}
-			if abs32(togB.W-togB.H) > 1 || min(togRadii[0], togRadii[1], togRadii[2], togRadii[3]) < togB.H/2 {
-				t.Errorf("sidebar-toggle not circular: bounds=%v radii=%v", togB, togRadii)
+			checkPaintedCapsule(t, tt, "sidebar toggle", toggle)
+			if abs32(toggle.W-toggle.H) > .5 {
+				t.Errorf("sidebar toggle is not square: %v", toggle)
 			}
 		})
 	}
@@ -190,7 +161,7 @@ func TestSidebarFooterStatusEntryLightweightAndAccessible(t *testing.T) {
 	if r.W < 180 || r.H < 32 || r.X+r.W > sidebarWidth {
 		t.Fatalf("unexpected footer status bounds %v inside sidebarWidth=%d", r, sidebarWidth)
 	}
-	if _, _, _, hasRestFace := paintedFaceFor(t, tt, r); hasRestFace {
+	if _, hasRestFace := findControlFace(tt, r); hasRestFace {
 		t.Errorf("footer status entry painted a resting outer box for %v", r)
 	}
 	// No inner 30x30 square badge inside the footer status entry.
@@ -210,7 +181,7 @@ func TestSidebarFooterStatusEntryLightweightAndAccessible(t *testing.T) {
 	// Hover reveals a subtle interactive surface without shifting bounds.
 	tt.MoveTo(r.Center())
 	tt.Frame()
-	if _, _, _, hasHoverFace := paintedFaceFor(t, tt, r); !hasHoverFace {
+	if _, hasHoverFace := findControlFace(tt, r); !hasHoverFace {
 		t.Errorf("hovered footer status entry missing hover surface for %v", r)
 	}
 	after, ok := tt.AccessByRole(ui.RoleButton, locales.SidebarConnectionSettings())

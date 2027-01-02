@@ -40,29 +40,49 @@ func TestLibraryFilterCapsuleFocusRingAndZeroJitter(t *testing.T) {
 			findField := func() ui.Rect {
 				t.Helper()
 				scene := tt.Scene()
+				ops := scene.Ops
+				origin := ui.Point{}
+				// WallpaperGlass composites the whole field. Both its fill and
+				// its trailing action are in the effect's source scene.
+				if tc.theme != "" {
+					for _, op := range scene.Ops {
+						b := op.Transform.Bounds(op.Rect)
+						if !b.Contains(input.Center().X*scene.Scale, input.Center().Y*scene.Scale) ||
+							b.H > input.H*scene.Scale*2 || op.Start < 0 || int(op.Start) >= len(scene.Effects) {
+							continue
+						}
+						for _, img := range scene.Effects[op.Start].Images {
+							if img != nil && img.Scene != nil {
+								ops = img.Scene.Ops
+								origin = ui.Point{X: b.X, Y: b.Y}
+							}
+						}
+					}
+				}
 				var field ui.Rect
-				for _, op := range scene.Ops {
-					b := op.Transform.Bounds(op.Rect)
-					if b.W >= float32(scene.Width) || b.H > 2*(input.H+2)*scene.Scale ||
-						!b.Contains(input.Center().X*scene.Scale, input.Center().Y*scene.Scale) {
+				clearPainted := false
+				var action ui.Rect
+				if a.lib.filter != "" {
+					action = visibleTarget(t, tt, ui.RoleButton, locales.LibraryClearFilter())
+				}
+				for _, op := range ops {
+					if op.Blur > 0 || op.Radii[0] == 0 || op.Color.A == 0 {
 						continue
 					}
-					if tc.theme != "" {
-						// The glass effect composites the entire field as one layer.
-						// Its children carry the rounded shape, the layer only its bounds.
-						if b.H != (input.H+2)*scene.Scale {
-							continue
-						}
-					} else {
-						if op.Radii[0] == 0 || op.Color.A == 0 {
-							continue
-						}
-						assertCapsuleCorners(t, tc.name+" filter face", ui.Rect(b), op.Radii)
+					b := ui.Rect(op.Transform.Bounds(op.Rect))
+					b.X += origin.X
+					b.Y += origin.Y
+					r := ui.Rect{X: b.X / scene.Scale, Y: b.Y / scene.Scale, W: b.W / scene.Scale, H: b.H / scene.Scale}
+					if r.Contains(input.Center()) && r.H < input.H*2 {
+						assertCapsuleCorners(t, "filter", b, op.Radii)
+						field = r
+					} else if !action.Empty() && r.Contains(action.Center()) && abs32(r.W-action.W) < 0.5 && abs32(r.H-action.H) < 0.5 {
+						assertCapsuleCorners(t, "filter clear", b, op.Radii)
+						clearPainted = true
 					}
-					field = ui.Rect{X: b.X / scene.Scale, Y: b.Y / scene.Scale, W: b.W / scene.Scale, H: b.H / scene.Scale}
 				}
-				if field.Empty() {
-					t.Fatalf("%s: missing painted filter capsule around %v", tc.name, input)
+				if field.Empty() || a.lib.filter != "" && !clearPainted {
+					t.Fatalf("filter field=%v, clear action painted=%v, query=%q", field, clearPainted, a.lib.filter)
 				}
 				return field
 			}
@@ -111,7 +131,6 @@ func TestLibraryFilterCapsuleFocusRingAndZeroJitter(t *testing.T) {
 			if abs32(clear.W-clear.H) > .5 {
 				t.Errorf("%s: clear button not circular: %v", tc.name, clear)
 			}
-			checkPaintedCapsule(t, tt, "filter clear", clear)
 			assertConcentricTrailingInset(t, tc.name+" clear inset", activeField, clear)
 
 			tt.ClickAt(clear.Center())
