@@ -379,6 +379,14 @@ func TestRulesAndHooksPickersFourLocalesAndNarrowLayouts(t *testing.T) {
 			htt.Resize(1280, 800)
 			htt.Frame()
 			debounce := visibleTarget(t, htt, ui.RoleTextField, locales.HookDebounceSeconds())
+			skip := visibleTarget(t, htt, ui.RoleSwitch, locales.HookSkipEmpty())
+			skipLabel, skipOK := htt.Find(locales.HookSkipEmpty())
+			debounceLabel, delayOK := htt.Find(locales.HookDebounceSeconds())
+			// The text node can grow into empty layout space. Measure its ink.
+			skipW := ui.ShapeText(locales.HookSkipEmpty(), style.Of(style.FontSize(13), style.FontWeight(500)), 0).Width
+			if !skipOK || !delayOK || skip.X-(skipLabel.X+skipW) >= debounceLabel.X-(skip.X+skip.W) {
+				t.Errorf("%s: skip switch %v should be closer to %v than to the delay label %v", loc, skip, skipLabel, debounceLabel)
+			}
 			cancel := visibleTarget(t, htt, ui.RoleButton, locales.ActionCancel())
 			if debounce.Y+debounce.H+8 > cancel.Y {
 				t.Errorf("last field %v clipped by the hook dialog footer at %v", debounce, cancel)

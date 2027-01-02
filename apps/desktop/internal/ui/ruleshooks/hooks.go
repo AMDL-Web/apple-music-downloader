@@ -1450,7 +1450,8 @@ func (a View) hookForm(d *HookSheet) {
 			style.When(a.IsPhone, style.Direction(style.Vertical), style.Align(style.Stretch), style.Gap(12)),
 		).Children(func() {
 			ui.Row().Key("hook-skip-empty-row").Style(style.Grow(1), style.Gap(12), style.Align(style.Center)).Children(func() {
-				ui.Text(locales.HookSkipEmpty()).Style(style.FontSize(13), style.FontWeight(500), style.Grow(1))
+				ui.Text(locales.HookSkipEmpty()).Style(style.FontSize(13), style.FontWeight(500),
+					style.When(a.IsPhone, style.Grow(1)))
 				uikit.Toggle("hook-skip-empty", d.skipEmptySig, locales.HookSkipEmpty()).OnChange(func() {
 					d.SkipEmpty = d.skipEmptySig.Peek()
 					clearErr()
